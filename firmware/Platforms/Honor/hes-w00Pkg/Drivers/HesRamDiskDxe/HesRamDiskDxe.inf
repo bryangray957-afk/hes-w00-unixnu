@@ -1,0 +1,35 @@
+## @file
+#  HesRamDiskDxe: FV-embedded Phase-1 FAT16 menu ramdisk block device (read-only).
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = HesRamDiskDxe
+  FILE_GUID                      = 08CE9A9F-C47A-4B5D-8375-8A17821CB69E
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = HesRamDiskDxeEntry
+
+[Sources]
+  HesRamDiskDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  BaseMemoryLib
+  DebugLib
+  DevicePathLib
+  DxeServicesLib
+  MemoryAllocationLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Protocols]
+  gEfiBlockIoProtocolGuid        ## PRODUCES
+  gEfiDevicePathProtocolGuid     ## PRODUCES
+
+[Depex]
+  TRUE

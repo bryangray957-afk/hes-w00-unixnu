@@ -1,0 +1,42 @@
+## @file
+#  HesButtonsDxe: pure open-source Volume Up / Volume Down / Power button
+#  SimpleTextInput(Ex) console driver for HES-W00 (Honor WIN Tablet, SM8850P).
+#  Verified against live HES-W00 fdt.dtb:
+#    - Volume Up: TLMM GPIO 101 active low
+#    - Volume Down / Power: PMK8850 PON (SPMI PPID 0x013, bit 6 / bit 7)
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = HesButtonsDxe
+  FILE_GUID                      = 78AD1FA4-09F4-40FE-9C28-EAF0733139A5
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = HesButtonsDxeEntry
+
+[Sources]
+  HesButtonsDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  QcomPkg/QcomPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Protocols]
+  gEfiSimpleTextInProtocolGuid        ## PRODUCES
+  gEfiSimpleTextInputExProtocolGuid   ## PRODUCES
+  gEfiDevicePathProtocolGuid          ## PRODUCES
+
+[Guids]
+  gQcomKeypadDeviceGuid               ## CONSUMES
+
+[Depex]
+  TRUE

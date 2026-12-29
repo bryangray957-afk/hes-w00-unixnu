@@ -1,0 +1,20 @@
+# REPLACED by hes-w00_macos_defconfig. board.toml no longer refers to this Format 1 file; it is kept
+# only for comparison with lafa.
+#
+# Source XNU configuration for Honor WIN Tablet (HES-W00) early bring-up.
+# Based on refs/UniXNU-lafa/configs/lafa_defconfig; the UFS option is the only difference.
+CONFIG_XNU_BUILD_ARCHIVES=y
+CONFIG_XNU_SOURCE_CORECRYPTO14=y
+CONFIG_XNU_SOURCE_PTHREAD=y
+CONFIG_XNU_ARM_DT_PLATFORM=y
+CONFIG_XNU_ARMCPU=y
+CONFIG_XNU_NATIVE_ARCH_TIMER=y
+CONFIG_XNU_DT_PANIC_REGION=y
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+# CONFIG_XNU_ARMVIRT_PLATFORM is not set
+# lafa enables NATIVE_UFS. Keep storage out of the first boots, enable it after S1-S6 are stable.
+# CONFIG_XNU_NATIVE_UFS is not set
+# CONFIG_XNU_NATIVE_AES is not set
+# CONFIG_XNU_NATIVE_ADRENO is not set
+CONFIG_XNU_BOOT_PROGRESS=y
+CONFIG_XNU_EARLY_BOOT_PROGRESS=y

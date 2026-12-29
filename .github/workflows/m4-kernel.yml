@@ -1,0 +1,202 @@
+name: m4-kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub macOS runner image"
+        type: choice
+        options: ["macos-26", "macos-15"]
+        default: "macos-26"
+      unixnu_ref:
+        description: "UniXNU/UniXNU commit or ref"
+        type: string
+        default: "114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197"
+      unique_chip_id:
+        description: "Optional 16-hex platform seed (empty: secret UNIXNU_UNIQUE_CHIP_ID, else public default 0000000000000001)"
+        type: string
+        default: ""
+      allow_unencrypted_private_artifact:
+        description: "If repo is PRIVATE and no age recipient is configured, upload kernel.macho.lzma directly"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m4-kernel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-kernel:
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    timeout-minutes: 180
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - name: checkout device repo
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: checkout UniXNU
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ inputs.unixnu_ref }}
+          path: UniXNU
+          submodules: recursive
+
+      - name: select Xcode
+        run: |
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: install build tools
+        run: |
+          # Keep Homebrew llvm/lld OFF PATH so Xcode clang compiles XNU cleanly.
+          brew install dtc mtools cmake ninja bison unifdef zstd pkgconf xz age blacktop/tap/ipsw llvm lld
+          BISON_PREFIX=$(brew --prefix bison)
+          echo "$BISON_PREFIX/bin" >> "$GITHUB_PATH"
+          for t in clang xcodebuild make git ninja cmake dtc fdtget mformat mcopy ipsw unifdef zstd age; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 1; }
+          done
+
+      - name: resolve platform seed
+        id: seed
+        env:
+          INPUT_SEED: ${{ inputs.unique_chip_id }}
+          SECRET_SEED: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          SEED="${INPUT_SEED:-${SECRET_SEED:-0000000000000001}}"
+          if ! [[ "$SEED" =~ ^[0-9a-fA-F]{16}$ ]] || [[ "$SEED" =~ ^0+$ ]]; then
+            echo "unique_chip_id / UNIXNU_UNIQUE_CHIP_ID must be 16 nonzero hex digits" >&2
+            exit 1
+          fi
+          if [ -z "$INPUT_SEED" ] && [ -z "$SECRET_SEED" ]; then
+            echo "::notice::Using public default platform seed 0000000000000001."
+          fi
+          echo "value=$(echo "$SEED" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: build XNU kernel (Stage 2, zero storage/GPU)
+        working-directory: UniXNU
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ steps.seed.outputs.value }}
+        run: |
+          python3 ./unixnu defconfig hes-w00_macos_defconfig -D ../device
+          python3 ./unixnu fetch
+          python3 ./unixnu ipsw fetch
+          python3 ./unixnu tree
+          python3 ./unixnu build kernel
+
+      - name: build DTB, ADT, and package Stage 2 artifacts
+        id: pkg
+        working-directory: UniXNU
+        env:
+          SEED: ${{ steps.seed.outputs.value }}
+          AGE_VAR: ${{ vars.UNIXNU_ARTIFACT_RECIPIENT }}
+          AGE_SECRET: ${{ secrets.UNIXNU_ARTIFACT_RECIPIENT }}
+          IS_PRIVATE: ${{ github.event.repository.private }}
+          ALLOW_UNENC: ${{ inputs.allow_unencrypted_private_artifact }}
+        run: |
+          set -euo pipefail
+          WORK="out/hes-w00/macos-27.3-26C5035r/hes-w00_macos"
+          OSS_DIR="$GITHUB_WORKSPACE/dist-oss"
+          KERN_DIR="$GITHUB_WORKSPACE/dist-kernel"
+          mkdir -p "$OSS_DIR" "$KERN_DIR"
+
+          python3 ../device/scripts/pack-m4-ram-chain.py \
+            --adt-only \
+            --unixnu "$PWD" \
+            --unique-chip-id "$SEED" \
+            --out-dir "$OSS_DIR"
+
+          # Copy open-source artifacts produced by the build
+          find "$WORK" -name 'libHesEarlyConsole.a' -exec cp -v {} "$OSS_DIR/" \;
+          find "$WORK" -name 'prelink-report.json' -exec cp -v {} "$OSS_DIR/" \;
+
+          KERNEL_BIN="$(find "$WORK/kernel" -maxdepth 2 -name 'kernel.macho' -type f | head -n 1 || true)"
+          [ -n "$KERNEL_BIN" ] || { echo "ERROR: kernel.macho not found under $WORK/kernel" >&2; ls -laR "$WORK/kernel"; exit 1; }
+
+          python3 - "$KERNEL_BIN" "$OSS_DIR" "$KERN_DIR" <<'PY'
+          import hashlib, json, lzma, os, struct, sys
+          from pathlib import Path
+
+          kpath = Path(sys.argv[1])
+          oss_dir = Path(sys.argv[2])
+          kern_dir = Path(sys.argv[3])
+          raw = kpath.read_bytes()
+          comp = bytearray(lzma.compress(raw, format=lzma.FORMAT_ALONE, preset=6))
+          comp[5:13] = struct.pack('<Q', len(raw))
+          out_lzma = kern_dir / 'kernel.macho.lzma'
+          out_lzma.write_bytes(bytes(comp))
+
+          manifest = {
+              'device': 'hes-w00',
+              'os_profile': 'macos-27.3-26C5035r',
+              'commit': os.environ.get('GITHUB_SHA', ''),
+              'kernel_raw_bytes': len(raw),
+              'kernel_raw_sha256': hashlib.sha256(raw).hexdigest(),
+              'kernel_lzma_bytes': len(comp),
+              'kernel_lzma_sha256': hashlib.sha256(comp).hexdigest(),
+          }
+          (oss_dir / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+          print(json.dumps(manifest, indent=2))
+          PY
+
+          RECIPIENT="${AGE_VAR:-${AGE_SECRET:-}}"
+          UPLOAD_MODE="none"
+          if [ -n "$RECIPIENT" ]; then
+            age -r "$RECIPIENT" -o "$KERN_DIR/kernel.macho.lzma.age" "$KERN_DIR/kernel.macho.lzma"
+            rm -f "$KERN_DIR/kernel.macho.lzma"
+            UPLOAD_MODE="encrypted"
+          elif [ "$IS_PRIVATE" = "true" ] && [ "$ALLOW_UNENC" = "true" ]; then
+            UPLOAD_MODE="private-raw"
+          else
+            echo "::notice::Kernel artifact not uploaded (set UNIXNU_ARTIFACT_RECIPIENT age key or run in a private repo with allow_unencrypted_private_artifact=true)."
+            rm -f "$KERN_DIR/kernel.macho.lzma"
+          fi
+          echo "upload_mode=$UPLOAD_MODE" >> "$GITHUB_OUTPUT"
+
+      - name: upload open-source artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hes-w00-m4-oss
+          path: dist-oss/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: upload kernel artifact
+        if: steps.pkg.outputs.upload_mode != 'none'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hes-w00-m4-kernel
+          path: dist-kernel/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hes-w00-m4-logs
+          retention-days: 3
+          if-no-files-found: ignore
+          path: |
+            UniXNU/out/hes-w00/**/**/*.log
+            UniXNU/out/hes-w00/**/logs/**

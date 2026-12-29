@@ -1,0 +1,62 @@
+name: checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout device repo
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: checkout UniXNU
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197
+          path: UniXNU
+
+      - name: install dtc
+        run: sudo apt-get update && sudo apt-get install -y device-tree-compiler
+
+      - name: validate DTS, INF lists, porting record, Python, TOML, and YAML
+        run: |
+          set -euo pipefail
+          dtc -I dts -O dtb -i device/soc/sm8850/dts -o /tmp/hes-w00.dtb device/dts/hes-w00.dts
+          python3 device/scripts/audit-fd.py --lists
+          python3 UniXNU/scripts/porting-record.py check --device device
+          python3 -m py_compile \
+            device/scripts/audit-fd.py \
+            device/scripts/sync-uefi-hes-w00.py \
+            device/scripts/pack-m4-ram-chain.py \
+            device/scripts/build-hes-early-console.py \
+            device/scripts/make-hes-w00-adt.py \
+            device/probe/audit-probe.py
+          python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          for p in [
+              Path('device/board.toml'),
+              Path('device/feeds.toml'),
+              Path('device/porting.toml'),
+              Path('device/soc/sm8850/soc.toml'),
+              Path('device/firmware/Configs/hes-w00.toml'),
+          ]:
+              tomllib.loads(p.read_text(encoding='utf-8'))
+          print('TOML checks passed')
+          PY
+          python3 - <<'PY'
+          import yaml
+          from pathlib import Path
+          for p in sorted(Path('device/.github/workflows').glob('*.yml')):
+              yaml.safe_load(p.read_text(encoding='utf-8'))
+          print('YAML checks passed')
+          PY

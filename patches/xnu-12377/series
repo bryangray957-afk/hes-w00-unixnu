@@ -1,0 +1,14 @@
+# HES-W00 (SM8850P) Stage 2 XNU 12377.121.6 device patch series.
+# Applied after arch:patches/xnu/series, soc:patches/xnu-12377/series, and os:patches/xnu/series.
+0001-hes-bootstrap-tables-16g.patch
+0002-hes-oryon-mpidr-aff2.patch
+0003-hes-oryon-wfi-and-ttbr-clean.patch
+0004-hes-19m2-rtclock-microtime.patch
+0005-hes-kernel-stack-alignment.patch
+0006-hes-prelink-overlap-no-hint.patch
+0007-hes-lockdown-mode-state-public.patch
+0008-hes-macos-desiredvnodes.patch
+0009-hes-early-console.patch
+0010-hes-scanout-writecombine.patch
+0011-hes-macos-user-va-pmap.patch
+0012-hes-vm16k.patch

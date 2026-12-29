@@ -1,0 +1,36 @@
+## @file
+#  HesPayloadDxe: Phase-2 embedded payload (FAT32 or UNXNFAT1) block device.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = HesPayloadDxe
+  FILE_GUID                      = 3B9E74A2-1C48-4D05-9E36-A281F4C670D9
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = HesPayloadDxeEntry
+
+[Sources]
+  HesPayloadDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  DevicePathLib
+  HobLib
+  MemoryAllocationLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Protocols]
+  gEfiBlockIoProtocolGuid        ## PRODUCES
+  gEfiDevicePathProtocolGuid     ## PRODUCES
+
+[Depex]
+  TRUE

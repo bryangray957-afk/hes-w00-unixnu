@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//
+// Honor WIN Tablet (HES-W00 / HNHES-Q, SM8850P / CanoeP v2, 16 GB RAM)
+// device tree for UniXNU macOS 27.3 (26C5035r) Stage 2 RAM-only bring-up.
+
+/dts-v1/;
+/include/ "sm8850.dtsi"
+
+/ {
+	model = "Honor WIN Tablet (HES-W00)";
+	compatible = "honor,hes-w00", "qcom,canoep", "qcom,sm8850";
+
+	// Single contiguous high DDR bank verified by HES-W00 Stage 1 KernelBL GetMemoryMap()
+	// (0x8c0000000..0xba0000000, 11,776 MiB). Android /proc/iomem extends to +0x33fdff000;
+	// keep conservatively at 0x2e0000000 for Stage 2 (owned_memory_size is 0x180000000 = 6 GiB).
+	memory@8c0000000 {
+		device_type = "memory";
+		reg = <0x08 0xc0000000 0x02 0xe0000000>;
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		framebuffer@fc800000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xfc800000 0x0 0x02b00000>;
+			width = <1440>;
+			height = <2304>;
+			stride = <5760>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		splash_region: splash_region@fc800000 {
+			reg = <0x0 0xfc800000 0x0 0x02b00000>;
+			no-map;
+		};
+
+		rainbow_region@ff300000 {
+			reg = <0x0 0xff300000 0x0 0x00400000>;
+			no-map;
+		};
+
+		bootfail_region@ff700000 {
+			reg = <0x0 0xff700000 0x0 0x00100000>;
+			no-map;
+		};
+	};
+};
+
+// Zero UFS access in Stage 2 RAM-only bring-up.
+&ufs_mem_hc {
+	status = "disabled";
+};
+
+&ufs_mem_phy {
+	status = "disabled";
+};

@@ -1,0 +1,481 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Assemble Phase-2 RAM-only KernelBL chainloader EFI for HES-W00 (SM8850P).
+
+Modes:
+  --adt-only           Compile dts/hes-w00.dts -> hes-w00.dtb and generate hes-w00.adt.
+  --phase2-smoke       Build out/m4/hes-chain-p2-smoke.efi (UNXNFAT1 menu + ADT, no kernel).
+  --kernel <path>      Build out/m4/hes-chain-m4-kernel.efi (UNXNFAT1 kernel + ADT + menu).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import lzma
+import math
+import os
+import secrets
+import shutil
+import struct
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_UNIXNU = ROOT.parent / "refs" / "UniXNU"
+DEFAULT_FD = ROOT / "out" / "uefi" / "SILICIUM_UEFI-phase2-RELEASE.fd"
+DEFAULT_OUT_DIR = ROOT / "out" / "m4"
+
+UNXNFAT1_MAGIC = b"UNXNFAT1"
+UNXNFAT1_HEADER_SIZE = 24
+UNXNFAT1_CHUNK_SIZE = 1024 * 1024
+FD_EXPECTED_SIZE = 0x300000
+PAYLOAD_MAX_SIZE = 0x07F00000
+
+CLANG_EFI_FLAGS = [
+    "--target=aarch64-unknown-windows",
+    "-std=c11",
+    "-ffreestanding",
+    "-fno-stack-protector",
+    "-fno-stack-check",
+    "-mno-stack-arg-probe",
+    "-fno-builtin",
+    "-fno-jump-tables",
+    "-mgeneral-regs-only",
+    "-mbranch-protection=bti",
+    "-fshort-wchar",
+    "-O2",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+]
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def run(cmd: list[str], cwd: Path | None = None) -> None:
+    print("+", " ".join(str(c) for c in cmd), flush=True)
+    subprocess.run([str(c) for c in cmd], cwd=str(cwd) if cwd else None, check=True)
+
+
+def compile_dtb(out_dtb: Path) -> Path:
+    if not shutil.which("dtc"):
+        raise SystemExit("ERROR: dtc not found on PATH (run in WSL2/Linux or install device-tree-compiler)")
+    out_dtb.parent.mkdir(parents=True, exist_ok=True)
+    run([
+        "dtc", "-I", "dts", "-O", "dtb",
+        "-i", str(ROOT / "soc" / "sm8850" / "dts"),
+        "-o", str(out_dtb),
+        str(ROOT / "dts" / "hes-w00.dts"),
+    ])
+    return out_dtb
+
+
+def load_merged_board(unixnu_dir: Path, work_dir: Path) -> dict:
+    sys.path.insert(0, str(unixnu_dir / "scripts"))
+    from unixnu import cli as ux_cli  # type: ignore
+    from unixnu import config as ux_config  # type: ignore
+
+    ux_out = work_dir / "ux-out"
+    ux_out.mkdir(parents=True, exist_ok=True)
+    args = ux_cli.parser().parse_args([
+        "status", "-D", str(ROOT), "--out", str(ux_out), "--target", "RELEASE",
+    ])
+    ctx = ux_config.Context(args)
+    return ctx.board
+
+
+def patch_adt_aapl_phandle(adt_bytes: bytes) -> tuple[bytes, int]:
+    """Rename `phandle` -> `AAPL,phandle` in Apple Device Tree binary."""
+    data = bytearray(adt_bytes)
+    changed = 0
+
+    def walk(off: int) -> int:
+        nonlocal changed
+        n_props, n_children = struct.unpack_from("<II", data, off)
+        off += 8
+        for _ in range(n_props):
+            name = bytes(data[off : off + 32]).split(b"\x00", 1)[0]
+            plen = struct.unpack_from("<I", data, off + 32)[0]
+            if name == b"phandle":
+                data[off : off + 32] = b"AAPL,phandle".ljust(32, b"\x00")
+                changed += 1
+            off += 36 + ((plen + 3) & ~3)
+        for _ in range(n_children):
+            off = walk(off)
+        return off
+
+    end = walk(0)
+    if end != len(data):
+        raise SystemExit(f"ERROR: Malformed ADT: walked {end} != {len(data)}")
+    return bytes(data), changed
+
+
+def inspect_adt_summary(adt_bytes: bytes) -> list[str]:
+    lines: list[str] = []
+
+    def walk(off: int, depth: int) -> int:
+        n_props, n_children = struct.unpack_from("<II", adt_bytes, off)
+        off += 8
+        props: dict[str, bytes] = {}
+        for _ in range(n_props):
+            name = adt_bytes[off : off + 32].split(b"\x00", 1)[0].decode("ascii", "replace")
+            plen = struct.unpack_from("<I", adt_bytes, off + 32)[0]
+            props[name] = adt_bytes[off + 36 : off + 36 + plen]
+            off += 36 + ((plen + 3) & ~3)
+        node_name = props.get("name", b"?").split(b"\x00", 1)[0].decode("ascii", "replace")
+        extras: list[str] = []
+        if "compatible" in props:
+            compat = [s.decode("ascii", "replace") for s in props["compatible"].split(b"\x00") if s]
+            extras.append(f"compat={compat[:3]}")
+        if "AAPL,phandle" in props and len(props["AAPL,phandle"]) == 4:
+            extras.append(f"AAPL,phandle={struct.unpack('<I', props['AAPL,phandle'])[0]}")
+        if "phandle" in props:
+            extras.append("WARNING:raw-phandle")
+        if "chip-id" in props and len(props["chip-id"]) == 4:
+            extras.append(f"chip-id=0x{struct.unpack('<I', props['chip-id'])[0]:x}")
+        if "darwinboot-memory-size" in props and len(props["darwinboot-memory-size"]) == 8:
+            extras.append(f"owned-mem=0x{struct.unpack('<Q', props['darwinboot-memory-size'])[0]:x}")
+        if "kernel-ctrr-to-be-enabled" in props and len(props["kernel-ctrr-to-be-enabled"]) == 4:
+            extras.append(f"ctrr={struct.unpack('<I', props['kernel-ctrr-to-be-enabled'])[0]}")
+        if "redistributor-stride" in props and len(props["redistributor-stride"]) == 8:
+            extras.append(f"gicr-stride=0x{struct.unpack('<Q', props['redistributor-stride'])[0]:x}")
+        if depth <= 2:
+            suffix = f" ({', '.join(extras)})" if extras else ""
+            lines.append(f"{'  ' * depth}/{node_name}{suffix}")
+        for _ in range(n_children):
+            off = walk(off, depth + 1)
+        return off
+
+    walk(0, 0)
+    return lines
+
+
+def generate_adt(unixnu_dir: Path, dtb_path: Path, out_adt: Path, unique_chip_id: str, work_dir: Path) -> Path:
+    sys.path.insert(0, str(unixnu_dir / "scripts"))
+    from unixnu import devicetree as ux_dt  # type: ignore
+
+    board = load_merged_board(unixnu_dir, work_dir)
+    raw_adt = ux_dt.generate(
+        dtb_path,
+        board,
+        unique_chip_id=unique_chip_id,
+        data=False,
+        trust=False,
+        addon=False,
+        root_policies=False,
+    )
+    patched_adt, changed = patch_adt_aapl_phandle(raw_adt)
+    out_adt.parent.mkdir(parents=True, exist_ok=True)
+    out_adt.write_bytes(patched_adt)
+    print(f"[+] ADT generated: {out_adt} ({len(patched_adt)} B, AAPL,phandle patched={changed})")
+    for line in inspect_adt_summary(patched_adt):
+        print("   ", line)
+    return out_adt
+
+
+def ensure_edk2_lzma_header(kernel_path: Path, work_dir: Path) -> Path:
+    data = kernel_path.read_bytes()
+    if len(data) >= 13 and data[0] == 0x5D and data[5:13] == b"\xff" * 8:
+        raw_len = len(lzma.decompress(data, format=lzma.FORMAT_ALONE))
+        patched = bytearray(data)
+        patched[5:13] = struct.pack("<Q", raw_len)
+        fixed = work_dir / "kernel.macho.edk2.lzma"
+        fixed.write_bytes(bytes(patched))
+        print(f"[*] Patched LZMA-alone uncompressed size header: {raw_len} B ({raw_len:#x})")
+        return fixed
+    if len(data) >= 13 and data[0] == 0x5D:
+        raw_len = struct.unpack_from("<Q", data, 5)[0]
+        print(f"[*] LZMA-alone kernel header OK: compressed={len(data)} B, uncompressed={raw_len} B ({raw_len:#x})")
+        return kernel_path
+    if data[:4] in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf"):
+        print(f"[*] Raw Mach-O kernel: {len(data)} B")
+        return kernel_path
+    raise SystemExit(f"ERROR: unrecognized kernel format ({kernel_path}, magic={data[:8].hex()})")
+
+
+def pack_unxnfat1(raw_fat: Path, out_packed: Path) -> Path:
+    """Compress a FAT32 image into UNXNFAT1 (1 MiB LZMA-alone chunks, 512B padded)."""
+    raw = raw_fat.read_bytes()
+    logical_size = len(raw)
+    if logical_size == 0 or (logical_size % 512) != 0:
+        raise SystemExit(f"ERROR: FAT32 size must be a positive multiple of 512 (got {logical_size})")
+    chunk_count = (logical_size + UNXNFAT1_CHUNK_SIZE - 1) // UNXNFAT1_CHUNK_SIZE
+    table_size = UNXNFAT1_HEADER_SIZE + chunk_count * 8
+    chunks: list[bytes] = []
+    entries: list[tuple[int, int]] = []
+    offset = table_size
+    for idx in range(chunk_count):
+        plain = raw[idx * UNXNFAT1_CHUNK_SIZE : (idx + 1) * UNXNFAT1_CHUNK_SIZE]
+        comp = bytearray(lzma.compress(plain, format=lzma.FORMAT_ALONE, preset=6))
+        if len(comp) < 13 or comp[0] != 0x5D:
+            raise SystemExit("ERROR: unexpected LZMA-alone output header")
+        # EDK2 LzmaUefiDecompress requires explicit 64-bit uncompressed size.
+        comp[5:13] = struct.pack("<Q", len(plain))
+        comp_b = bytes(comp)
+        chunks.append(comp_b)
+        entries.append((offset, len(comp_b)))
+        offset += len(comp_b)
+
+    buf = bytearray()
+    buf += UNXNFAT1_MAGIC
+    buf += struct.pack("<QII", logical_size, UNXNFAT1_CHUNK_SIZE, chunk_count)
+    for off, ln in entries:
+        buf += struct.pack("<II", off, ln)
+    for comp_b in chunks:
+        buf += comp_b
+    rem = len(buf) % 512
+    if rem:
+        buf += b"\x00" * (512 - rem)
+
+    out_packed.parent.mkdir(parents=True, exist_ok=True)
+    out_packed.write_bytes(bytes(buf))
+    print(f"[+] UNXNFAT1 packed: {raw_fat.name} ({logical_size} B) -> {out_packed.name} ({len(buf)} B, {chunk_count} chunks)")
+    return out_packed
+
+
+def build_fat32_image(
+    out_fat: Path,
+    size_mib: int,
+    toml_text: str,
+    files: dict[str, Path],
+) -> Path:
+    if size_mib < 36:
+        raise SystemExit(f"ERROR: FAT32 requires size_mib >= 36 (got {size_mib})")
+    for tool_name in ("mformat", "mmd", "mcopy"):
+        if not shutil.which(tool_name):
+            raise SystemExit(f"ERROR: {tool_name} not found on PATH (install mtools)")
+
+    out_fat.parent.mkdir(parents=True, exist_ok=True)
+    out_fat.unlink(missing_ok=True)
+    with out_fat.open("wb") as f:
+        f.truncate(size_mib * 1024 * 1024)
+
+    stage_dir = out_fat.parent / "_fat_stage"
+    shutil.rmtree(stage_dir, ignore_errors=True)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        toml_path = stage_dir / "unixnu.toml"
+        toml_path.write_text(toml_text, encoding="utf-8")
+        run(["mformat", "-F", "-i", str(out_fat), "-v", "UNIXNUHES", "::"])
+        run(["mmd", "-i", str(out_fat), "::/EFI"])
+        run(["mmd", "-i", str(out_fat), "::/EFI/UniXNU"])
+        run(["mmd", "-i", str(out_fat), "::/EFI/UniXNU/Payloads"])
+        run(["mcopy", "-i", str(out_fat), str(toml_path), "::/EFI/UniXNU/unixnu.toml"])
+        for dest_name, src_path in files.items():
+            run(["mcopy", "-i", str(out_fat), str(src_path), f"::/EFI/UniXNU/Payloads/{dest_name}"])
+        run(["mdir", "-i", str(out_fat), "::/EFI/UniXNU", "::/EFI/UniXNU/Payloads"])
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+    return out_fat
+
+
+def build_chain_p2_efi(fd_path: Path, payload_path: Path, out_efi: Path, work_dir: Path) -> Path:
+    for tool_name in ("clang", "lld-link"):
+        if not shutil.which(tool_name):
+            raise SystemExit(f"ERROR: {tool_name} not found on PATH (run inside WSL2/Linux)")
+
+    fd_size = fd_path.stat().st_size
+    pl_size = payload_path.stat().st_size
+    if fd_size != FD_EXPECTED_SIZE:
+        raise SystemExit(f"ERROR: FD size mismatch: {fd_size} != {FD_EXPECTED_SIZE:#x}")
+    if pl_size == 0 or (pl_size % 512) != 0 or pl_size > PAYLOAD_MAX_SIZE:
+        raise SystemExit(f"ERROR: payload size out of bounds: {pl_size} (max {PAYLOAD_MAX_SIZE:#x}, 512B aligned)")
+
+    stage_dir = work_dir / "_chain_stage"
+    shutil.rmtree(stage_dir, ignore_errors=True)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copy2(fd_path, stage_dir / "uefi-phase2.fd")
+        shutil.copy2(payload_path, stage_dir / "payload.bin")
+
+        probe_dir = ROOT / "probe"
+        c_obj = stage_dir / "hes_chain_p2.obj"
+        s_obj = stage_dir / "hes_chain_p2_blob.obj"
+
+        run(["clang", *CLANG_EFI_FLAGS, "-c", str(probe_dir / "hes_chain_p2.c"), "-o", str(c_obj)])
+        run([
+            "clang", "--target=aarch64-unknown-windows",
+            "-c", str(probe_dir / "hes_chain_p2_blob.S"),
+            "-o", str(s_obj),
+        ], cwd=stage_dir)
+
+        out_efi.parent.mkdir(parents=True, exist_ok=True)
+        run([
+            "lld-link",
+            "/subsystem:efi_application",
+            "/nodefaultlib",
+            "/entry:efi_main",
+            "/machine:arm64",
+            f"/out:{out_efi}",
+            str(c_obj),
+            str(s_obj),
+        ])
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+
+    print(f"[+] Built {out_efi} ({out_efi.stat().st_size} B, sha256={sha256_file(out_efi)})")
+    audit_script = ROOT / "probe" / "audit-probe.py"
+    if audit_script.is_file():
+        run([sys.executable, str(audit_script), str(out_efi)])
+    return out_efi
+
+
+def read_board_kernel_args() -> str:
+    board = tomllib.loads((ROOT / "board.toml").read_text(encoding="utf-8"))
+    args = board.get("payload", {}).get("kernel_args", [])
+    return " ".join(str(a) for a in args)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--unixnu", type=Path, default=DEFAULT_UNIXNU, help="Path to UniXNU checkout")
+    ap.add_argument("--fd", type=Path, default=DEFAULT_FD, help="Path to SILICIUM_UEFI-phase2-RELEASE.fd")
+    ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Output directory")
+    ap.add_argument("--unique-chip-id", default="", help="16-hex-digit platform seed")
+    ap.add_argument("--adt-only", action="store_true", help="Only compile DTB and generate ADT")
+    ap.add_argument("--phase2-smoke", action="store_true", help="Build Phase-2 RAM-only smoke EFI (no kernel)")
+    ap.add_argument("--kernel", type=Path, help="Path to kernel.macho or kernel.macho.lzma")
+    ap.add_argument("--payload-mib", type=int, default=40, help="FAT32 volume size in MiB (>= 36)")
+    ap.add_argument("--timeout", type=int, default=5, help="UniXNU menu auto-boot timeout in seconds")
+    ap.add_argument("--raw-fat", action="store_true", help="Embed raw FAT32 instead of UNXNFAT1")
+    ap.add_argument("--extra-args", default="", help="Extra kernel boot-args appended to board.toml args")
+    args = ap.parse_args()
+
+    mode_count = sum([bool(args.adt_only), bool(args.phase2_smoke), bool(args.kernel)])
+    if mode_count != 1:
+        raise SystemExit("ERROR: specify exactly one of --adt-only, --phase2-smoke, or --kernel <path>")
+
+    chip_id = args.unique_chip_id.strip() or os.environ.get("UNIXNU_UNIQUE_CHIP_ID", "").strip()
+    if not chip_id:
+        chip_id = secrets.token_hex(8)
+        print(f"[*] Generated ephemeral platform seed (non-persisted): {chip_id[:4]}...{chip_id[-4:]}")
+    if len(chip_id) != 16 or not all(c in "0123456789abcdefABCDEF" for c in chip_id) or chip_id == "0" * 16:
+        raise SystemExit("ERROR: --unique-chip-id must be 16 non-zero hex characters")
+
+    out_dir = args.out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = out_dir / "_work"
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    dtb_path = compile_dtb(out_dir / "hes-w00.dtb")
+    adt_path = generate_adt(args.unixnu.resolve(), dtb_path, out_dir / "hes-w00.adt", chip_id, work_dir)
+
+    if args.adt_only:
+        manifest = {
+            "mode": "adt-only",
+            "dtb": dtb_path.name,
+            "dtb_sha256": sha256_file(dtb_path),
+            "adt": adt_path.name,
+            "adt_sha256": sha256_file(adt_path),
+        }
+        (out_dir / "adt-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        return 0
+
+    fd_path = args.fd.resolve()
+    if not fd_path.is_file():
+        raise SystemExit(f"ERROR: Phase-2 FD missing: {fd_path} (build with HES_PHASE=2 bash scripts/build-uefi.sh RELEASE)")
+
+    if args.phase2_smoke:
+        toml_text = "\n".join([
+            "version = 1",
+            "[boot]",
+            "timeout = -1",
+            'default = "reset"',
+            "[ui]",
+            'title = "Honor WIN Tablet (HES-W00) UniXNU Phase 2 Smoke"',
+            "[kits]",
+            "autoload = false",
+            "",
+            "[[entry]]",
+            'id = "reset"',
+            'title = "Restart Device"',
+            'type = "action"',
+            'action = "reset"',
+            "",
+            "[[entry]]",
+            'id = "shutdown"',
+            'title = "Power Off"',
+            'type = "action"',
+            'action = "shutdown"',
+            "",
+        ])
+        fat_path = work_dir / "hes-phase2-smoke.fat32"
+        build_fat32_image(fat_path, 36, toml_text, {"hes-w00.adt": adt_path})
+        payload_path = fat_path if args.raw_fat else pack_unxnfat1(fat_path, work_dir / "hes-phase2-smoke.unxnfat1")
+        out_efi = out_dir / "hes-chain-p2-smoke.efi"
+        build_chain_p2_efi(fd_path, payload_path, out_efi, work_dir)
+        return 0
+
+    kernel_in = ensure_edk2_lzma_header(args.kernel.resolve(), work_dir)
+    boot_args = read_board_kernel_args()
+    if args.extra_args.strip():
+        boot_args = (boot_args + " " + args.extra_args.strip()).strip()
+    print(f"[*] kernel boot-args ({len(boot_args)} B): {boot_args}")
+
+    needed_mib = int(math.ceil((kernel_in.stat().st_size + adt_path.stat().st_size) / (1024 * 1024))) + 6
+    payload_mib = max(36, args.payload_mib, needed_mib)
+    toml_text = "\n".join([
+        "version = 1",
+        "[boot]",
+        f"timeout = {args.timeout}",
+        'default = "xnu"',
+        "[ui]",
+        'title = "Honor WIN Tablet (HES-W00) macOS 27.3 Stage 2"',
+        "[kits]",
+        "autoload = false",
+        "",
+        "[[entry]]",
+        'id = "xnu"',
+        'title = "Boot macOS 27.3 Kernel (RAM Stage 2)"',
+        'type = "xnu"',
+        'path = "Payloads/kernel.macho"',
+        f'args = "{boot_args}"',
+        "",
+        "[[entry]]",
+        'id = "reset"',
+        'title = "Restart Device"',
+        'type = "action"',
+        'action = "reset"',
+        "",
+        "[[entry]]",
+        'id = "shutdown"',
+        'title = "Power Off"',
+        'type = "action"',
+        'action = "shutdown"',
+        "",
+    ])
+    fat_path = work_dir / "hes-m4-kernel.fat32"
+    build_fat32_image(fat_path, payload_mib, toml_text, {
+        "kernel.macho": kernel_in,
+        "kernel.macho.adt": adt_path,
+    })
+    payload_path = fat_path if args.raw_fat else pack_unxnfat1(fat_path, work_dir / "hes-m4-kernel.unxnfat1")
+    out_efi = out_dir / "hes-chain-m4-kernel.efi"
+    build_chain_p2_efi(fd_path, payload_path, out_efi, work_dir)
+    manifest = {
+        "mode": "kernel",
+        "efi": out_efi.name,
+        "efi_size": out_efi.stat().st_size,
+        "efi_sha256": sha256_file(out_efi),
+        "fd_sha256": sha256_file(fd_path),
+        "payload_size": payload_path.stat().st_size,
+        "payload_sha256": sha256_file(payload_path),
+        "kernel_sha256": sha256_file(kernel_in),
+        "adt_sha256": sha256_file(adt_path),
+        "boot_args": boot_args,
+    }
+    (out_dir / "m4-kernel-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

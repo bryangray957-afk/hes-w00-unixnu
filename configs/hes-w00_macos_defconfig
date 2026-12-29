@@ -1,0 +1,39 @@
+# Honor WIN Tablet (HES-W00, SM8850P) macOS 27.3 (26C5035r) arm64e, Stage 2 RAM-only bring-up.
+# Applied after the arch, soc and os fragments, so these values win. Storage and GPU are off.
+CONFIG_XNU_BUILD_ARCHIVES=y
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+CONFIG_XNU_SOURCE_CORECRYPTO14=y
+CONFIG_XNU_SOURCE_PTHREAD=y
+CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+CONFIG_XNU_DT_PANIC_REGION=y
+CONFIG_XNU_ARMVIRT_PLATFORM=n
+CONFIG_XNU_ARM_DT_PLATFORM=y
+CONFIG_XNU_ARMCPU=y
+CONFIG_XNU_NATIVE_ARCH_TIMER=y
+CONFIG_XNU_NATIVE_PAN=y
+
+# --- VM16K: 16 KiB logical VM pages over the 4 KiB hardware granule ---------------------------
+# Enabled by patches/xnu-12377/0012-hes-vm16k.patch (-DHES_W00_VM16K=1) and --page-size=16384.
+CONFIG_XNU_ARM64_16K_PAGES=n
+CONFIG_XNU_NATIVE_CS_HASH_CACHE=n
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/hes-early-console/libHesEarlyConsole.a"
+CONFIG_XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -DXNU_HES_EARLY_CONSOLE=1 -DHES_W00_VM16K=1"
+
+# --- Storage: off, so Stage 2 kernels cannot touch UFS ----------------------------------------
+CONFIG_XNU_NATIVE_UFS=n
+CONFIG_XNU_SOURCE_STORAGE=n
+CONFIG_XNU_NATIVE_RAM_BLOCK=n
+CONFIG_XNU_VERIFIED_ROOT_PROBE=n
+CONFIG_XNU_OWNER_ROOT_AUDIT=n
+CONFIG_XNU_OWNER_ROOT_TRUST=n
+CONFIG_XNU_OWNER_CACHE_MOUNT=n
+CONFIG_XNU_OWNER_CACHE_STARTUP=n
+CONFIG_XNU_OWNER_BOOT_MANIFEST=n
+CONFIG_XNU_OWNER_DATA_MOUNT=n
+CONFIG_XNU_OWNER_UNION_SYSTEMOS=n
+
+# --- Display and GPU --------------------------------------------------------------------------
+# HesEarlyConsole owns the Write-Combine 0xfc800000 (1440x2304) panel console in Stage 2.
+CONFIG_XNU_BOOT_PROGRESS=n
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n
+CONFIG_XNU_NATIVE_ADRENO=n

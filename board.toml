@@ -1,0 +1,337 @@
+schema_version = 2
+
+# HES-W00 (Honor WIN Tablet, HES-W00 / HES-LGRP11, SM8850P, 16 GB + 512 GB) board description.
+#
+# Format 2. Layout: refs/UniXNU-iceland/board.toml (single macOS profile, no [os_overrides]).
+# Boot chain, SoC layer and kernel patch base: refs/UniXNU-baldur.
+# Reasons: ../analysis/sm8850p-baseline-comparison.md
+#
+# Two markers replace values nobody has proven for this tablet. They are strings on purpose, so a
+# tool that expects a number fails instead of using a guess:
+#   TODO_LIVE_ADB    obtainable from the running Android system or its firmware
+#   TODO_FIRST_UEFI  only obtainable once our own firmware runs
+# scripts/make-hes-w00-adt.py lists every field that still holds one.
+#
+# STATUS: Phase 1 UEFI (hes-w00Pkg) is hardware-verified via KernelBL RAM chainloading;
+# Phase 2 UEFI (HesPayloadDxe), dts/hes-w00.dts, HesEarlyConsole, Stage 2 XNU 12377 patches,
+# and GitHub Actions macos-26 cloud build workflow are prepared for Stage 2 RAM-only bring-up.
+
+[board]
+name = "hes-w00"
+soc = "SM8850P"
+soc_source = "sm8850"
+os_profile = "macos-27.3-26C5035r"
+description = "Honor WIN Tablet (HES-W00 / HES-LGRP11, SM8850P, 16 GB RAM, 512 GB UFS, 1440x2304 command-mode OLED)"
+kit = "hes-w00"
+model_id = "HES-W00"
+
+[arch]
+# Hardware translation granule. The 16 KiB logical VM pages (VM16K) sit on top of it.
+page_size = 4096
+
+[components]
+# Enough for UEFI, kernel entry and a panel console. Nothing here touches storage.
+# Later: RamBlock, VerifiedRoot (storage); AdrenoFirmware, AdrenoPM4 (GPU); QcomGeniSpi (touch).
+# Every ID added here needs an owner area in porting.toml.
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "XnuPrelink",
+  "DarwinBoot",
+  "GopFramebuffer",
+  "ArmSmmu4K",
+]
+
+[kernel]
+defconfig = "hes-w00_macos_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/sm8850.config", "os:configs/macos.config"]
+# The device series has no patches yet. See patches/README.md.
+patch_series = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "os:patches/xnu/series", "device:patches/xnu-12377/series"]
+# Stage 2 RAM-only kernel archives (storage/GPU/touch deferred until Stage 3).
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "build-libpthread-kernel.py",
+  "device:scripts/build-hes-early-console.py",
+]
+
+[kernel.prelink]
+# With CONFIG_XNU_ARM64_16K_PAGES=n the driver would prelink for 4 KiB pages. VM16K needs 16 KiB
+# segment alignment, so state it here. Same setting as baldur's macOS override.
+extra_args = ["--page-size=16384"]
+
+[device_tree]
+# Not written yet. It must describe exactly one contiguous memory range.
+source = "device:dts/hes-w00.dts"
+include_dirs = ["soc:dts"]
+
+[firmware]
+baseline = "mu_silicium"
+device = "hes-w00"
+config = "hes-w00"
+# Clean-room Phase 1 platform package: firmware/Platforms/Honor/hes-w00Pkg/
+preflight = ["scripts/sync-uefi-hes-w00.py"]
+dsc = "Platforms/Honor/hes-w00Pkg/hes-w00.dsc"
+fd = "Build/hes-w00Pkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+# Stock UEFI_FD in xbl_config_a is 0xc6800000 + 0x400000; place our FD at 0xc6900000 + 0x300000
+# (matching baldur) so 0xc6800000..0xc6900000 stays FD_Reserved and live VBAR_EL1 (0xc6804000) is safe.
+fd_base = "0xc6900000"
+fd_size = "0x00300000"
+boot_partition_max_bytes = 100663296
+submodules = [
+  "Common/Mu",
+  "Common/Mu_OEM_Sample",
+  "Silicium-ACPI",
+  "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl",
+]
+packages = [
+  "{uefi}",
+  "{uefi}/Platforms/Honor",
+  "{tree}/package",
+  "{tree}/drivers/DarwinBoot",
+  "{edk2}",
+  "{uefi}/Common/Mu",
+  "{uefi}/Common/Mu_OEM_Sample",
+  "{uefi}/Silicon/Qualcomm",
+  "{uefi}/Silicon/Silicium",
+  "{uefi}/Silicium-ACPI",
+  "{uefi}/Silicium-ACPI/Silicon/Qualcomm",
+]
+
+[firmware.defines]
+ENABLE_SECUREBOOT = "0"
+MEMORY_PROTECTION = "TRUE"
+SHIP_MODE = "FALSE"
+DEVICE_MODEL = "hes-w00"
+HES_PHASE = "2"
+BUILDID_STRING = "hes-w00-macos27"
+
+[adt.product.string]
+"artwork-display-gamut" = "sRGB"
+"product-soc-name" = "Qualcomm Snapdragon 8 Elite Gen 5"
+
+[adt.defaults.u32]
+sleep-disabled = 1
+vmm-present = 1
+
+[adt.chosen.u32]
+kernel-ctrr-to-be-enabled = 0
+
+[bootimg]
+# Label the splash window the way the loader looks it up. Address from this tablet's live FDT.
+dtb_node = [{ path = "/reserved-memory/splash_region", props = [{ name = "label", type = "s", value = "cont_splash_region" }, { name = "reg", type = "x", value = ["0x0", "0xfc800000", "0x0", "0x2b00000"] }] }]
+
+[bootimg.image]
+kernel_compression = "none"
+
+[payload]
+volume = "UNIXNUHES"
+# FAT volume size, not the boot image size. The packed image must fit boot_partition_max_bytes.
+size_mib = 200
+timeout = 3
+loader = "firmware"
+title = "UniXNU macOS (HES-W00)"
+tools = true
+panic_screen = true
+# cpus=1 for the first runs. No storage, GPU, touch, Wi-Fi or audio switches until those areas have
+# drivers. iceland and baldur both pass timebase-hz=24000000 over a 19.2 MHz counter.
+kernel_args = [
+  "-v",
+  "serial=3",
+  "debug=0x14e",
+  "cpus=1",
+  "timebase-hz=24000000",
+  "use_contiguous_hint=0",
+  "hes-early-console=1",
+  "disable-watchdogd=1",
+  "ml-timeout-sched-preemption=0",
+  "sched_preemption_disable_debug_mode=0",
+  "ml-timeout-interrupt-masked=0",
+  "interrupt-masked-debug-mode=0",
+]
+
+[payload.adt]
+# Mac17,11 / K114cAP identity of the macos-27.3-26C5035r profile.
+chip_id = "6050"
+# Supplied at build time from the environment. Never store it in this repository.
+unique_chip_id = "required"
+# 6 GiB, iceland's proven starting size on a 16 GB SM8850P. The largest hole-free bank here is
+# 0x8c0000000 + 0x33fdff000 (about 13.00 GiB). Grow only after S6 is stable.
+owned_memory_size = "0x180000000"
+owned_memory_excluded_ranges = 64
+owned_memory_outside_ranges = 64
+loader_inputs = true
+
+# No [payload.runtime]: it needs board scripts and a macOS IPSW, first used with storage.
+# No [userdata]: LUN 0 has no partition for UniXNU and its GPT entry array is full (64 of 64).
+
+[package]
+unixnu = "../refs/UniXNU"
+
+[package.defconfig]
+"macos-27.3-26C5035r" = "hes-w00_macos_defconfig"
+
+# ---------------------------------------------------------------------------------------------
+# Facts for people and for our own scripts. The unixnu driver does not read [hardware].
+# Sources: ../analysis/milestone2-live-report.md, ../analysis/live-adb/, docs/hardware-evidence.md
+# ---------------------------------------------------------------------------------------------
+
+[hardware]
+model = "HES-W00"
+model_group = "HES-LGRP11"
+platform = "canoe"
+firmware = "HES-W00 11.0.0.106(C00E100R101P1)"
+overlay_model = "Honor Technologies, Inc. HES base on Canoe QRD + ST54L + Pandeiro"
+soc_id = 661
+revision = "2.0"
+machine = "CANOEP"
+board_id = [8040, 0]                 # live FDT; dtbo[1] carries [6013, 0]
+msm_id = [661, 131072]
+pmic_id = "TODO_LIVE_ADB"            # qcom,pmic-id is absent from the live tree
+base_dtb = "vendor_boot_dtb_10.dtb"
+
+[hardware.memory]
+total_mib = "15,956.90"              # sum of System RAM in live /proc/iomem
+largest_bank = "0x8c0000000+0x33fdff000"
+ram_banks = [
+  "0x81960000+0xa0000",
+  "0x81a60000+0x1a0000",
+  "0x81cf4000+0xc000",
+  "0x82478000+0x28000",
+  "0x82600000+0x100000",
+  "0x82800000+0x16d80000",
+  "0x9959c000+0x64000",
+  "0x9ce80000+0x2e00000",
+  "0x9ffe0000+0x70000",
+  "0xa0c50000+0x730000",
+  "0xa9d80000+0x1a050000",
+  "0xc4800000+0x13000000",
+  "0xd79c0000+0x40000",
+  "0xd7c00000+0x400000",
+  "0xdb2a0000+0x24060000",
+  "0xff701000+0xff000",
+  "0x880000000+0x2f6fd000",
+  "0x8b0000000+0x8500000",
+  "0x8b8700000+0x1e00000",
+  "0x8c0000000+0x33fdff000",
+]
+
+[hardware.android]
+os_version = "17.0.0"
+patch_level = "2026-10"
+kernel = "6.12.58-android16-6-g3a7ac1674240-abogki541502914-4k"
+cmdline = "video=vfb:640x400,bpp=32,memsize=3072000 cpufreq.default_governor=performance nosoftlockup ufshcd_core.poll_queues=8 ufshcd_core.uic_cmd_timeout=5000 bootconfig buildvariant=user"
+bootconfig = [
+  "androidboot.hardware=qcom",
+  "androidboot.memcg=1",
+  "androidboot.usbcontroller=a600000.dwc3",
+  "androidboot.load_modules_parallel=true",
+  "androidboot.hypervisor.protected_vm.supported=true",
+  "androidboot.hypervisor.version=gunyah",
+  "androidboot.vendor.qspa=true",
+  "androidboot.selinux=enforcing",
+  "androidboot.init_fatal_panic=true",
+]
+
+[hardware.boot]
+# Gate 0, fastboot getvar all plus one "fastboot boot" of the stock boot_a image.
+# The efisp partition holds a modified LinuxLoader that knows every one of these variables, so it may
+# be what answered. "unlocked" is what that loader reported, not proof about the stock ABL.
+unlocked = true
+fastboot_boot_allowed = false
+fastboot_boot_error = "FAILED (remote: 'unknown command')"
+max_download_size = 805306368
+current_slot = "a"
+hw_revision = "20000"
+logical_block_size = 4096
+slot_a = "successful=yes unbootable=no retry=6"
+slot_b = "successful=no unbootable=no retry=0"
+secure = true
+android_reported_state = "flash.locked=1 verifiedbootstate=green"
+header_version = 4
+page_size = 4096
+kernel_addr = "0x8000"               # vendor_boot_a header fields, not observed load addresses
+ramdisk_addr = "0x1000000"
+tags_addr = "0x100"
+dtb_addr = "0x1f00000"
+boot_partition_bytes = 100663296
+load_base = "TODO_FIRST_UEFI"        # ABL boot_a load address (not required for KernelBL RAM chainloading)
+
+[hardware.uefi]
+stock_entry = "0xc6800000"
+stock_load_size = "0x2aa000"
+fd_region_base = "0xc6800000"
+fd_region_size = "0x400000"
+
+[hardware.soc]
+gicd = "0x17000000"                  # size 0x10000
+gic_its = "0x17040000"               # size 0x20000
+gicr = "0x17080000"                  # size 0x200000
+psci_method = "smc"
+timer = "0x17810000"
+cpu_regs = ["0x0", "0x100", "0x200", "0x300", "0x400", "0x500", "0x10000", "0x10100"]
+apps_smmu = "0x15000000"
+ufshc = "0x1d84000"
+ufs_phy = "0x1d80000"
+usb = "0xa600000"
+usbcontroller = "a600000.dwc3"
+
+[hardware.gpu]
+model = "Adreno840v2"
+compatible = "qcom,adreno-gpu-gen8-2-1"
+firmware = "gen80200"
+kgsl = "0x3d00000"
+gmu = "0x3d37000"
+smmu = "0x3da0000"
+mhz_range = [160, 1200]
+
+[hardware.storage]
+sda_4k_sectors = 124637184           # last LBA 124637183 equals the GPT header backup LBA
+lun0_gpt_entries_used = 64
+lun0_gpt_entries_total = 64
+
+[hardware.display]
+width = 1440
+height = 2304
+refresh_hz = [60, 90, 120, 165, 185, 240]
+panel_type = "dsi_cmd_mode"
+panel = "qcom,mdss_dsi_260_494_8p4_dphy_cmd:"
+panel_version = "ver_002"            # live cmdline msm_drm.panel_version=_ver_002 (otp_value=3)
+clockrate = 1723850000
+mdss = "0x9800000"
+dp_display = "0x9ad2000"             # status "ok" in the live tree; USB-C video output untested
+splash_base = "0xfc800000"
+splash_size = "0x2b00000"
+framebuffer_base = "0xfc800000"
+framebuffer_stride = 5760
+framebuffer_format = "a8r8g8b8"
+
+[hardware.touch]
+driver = "honor_thp"
+input_devices = ["input_mt_wrapper 2888:2000", "honor,ts_pen 2888:0000"]
+spi_bus = "ac0000.qcom,qupv3_1_geni_se/a88000.spi"  # spi2.0
+input_max = [1440, 2304]
+gpio_reset = 13                      # /soc/pinctrl@f000000
+gpio_irq = 158                       # /soc/pinctrl@f000000
+gpio_cs = 43                         # /soc/pinctrl@f000000
+gpio_controller = "/soc/pinctrl@f000000"
+supplies = ["l14b-e0", "l4b-e0"]
+controller = "THESCI1500 (thp v2)"   # live /sys/devices/platform/honor_thp/touch_chip_info (coordinate_protocol=v2)
+
+[hardware.peripherals]
+wifi = "17cb:1107"                   # kiwi_v2, WCN7850 family; not the siblings' 17cb:110e
+audio_amplifier = "fs192x"           # two, I2C 24-0050 and 24-0051 on 990000.i2c
+audio_codec = "wcd939x"              # I2C 3-000e on a8c000.i2c, plus SoundWire
+haptics = "aw8693x"                  # two, on 1a8c000.i2c
+haptics_right = "22-005a"
+haptics_left = "22-005b"             # wuji has left and right the other way round
+charger = "honor_charger_adsp"       # active: honor,charger_adsp + direct_charger_{sc,hsc}_adsp + qcom,battery-charger
+charger_ic = "adsp-managed (no direct AP IC)"
+fan_gpio_pwm = 9
+fan_gpio_power = 11
+fan_gpio_irq = 10
+fan_rpm_range = [5800, 13000]
+fan_pwm = "/soc/arbiter@c400000/spmi@c426000/pmh0101@1/pwms@eb00 (ch=3, period=40000ns)"
+fan_gpio_controller = "pwm=pmh0101@1/pinctrl@8800, power=qcom,pmih010x@7/pinctrl@8800"

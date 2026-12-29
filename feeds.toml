@@ -1,0 +1,8 @@
+# Package feeds for hes-w00. Paths are relative to this directory.
+#
+# Self-contained SM8850 SoC layer (copied from refs/UniXNU-baldur/soc/sm8850) so local builds
+# and GitHub Actions macOS-26 cloud builds resolve identically.
+[[source]]
+name = "sm8850"
+kind = "soc"
+local = "soc/sm8850"

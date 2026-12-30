@@ -108,9 +108,9 @@ diff --git a/pexpert/arm/pe_kprintf.c b/pexpert/arm/pe_kprintf.c
 diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
-@@ -158,6 +158,13 @@
- get_serial_functions(serial_device_t device)
- {
+@@ -878,6 +878,13 @@
+ 	vm_offset_t     soc_base;
+ 
  	struct pe_serial_functions *fns = gPESF;
 +
 +#if defined(XNU_HES_EARLY_CONSOLE) && XNU_HES_EARLY_CONSOLE
@@ -119,6 +119,6 @@ diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
 +		hes_early_console_init();
 +	}
 +#endif
- 	while (fns != NULL) {
- 		if (fns->device == device) {
- 			return fns;
+ 
+ 	/**
+ 	 * Even if the serial devices have already been initialized on cold boot,

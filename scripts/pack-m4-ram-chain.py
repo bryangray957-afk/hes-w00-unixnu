@@ -182,24 +182,70 @@ def generate_adt(unixnu_dir: Path, dtb_path: Path, out_adt: Path, unique_chip_id
     return out_adt
 
 
-def ensure_edk2_lzma_header(kernel_path: Path, work_dir: Path) -> Path:
+def prepare_raw_macho_kernel(kernel_path: Path, work_dir: Path) -> Path:
+    """Return a raw uncompressed little-endian 64-bit Mach-O kernel for DarwinBoot."""
     data = kernel_path.read_bytes()
-    if len(data) >= 13 and data[0] == 0x5D and data[5:13] == b"\xff" * 8:
-        raw_len = len(lzma.decompress(data, format=lzma.FORMAT_ALONE))
-        patched = bytearray(data)
-        patched[5:13] = struct.pack("<Q", raw_len)
-        fixed = work_dir / "kernel.macho.edk2.lzma"
-        fixed.write_bytes(bytes(patched))
-        print(f"[*] Patched LZMA-alone uncompressed size header: {raw_len} B ({raw_len:#x})")
-        return fixed
     if len(data) >= 13 and data[0] == 0x5D:
-        raw_len = struct.unpack_from("<Q", data, 5)[0]
-        print(f"[*] LZMA-alone kernel header OK: compressed={len(data)} B, uncompressed={raw_len} B ({raw_len:#x})")
-        return kernel_path
-    if data[:4] in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf"):
-        print(f"[*] Raw Mach-O kernel: {len(data)} B")
-        return kernel_path
-    raise SystemExit(f"ERROR: unrecognized kernel format ({kernel_path}, magic={data[:8].hex()})")
+        raw = lzma.decompress(data, format=lzma.FORMAT_ALONE)
+        raw_path = work_dir / "kernel.macho.raw"
+        raw_path.write_bytes(raw)
+        print(f"[*] Decompressed LZMA-alone kernel: {len(data)} B -> {len(raw)} B ({len(raw):#x})")
+    elif data[:4] == b"\xcf\xfa\xed\xfe":
+        raw = data
+        raw_path = kernel_path
+        print(f"[*] Raw Mach-O kernel: {len(raw)} B ({len(raw):#x})")
+    else:
+        raise SystemExit(f"ERROR: unrecognized kernel format ({kernel_path}, magic={data[:8].hex()})")
+
+    if len(raw) < 32:
+        raise SystemExit(f"ERROR: kernel Mach-O too small ({len(raw)} B)")
+    magic, cputype, _cpusubtype, filetype = struct.unpack_from("<IIII", raw, 0)
+    if magic != 0xFEEDFACF or cputype != 0x0100000C or filetype not in (2, 12):
+        raise SystemExit(
+            f"ERROR: invalid Mach-O header for DarwinBoot: magic={magic:#x} cputype={cputype:#x} filetype={filetype}"
+        )
+    print(
+        f"[+] Verified raw Mach-O kernel: {raw_path.name} ({len(raw)} B, filetype={filetype}, "
+        f"sha256={sha256_file(raw_path)})"
+    )
+    return raw_path
+
+
+def verify_unxnfat1_chunk0(packed_path: Path) -> None:
+    """Confirm UNXNFAT1 header and chunk 0 decompress to a valid FAT boot sector."""
+    blob = packed_path.read_bytes()
+    if blob[:8] != UNXNFAT1_MAGIC:
+        raise SystemExit("ERROR: UNXNFAT1 magic mismatch")
+    logical_size, chunk_size, chunk_count = struct.unpack_from("<QII", blob, 8)
+    if logical_size == 0 or chunk_size != UNXNFAT1_CHUNK_SIZE or chunk_count == 0:
+        raise SystemExit(
+            f"ERROR: invalid UNXNFAT1 header: logical={logical_size} chunk={chunk_size} count={chunk_count}"
+        )
+    off0, len0 = struct.unpack_from("<II", blob, UNXNFAT1_HEADER_SIZE)
+    chunk0 = lzma.decompress(blob[off0 : off0 + len0], format=lzma.FORMAT_ALONE)
+    if len(chunk0) < 512 or chunk0[510:512] != b"\x55\xaa":
+        raise SystemExit(f"ERROR: UNXNFAT1 chunk 0 missing FAT 0x55AA signature (got {chunk0[510:512].hex()})")
+    print(f"[+] Verified UNXNFAT1 chunk 0: FAT boot signature 0x55AA OK ({len(chunk0)} B)")
+
+
+def verify_fat_kernel_magic(fat_path: Path, work_dir: Path) -> None:
+    """Extract Payloads/kernel.macho back from FAT32 and verify raw 0xfeedfacf magic."""
+    check_path = work_dir / "_verify_kernel.macho"
+    check_path.unlink(missing_ok=True)
+    try:
+        run(["mcopy", "-i", str(fat_path), "::/EFI/UniXNU/Payloads/kernel.macho", str(check_path)])
+        hdr = check_path.read_bytes()[:32]
+        if len(hdr) < 32:
+            raise SystemExit(f"ERROR: staged kernel.macho too short ({len(hdr)} B)")
+        magic, _cpu, _sub, filetype = struct.unpack_from("<IIII", hdr, 0)
+        if magic != 0xFEEDFACF or filetype not in (2, 12):
+            raise SystemExit(f"ERROR: staged kernel.macho invalid magic={magic:#x} filetype={filetype}")
+        print(
+            f"[+] Verified FAT32 kernel.macho: {check_path.stat().st_size} B, "
+            f"magic={magic:#x}, filetype={filetype}"
+        )
+    finally:
+        check_path.unlink(missing_ok=True)
 
 
 def pack_unxnfat1(raw_fat: Path, out_packed: Path) -> Path:
@@ -215,7 +261,7 @@ def pack_unxnfat1(raw_fat: Path, out_packed: Path) -> Path:
     offset = table_size
     for idx in range(chunk_count):
         plain = raw[idx * UNXNFAT1_CHUNK_SIZE : (idx + 1) * UNXNFAT1_CHUNK_SIZE]
-        comp = bytearray(lzma.compress(plain, format=lzma.FORMAT_ALONE, preset=6))
+        comp = bytearray(lzma.compress(plain, format=lzma.FORMAT_ALONE, preset=3))
         if len(comp) < 13 or comp[0] != 0x5D:
             raise SystemExit("ERROR: unexpected LZMA-alone output header")
         # EDK2 LzmaUefiDecompress requires explicit 64-bit uncompressed size.
@@ -239,6 +285,7 @@ def pack_unxnfat1(raw_fat: Path, out_packed: Path) -> Path:
     out_packed.parent.mkdir(parents=True, exist_ok=True)
     out_packed.write_bytes(bytes(buf))
     print(f"[+] UNXNFAT1 packed: {raw_fat.name} ({logical_size} B) -> {out_packed.name} ({len(buf)} B, {chunk_count} chunks)")
+    verify_unxnfat1_chunk0(out_packed)
     return out_packed
 
 
@@ -415,13 +462,13 @@ def main() -> int:
         build_chain_p2_efi(fd_path, payload_path, out_efi, work_dir)
         return 0
 
-    kernel_in = ensure_edk2_lzma_header(args.kernel.resolve(), work_dir)
+    kernel_in = prepare_raw_macho_kernel(args.kernel.resolve(), work_dir)
     boot_args = read_board_kernel_args()
     if args.extra_args.strip():
         boot_args = (boot_args + " " + args.extra_args.strip()).strip()
     print(f"[*] kernel boot-args ({len(boot_args)} B): {boot_args}")
 
-    needed_mib = int(math.ceil((kernel_in.stat().st_size + adt_path.stat().st_size) / (1024 * 1024))) + 6
+    needed_mib = int(math.ceil((kernel_in.stat().st_size + adt_path.stat().st_size) / (1024 * 1024))) + 12
     payload_mib = max(36, args.payload_mib, needed_mib)
     toml_text = "\n".join([
         "version = 1",
@@ -458,6 +505,7 @@ def main() -> int:
         "kernel.macho": kernel_in,
         "kernel.macho.adt": adt_path,
     })
+    verify_fat_kernel_magic(fat_path, work_dir)
     payload_path = fat_path if args.raw_fat else pack_unxnfat1(fat_path, work_dir / "hes-m4-kernel.unxnfat1")
     out_efi = out_dir / "hes-chain-m4-kernel.efi"
     build_chain_p2_efi(fd_path, payload_path, out_efi, work_dir)
@@ -467,8 +515,10 @@ def main() -> int:
         "efi_size": out_efi.stat().st_size,
         "efi_sha256": sha256_file(out_efi),
         "fd_sha256": sha256_file(fd_path),
+        "fat_mib": payload_mib,
         "payload_size": payload_path.stat().st_size,
         "payload_sha256": sha256_file(payload_path),
+        "kernel_raw_size": kernel_in.stat().st_size,
         "kernel_sha256": sha256_file(kernel_in),
         "adt_sha256": sha256_file(adt_path),
         "boot_args": boot_args,

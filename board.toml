@@ -144,6 +144,7 @@ kernel_args = [
   "cpus=1",
   "timebase-hz=24000000",
   "use_contiguous_hint=0",
+  "window-auto=0",
   "hes-early-console=1",
   "disable-watchdogd=1",
   "ml-timeout-sched-preemption=0",

@@ -56,6 +56,18 @@ jobs:
           path: UniXNU
           submodules: recursive
 
+      - name: pin GopFramebuffer commit compatible with Baldur display patches
+        run: |
+          set -euo pipefail
+          GOP_REF="53f49cd506aa8e07adcfda22a620a2c70671e5b6"
+          cd UniXNU/drivers/GopFramebuffer
+          if ! git cat-file -e "${GOP_REF}^{commit}" 2>/dev/null; then
+            git fetch --depth 1 origin "$GOP_REF" || git fetch --unshallow origin
+          fi
+          git checkout --detach "$GOP_REF"
+          test "$(git rev-parse HEAD)" = "$GOP_REF"
+          echo "HES_GOP_FRAMEBUFFER_REF=$GOP_REF" >> "$GITHUB_ENV"
+
       - name: select Xcode
         run: |
           ls -d /Applications/Xcode*.app 2>/dev/null || true
@@ -166,10 +178,18 @@ jobs:
           SYSOS=$(ls "$IPSW_CACHE"/*141-22145-021*.trustcache | head -n 1)
           APPOS=$(ls "$IPSW_CACHE"/*141-22106-021*.trustcache | head -n 1)
           python3 scripts/bundle-ipsw-trust.py "$OUT/ipsw.trustcache" "$STATIC" "$SYSOS" "$APPOS"
+          METAL_BIN="$GITHUB_WORKSPACE/stage-softmetal/NativeSoftMetal.bundle/Contents/MacOS/NativeSoftMetal"
+          CDHASH=$(codesign -dvv "$METAL_BIN" 2>&1 | awk -F= '/^CDHash=/{print $2; exit}')
+          if ! [[ "$CDHASH" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "ERROR: failed to extract 40-hex CDHash from $METAL_BIN (got '$CDHASH')" >&2
+            codesign -dvv "$METAL_BIN" 2>&1 || true
+            exit 1
+          fi
+          echo "NativeSoftMetal CDHash=$CDHASH"
           python3 scripts/trust-append-module.py \
             "$OUT/ipsw.trustcache" \
             "$OUT/kernel.macho.trustcache" \
-            "$GITHUB_WORKSPACE/stage-softmetal/NativeSoftMetal.bundle/Contents/MacOS/NativeSoftMetal"
+            "$CDHASH"
           rm -f "$OUT/ipsw.trustcache" "$OUT/ipsw.trustcache.json"
 
       - name: fetch OS DMG and build 120 GiB macOS Data seed (user yixin)
@@ -181,7 +201,8 @@ jobs:
         run: |
           set -euo pipefail
           OUT="$GITHUB_WORKSPACE/dist-stage3b2"
-          OS_DMG=$(python3 - <<'PY'
+          rm -f /tmp/hes-os-dmg.path
+          python3 - <<'PY'
           import sys
           from pathlib import Path
           sys.path.insert(0, "scripts")
@@ -194,9 +215,11 @@ jobs:
           ])
           ctx = ux_config.Context(args)
           dmg = Ipsw(ctx).disk_image("OS")
-          print(dmg)
+          Path("/tmp/hes-os-dmg.path").write_text(str(dmg) + "\n", encoding="utf-8")
           PY
-          )
+          OS_DMG="$(cat /tmp/hes-os-dmg.path)"
+          rm -f /tmp/hes-os-dmg.path
+          test -f "$OS_DMG" || { echo "ERROR: OS_DMG missing: '$OS_DMG'" >&2; exit 1; }
           echo "OS_DMG=$OS_DMG"
           PW="${UNIXNU_LAB_PASSWORD:-password}"
           if [ -z "${UNIXNU_LAB_PASSWORD:-}" ]; then

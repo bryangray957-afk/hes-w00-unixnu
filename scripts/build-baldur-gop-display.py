@@ -24,6 +24,7 @@ baldur-live-log keeps its console and nothing else changes.
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -1037,7 +1038,7 @@ OSDefineOperatorMethods(NativeLegacyDisplay)'''
          '        if(!baldur_touch_keyboard_overlay)return 0;\n'
          '#endif\n'
          '        if(!primary || tbGopConsoleKeep() ||\n'
-         '           w!=1904 || h!=3040 || rowBytes<w*4u || rowBytes>UINT32_MAX ||\n'
+         '           w!=1440 || h!=2304 || rowBytes<w*4u || rowBytes>UINT32_MAX ||\n'
          '           !bootMapping || bootMapping->getLength()<rowBytes*h)return 0;\n'
          '        return baldur_touch_keyboard_overlay(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),\n'
          '                                      uint32_t(rowBytes));\n'
@@ -1473,8 +1474,8 @@ def add_panel_edid(hook):
     """
     hook('uint64_t clock=(uint64_t)(width+hBlank)*(height+vBlank)*hz/10000;if(clock>0xffff)clock=0xffff;',
          r'''const uint64_t pixels=uint64_t(width+hBlank)*(height+vBlank);
-        const bool panel120=hz==120 && ((width==3040 && height==1904) ||
-                                        (width==1904 && height==3040));
+        const bool panel120=hz==120 && ((width==2304 && height==1440) ||
+                                        (width==1440 && height==2304));
         // Compatibility DTD only. The panel still publishes one IOAV timing.
         uint64_t clock=pixels*(panel120 ? 60 : hz)/10000;
         if(clock>0xffff)clock=0xffff;''')
@@ -1976,7 +1977,7 @@ extern "C" void baldur_dp_gpu_finish(uint64_t,int) __attribute__((weak_import));
     hook('uint64_t timeoutMs,NGPSwap *out) {', 'uint64_t timeoutMs,NGPSwap *out,BaldurMirrorSwap *mirror) {')
     hook('out->reserved=id;', '''out->reserved=id;
     // This gate also protects complete/abandon. No DP worker locks here.
-    if(mirror && format==NGP_BGRX8888 && width==3040 && height==1904 && stride>=3040*4 &&
+    if(mirror && format==NGP_BGRX8888 && width==2304 && height==1440 && stride>=2304*4 &&
        !(stride&3) && stride<=out->bytes/height && &baldur_dp_gpu_acquire && &baldur_dp_gpu_finish)
         mirror->layout=baldur_dp_gpu_acquire(sequence,&mirror->slot);''')
     hook('completeSwap(uint64_t sequence,int status);', 'completeSwap(uint64_t sequence,int status,bool mirrored=false);')
@@ -2020,7 +2021,7 @@ def main():
     device, tree, framework, _ = resolve_context()
     gop_dir = framework / 'drivers/GopFramebuffer'
     # The framework checkout records the pinned submodule commit as its gitlink.
-    expected_gop = subprocess.check_output(
+    expected_gop = os.environ.get('HES_GOP_FRAMEBUFFER_REF', '').strip() or subprocess.check_output(
         ['git', '-C', str(framework), 'rev-parse', 'HEAD:drivers/GopFramebuffer'],
         text=True).strip()
     if revision(gop_dir) != expected_gop:

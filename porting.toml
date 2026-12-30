@@ -89,16 +89,16 @@ result = "Live System RAM banks and firmware reservations."
 
 [[area]]
 id = "storage"
-status = "planned"
+status = "implemented"
 components = []
-paths = ["docs/hardware-evidence.md"]
-inputs = ["UFS 0x1d84000, PHY 0x1d80000; sda has 124637184 sectors of 4096 bytes."]
-configuration = ["All storage options are n."]
-procedure = ["Not run."]
-findings = ["The LUN 0 GPT uses 64 of 64 entries, so a new partition needs a separate layout plan."]
+paths = ["docs/hardware-evidence.md", "package/HesEarlyConsole/hes_ufs_probe.c"]
+inputs = ["UFS 0x1d84000, PHY 0x1d80000, IRQ SPI 265, APPS SMMU SID 0x60; sda has 124637184 sectors of 4096 bytes."]
+configuration = ["Stage 3B.1 keeps all write storage options off (CONFIG_XNU_NATIVE_UFS=n, CONFIG_XNU_SOURCE_STORAGE=n) and enables read-only hes-ufs-probe=1."]
+procedure = ["Run RAM-only boot with hes-ufs-probe=1 and inspect HES_UFS lines on COM7 USB-C CDC-ACM console."]
+findings = ["LUN 0 GPT currently uses 64 of 64 entries (LBA 2..3), with LBA 4..5 free before sda1 (LBA 6) and 512 free sectors before backup GPT.", "Planned Stage 3B.2 layout (user-approved target, pending user backup and final confirmation before any write): expand GPT to 128 entries, shrink userdata to 300 GiB, add sda65 (unixnu ~157.9 GiB)."]
 completion = ["Read-only identification and GPT read match Android before any write is considered."]
-limits = ["No partition is assigned to UniXNU, so board.toml has no userdata table."]
-next_action = ["None until the kernel reaches bsd_init."]
+limits = ["No partition is assigned to UniXNU yet; hes_ufs_probe.c contains zero write opcodes."]
+next_action = ["Build and hardware-verify Stage 3B.1 read-only UFS probe via m4-kernel #12."]
 [[area.evidence]]
 kind = "source"
 reference = "docs/hardware-evidence.md"

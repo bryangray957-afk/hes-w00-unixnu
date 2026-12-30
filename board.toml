@@ -152,6 +152,7 @@ kernel_args = [
   "window-auto=0",
   "hes-early-console=1",
   "hes-usb-cdc=2",
+  "hes-ufs-probe=1",
   "disable-watchdogd=1",
   "ml-timeout-sched-preemption=0",
   "sched_preemption_disable_debug_mode=0",

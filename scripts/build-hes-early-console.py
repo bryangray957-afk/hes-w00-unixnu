@@ -19,7 +19,7 @@ XNU_OBJ_DIR = Path("build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837")
 COMPILE_RECORD = "osfmk/DEVELOPMENT/startup.o.json"
 ARCHIVE_DIR = Path("build/hes-early-console")
 ARCHIVE_NAME = "libHesEarlyConsole.a"
-SOURCES = ("hes_early_console.c", "hes_stage2_stubs.c")
+SOURCES = ("hes_early_console.c", "hes_stage2_stubs.c", "hes_ufs_probe.c")
 
 
 def load_helper(name: str, path: Path):

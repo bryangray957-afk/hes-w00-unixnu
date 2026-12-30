@@ -1,0 +1,19 @@
+Subject: [PATCH] hes-w00: hook read-only SM8850P UFS probe after vfsinit()
+
+Calls hes_ufs_ro_probe() (gated by boot-arg hes-ufs-probe=1) after vfsinit()
+in bsd_init(). Strictly read-only: zero write opcodes, zero partition writes.
+
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -794,6 +794,10 @@
+ 	/* Initialize the file systems. */
+ 	bsd_init_kprintf("calling vfsinit\n");
+ 	vfsinit();
++#if defined(XNU_HES_UFS_PROBE) && XNU_HES_UFS_PROBE
++	extern void hes_ufs_ro_probe(void);
++	hes_ufs_ro_probe();
++#endif
+ #if DEVELOPMENT || DEBUG
+ 	native_apfs_load_probe();
+ 	native_mobile_graphics_load_probe();

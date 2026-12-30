@@ -176,6 +176,38 @@ static void test_edid_240hz(void)
 	printf("[PASS] 240Hz EDID 1.4 + DisplayID 2.0 (portrait & landscape checksums)\n");
 }
 
+static void test_edid_185hz_masked(void)
+{
+	const uint8_t uuid[16] = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };
+	const uint32_t mask185 = BALDUR_PANEL_MODE_ALL_MASK & ~1U; /* hide 240Hz */
+	uint8_t edid[256] = { 0 };
+	assert(baldur_panel_build_edid(edid, 1440U, 2304U, 113U, 181U, uuid, mask185, 185U));
+	for (unsigned blk = 0U; blk < 2U; ++blk) {
+		unsigned sum = 0U;
+		for (unsigned i = 0U; i < 128U; ++i) sum += edid[blk * 128U + i];
+		assert((sum & 0xFFU) == 0U);
+	}
+	const uint8_t *x = edid + 128;
+	const unsigned didEnd = 5U + (unsigned)x[2];
+	assert(didEnd == 107U && didEnd < 127U);
+	unsigned dsum = 0U;
+	for (unsigned i = 1U; i <= didEnd; ++i) dsum += x[i];
+	assert((dsum & 0xFFU) == 0U);
+	/* First Type VII block header is at x + 5 + 19 = x + 24; 4 entries (185/165/120/90 Hz). */
+	const uint8_t *blk7 = x + 24;
+	assert(blk7[0] == 0x22U && blk7[2] == 80U);
+	const uint8_t *t0 = blk7 + 3;
+	const uint32_t khz0 = ((uint32_t)t0[0] | ((uint32_t)t0[1] << 8) | ((uint32_t)t0[2] << 16)) + 1U;
+	const uint64_t expected185Khz = ((uint64_t)(1440U + BALDUR_PANEL_RB_HBLANK) *
+	                                 (uint64_t)(2304U + BALDUR_PANEL_RB_VBLANK) * 185ULL + 500ULL) / 1000ULL;
+	assert(khz0 == (uint32_t)expected185Khz);
+	assert(t0[3] == 0x88U); /* 185Hz marked preferred */
+	assert(blk7[3 + 20 + 3] == 0x08U);
+	assert(blk7[3 + 40 + 3] == 0x08U);
+	assert(blk7[3 + 60 + 3] == 0x08U);
+	printf("[PASS] 185Hz-capped EDID 1.4 + DisplayID 2.0 (185/165/120/90Hz, 185Hz preferred)\n");
+}
+
 int main(void)
 {
 	test_timing_tables();
@@ -183,6 +215,7 @@ int main(void)
 	test_smmu_and_vig();
 	test_vsync_irq();
 	test_edid_240hz();
+	test_edid_185hz_masked();
 	printf("ALL HES-W00 DPU 240Hz HOST TESTS PASSED\n");
 	return 0;
 }

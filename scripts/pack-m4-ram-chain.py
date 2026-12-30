@@ -416,7 +416,7 @@ def main() -> int:
     ap.add_argument(
         "--default-entry",
         default="xnu",
-        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120"],
+        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240"],
         help="Default menu entry ID",
     )
     ap.add_argument("--out-name", default="hes-chain-m4-kernel.efi", help="Output EFI filename under --out-dir")
@@ -556,24 +556,28 @@ def main() -> int:
 
     if args.stage4c:
         t1_args = replace_tokens(boot_args, {
-            "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "240", "backlight": "1", "vsync": "240",
+            "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "185", "backlight": "1", "vsync": "185",
             "hes-touch": "1", "hes-touch-wake": "1", "hes-touch-orient": "0",
         })
         t2_args = replace_tokens(boot_args, {
-            "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "240", "backlight": "1", "vsync": "240",
+            "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "185", "backlight": "1", "vsync": "185",
             "hes-touch": "2", "hes-touch-wake": "1", "hes-touch-orient": "0",
         })
         t3_args = replace_tokens(boot_args, {
-            "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "240", "backlight": "1", "vsync": "240",
+            "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "185", "backlight": "1", "vsync": "185",
             "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
         })
         t3_land_args = replace_tokens(boot_args, {
-            "tb-land": "1", "dpu-scanout": "1", "dpu-vblank": "1", "dpu-hz": "240", "backlight": "1", "vsync": "240",
+            "tb-land": "1", "dpu-scanout": "1", "dpu-vblank": "1", "dpu-hz": "185", "backlight": "1", "vsync": "185",
             "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
         })
         notouch_args = replace_tokens(boot_args, {
-            "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "240", "backlight": "1", "vsync": "240",
+            "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "185", "backlight": "1", "vsync": "185",
             "hes-touch": "0",
+        })
+        t3_240_args = replace_tokens(boot_args, {
+            "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "240", "dpu-allow-240": "1", "backlight": "1", "vsync": "240",
+            "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
         })
         t3_s1_120_args = replace_tokens(boot_args, {
             "dpu-scanout": "1", "dpu-vblank": "1", "dpu-hz": "120", "backlight": "1", "vsync": "120",
@@ -591,6 +595,10 @@ def main() -> int:
             "tb-land": "1", "dpu-scanout": "1", "dpu-vblank": "1", "dpu-hz": "120", "backlight": "1", "vsync": "120",
             "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
         })
+        t3_gop_args = replace_tokens(boot_args, {
+            "dpu-scanout": "0", "dpu-vblank": "0", "dpu-hz": "0", "backlight": "0", "vsync": "120",
+            "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
+        })
         toml_text = "\n".join([
             "version = 1",
             "[boot]",
@@ -603,7 +611,7 @@ def main() -> int:
             "",
             "[[entry]]",
             'id = "xnu"',
-            'title = "Boot macOS 27.3 Touch L1 Identify + DPU 240Hz + A840v2"',
+            'title = "Boot macOS 27.3 Touch L1 Identify + DPU 185Hz + A840v2"',
             'type = "xnu"',
             'path = "Payloads/kernel.macho"',
             *initrd_line,
@@ -611,7 +619,7 @@ def main() -> int:
             "",
             "[[entry]]",
             'id = "xnu-t2"',
-            'title = "Boot macOS 27.3 Touch L2 Decode & Track + DPU 240Hz + A840v2"',
+            'title = "Boot macOS 27.3 Touch L2 Decode & Track + DPU 185Hz + A840v2"',
             'type = "xnu"',
             'path = "Payloads/kernel.macho"',
             *initrd_line,
@@ -619,7 +627,7 @@ def main() -> int:
             "",
             "[[entry]]",
             'id = "xnu-t3"',
-            'title = "Boot macOS 27.3 Touch L3 Full HID Portrait + DPU 240Hz + A840v2"',
+            'title = "Boot macOS 27.3 Touch L3 Full HID Portrait + DPU 185Hz + A840v2"',
             'type = "xnu"',
             'path = "Payloads/kernel.macho"',
             *initrd_line,
@@ -627,7 +635,7 @@ def main() -> int:
             "",
             "[[entry]]",
             'id = "xnu-t3-land"',
-            'title = "Boot macOS 27.3 Touch L3 Full HID Landscape 2304x1440 + A840v2"',
+            'title = "Boot macOS 27.3 Touch L3 Full HID Landscape 2304x1440 + DPU 185Hz + A840v2"',
             'type = "xnu"',
             'path = "Payloads/kernel.macho"',
             *initrd_line,
@@ -635,11 +643,19 @@ def main() -> int:
             "",
             "[[entry]]",
             'id = "xnu-notouch"',
-            'title = "Boot macOS 27.3 Stage 4B Touch-Off Fallback + DPU 240Hz"',
+            'title = "Boot macOS 27.3 Stage 4B Touch-Off Fallback + DPU 185Hz"',
             'type = "xnu"',
             'path = "Payloads/kernel.macho"',
             *initrd_line,
             f'args = "{notouch_args}"',
+            "",
+            "[[entry]]",
+            'id = "xnu-t3-240"',
+            'title = "Boot macOS 27.3 Touch L3 + DPU 240Hz Opt-In Probe (Clock-Limited)"',
+            'type = "xnu"',
+            'path = "Payloads/kernel.macho"',
+            *initrd_line,
+            f'args = "{t3_240_args}"',
             "",
             "[[entry]]",
             'id = "xnu-t3-s1-120"',
@@ -672,6 +688,14 @@ def main() -> int:
             'path = "Payloads/kernel.macho"',
             *initrd_line,
             f'args = "{t3_land_120_args}"',
+            "",
+            "[[entry]]",
+            'id = "xnu-t3-gop"',
+            'title = "Boot macOS 27.3 Touch L3 + Stock 120Hz GOP + A840v2 (Bisect)"',
+            'type = "xnu"',
+            'path = "Payloads/kernel.macho"',
+            *initrd_line,
+            f'args = "{t3_gop_args}"',
             "",
             "[[entry]]",
             'id = "reset"',

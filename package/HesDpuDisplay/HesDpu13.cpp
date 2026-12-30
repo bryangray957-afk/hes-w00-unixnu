@@ -435,6 +435,93 @@ static int applyPanelHzInternal(uint32_t targetHz, bool notifyGop)
 	return 0;
 }
 
+static void logDpuClockProbeOnce(void)
+{
+	uint32_t probeArg = 1U;
+	(void)PE_parse_boot_argn("dpu-clk-probe", &probeArg, sizeof(probeArg));
+	if (probeArg == 0U) {
+		return;
+	}
+
+	/* Part A: Measure active DSI0 pixel burst duration (xfer_us) and frame period (period_us). */
+	uint32_t xferUs = 0U, periodUs = 0U;
+	dsiLockAcquire();
+	uintptr_t dsiVa = ensureDsi0Locked();
+	if (dsiVa) {
+		uint64_t tStart = 0ULL, tEnd = 0ULL, tNext = 0ULL;
+		bool prevBusy = (rd(dsiVa, HES_DSI_STATUS_OFF) & HES_DSI_STATUS_CMD_MDP_BUSY) != 0U;
+		for (unsigned i = 0U; i < 2500U; ++i) {
+			IODelay(10);
+			const bool busy = (rd(dsiVa, HES_DSI_STATUS_OFF) & HES_DSI_STATUS_CMD_MDP_BUSY) != 0U;
+			if (!prevBusy && busy) {
+				if (tStart == 0ULL) {
+					tStart = mach_absolute_time();
+				} else if (tEnd != 0ULL) {
+					tNext = mach_absolute_time();
+					break;
+				}
+			} else if (prevBusy && !busy && tStart != 0ULL && tEnd == 0ULL) {
+				tEnd = mach_absolute_time();
+			}
+			prevBusy = busy;
+		}
+		if (tStart != 0ULL && tEnd > tStart) {
+			uint64_t ns = 0ULL;
+			absolutetime_to_nanoseconds(tEnd - tStart, &ns);
+			xferUs = static_cast<uint32_t>(ns / 1000ULL);
+		}
+		if (tStart != 0ULL && tNext > tStart) {
+			uint64_t ns = 0ULL;
+			absolutetime_to_nanoseconds(tNext - tStart, &ns);
+			periodUs = static_cast<uint32_t>(ns / 1000ULL);
+		}
+	}
+	dsiLockRelease();
+
+	/* Part B: Read-only DSI0 PHY/PLL snapshot (16 KiB-aligned 0x09AC0000+0x4000). */
+	uint32_t phy0 = 0U, phy24 = 0U, phy2c = 0U;
+	uint32_t pll0 = 0U, pll24 = 0U, pll90 = 0U;
+	uint32_t pllDec = 0U, pllFrL = 0U, pllFrM = 0U, pllFrH = 0U, pllOut = 0U;
+	MapWin phyWin;
+	if (mapMmio(phyWin, 0x09AC0000ULL, 0x4000ULL)) {
+		phy0   = rd(phyWin.va, 0x1000U);
+		phy24  = rd(phyWin.va, 0x1024U);
+		phy2c  = rd(phyWin.va, 0x102CU);
+		pll0   = rd(phyWin.va, 0x1500U);
+		pll24  = rd(phyWin.va, 0x1524U);
+		pll90  = rd(phyWin.va, 0x1590U);
+		pllDec = rd(phyWin.va, 0x15CCU);
+		pllFrL = rd(phyWin.va, 0x15D0U);
+		pllFrM = rd(phyWin.va, 0x15D4U);
+		pllFrH = rd(phyWin.va, 0x15D8U);
+		pllOut = rd(phyWin.va, 0x15E8U);
+		unmapMmio(phyWin);
+	}
+
+	/* Part C: Read-only DISPCC snapshot (0x09BA2000 mapped 16 KiB-aligned at 0x09BA0000+0x8000). */
+	uint32_t mdpCmd = 0U, mdpCfg = 0U;
+	uint32_t p0[4] = {}, p1[3] = {};
+	MapWin dispccWin;
+	if (mapMmio(dispccWin, 0x09BA0000ULL, 0x8000ULL)) {
+		p0[0]  = rd(dispccWin.va, 0x2000U);
+		p0[1]  = rd(dispccWin.va, 0x2004U);
+		p0[2]  = rd(dispccWin.va, 0x2008U);
+		p0[3]  = rd(dispccWin.va, 0x2010U);
+		p1[0]  = rd(dispccWin.va, 0x3000U);
+		p1[1]  = rd(dispccWin.va, 0x3004U);
+		p1[2]  = rd(dispccWin.va, 0x3008U);
+		mdpCmd = rd(dispccWin.va, 0x4074U);
+		mdpCfg = rd(dispccWin.va, 0x4078U);
+		unmapMmio(dispccWin);
+	}
+
+	printf("HES DPU: clk-probe hz=%u xfer_us=%u period_us=%u mdp_rcg=%x/%x pll0=%x/%x/%x/%x pll1=%x/%x/%x\n",
+	       gDpu.liveHz, xferUs, periodUs, mdpCmd, mdpCfg,
+	       p0[0], p0[1], p0[2], p0[3], p1[0], p1[1], p1[2]);
+	printf("HES DPU: dsi0-pll phy=%x/%x/%x pll0=%x div=%x lock=%x dec=%x frac=%x/%x/%x outdiv=%x\n",
+	       phy0, phy24, phy2c, pll0, pll24, pll90, pllDec, pllFrL, pllFrM, pllFrH, pllOut);
+}
+
 static void maybeUnlockAutorefAndSwitchHz(void)
 {
 	if (gDpu.intfIdx < 0 || !gDpu.mdss.va) {
@@ -461,7 +548,7 @@ static void maybeUnlockAutorefAndSwitchHz(void)
 		}
 	}
 
-	uint32_t targetHz = 240U;
+	uint32_t targetHz = 185U;
 	(void)PE_parse_boot_argn("dpu-hz", &targetHz, sizeof(targetHz));
 	if (targetHz == 0U) {
 		gDpu.dfpsReady = hes_dsi0_is_cmd_mode_active(nullptr, nullptr);
@@ -480,6 +567,7 @@ static void maybeUnlockAutorefAndSwitchHz(void)
 		return;
 	}
 	(void)applyPanelHzInternal(targetHz, false);
+	logDpuClockProbeOnce();
 }
 
 static void sanitizeStrayDsi(uint64_t pa, unsigned idx)

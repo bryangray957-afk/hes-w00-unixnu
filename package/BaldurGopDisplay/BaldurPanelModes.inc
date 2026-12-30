@@ -86,9 +86,12 @@ void tbPanelInitModes()
 
     if (dfpsOk) {
         uint32_t mask = BALDUR_PANEL_MODE_ALL_MASK;
-        /* If boot-time 240 Hz attempt already rolled back, hide 240 Hz
-         * from System Settings so CoreDisplay never selects a known-failing mode. */
-        if (rollbacks > 0U && liveHz != 240U) {
+        uint32_t allow240 = 0U;
+        (void)PE_parse_boot_argn("dpu-allow-240", &allow240, sizeof(allow240));
+        /* UEFI stock clocks sustain ~4.8 ms/frame (tear-free up to 185 Hz), so
+         * 240 Hz is hidden unless explicitly opted in via dpu-allow-240=1 or dpu-hz=240.
+         * Also hide 240 Hz if a boot-time attempt already rolled back. */
+        if ((allow240 == 0U || rollbacks > 0U) && liveHz != 240U) {
             mask &= ~(1U << 0);
         }
         tbPanelModeMask = mask;

@@ -102,15 +102,24 @@ void sweep(bool report)
 void battery(const hes_power_poll &poll)
 {
 	const int32_t *v = poll.raw;
+	const bool placeholder = hes_power_is_placeholder_gauge(&poll);
 	printf("HES POWER: BATTMGR raw (unscaled) status=%d present=%d cap=%d mv=%d ma=%d "
-	       "temp=%d usb_online=%d usb_mv=%d usb_ma=%d\n",
+	       "temp=%d usb_online=%d usb_mv=%d usb_ma=%d placeholder=%d\n",
 	       v[HES_BAT_STATUS], v[HES_BAT_PRESENT], v[HES_BAT_CAPACITY], v[HES_BAT_VOLTAGE],
 	       v[HES_BAT_CURRENT], v[HES_BAT_TEMP], v[HES_USB_ONLINE], v[HES_USB_VOLTAGE],
-	       v[HES_USB_CURRENT]);
+	       v[HES_USB_CURRENT], placeholder ? 1 : 0);
 	hes_usb_input usb;
 	const bool usbOK = hes_power_read_usb(&poll, &usb) &&
 	    (usb.online || v[HES_BAT_STATUS] != HES_BAT_CHARGING);
 	__atomic_store_n(&source, usbOK ? (usb.online ? 1 : 0) : -1, __ATOMIC_RELEASE);
+	static bool placeholderLogged = false;
+	if (level == 3 && placeholder) {
+		if (!placeholderLogged) {
+			placeholderLogged = true;
+			printf("HES POWER: placeholder gauge (cap=5000 temp=2700); suppressing fake 50%% publication\n");
+		}
+		return;
+	}
 	hes_battery bat;
 	if (level == 3 && hes_power_read_battery(&poll, &format, &bat))
 		hes_battery_publish(bat, usbOK ? &usb : nullptr);
@@ -181,11 +190,13 @@ extern "C" void baldur_platform_ipc_start(void)
 		uint32_t pol = 0;
 		(void)PE_parse_boot_argn("hes-batt-cap-div", &format.units_per_percent, sizeof(uint32_t));
 		(void)PE_parse_boot_argn("hes-batt-temp-div", &format.units_per_c, sizeof(uint32_t));
+		(void)PE_parse_boot_argn("hes-batt-ma-div", &format.units_per_ma, sizeof(uint32_t));
 		(void)PE_parse_boot_argn("hes-batt-pol", &pol, sizeof(pol));
 		if (pol == HES_POSITIVE_CHARGES || pol == HES_NEGATIVE_CHARGES)
 			format.polarity = static_cast<hes_current_polarity>(pol);
-		printf("HES POWER: cap-div=%u temp-div=%u pol=%u (zero disables publication)\n",
-		       format.units_per_percent, format.units_per_c, static_cast<unsigned>(format.polarity));
+		printf("HES POWER: cap-div=%u temp-div=%u ma-div=%u pol=%u (zero disables publication)\n",
+		       format.units_per_percent, format.units_per_c, format.units_per_ma,
+		       static_cast<unsigned>(format.polarity));
 	}
 	thread_t thread = THREAD_NULL;
 	if (kernel_thread_start(&worker, nullptr, &thread) == KERN_SUCCESS)

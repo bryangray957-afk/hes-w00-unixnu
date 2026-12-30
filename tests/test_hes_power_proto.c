@@ -102,7 +102,7 @@ static void feed(struct hes_power_poll *poll, enum hes_power_field f, int32_t va
 static void test_power(void)
 {
 	struct hes_power_poll poll = {0};
-	struct hes_battery_format fmt = {100, 100, HES_NEGATIVE_CHARGES};
+	struct hes_battery_format fmt = {100, 100, 1000, HES_NEGATIVE_CHARGES};
 	struct hes_battery bat = {0};
 	struct hes_usb_input usb;
 	assert(!hes_power_read_battery(&poll, &fmt, &bat));
@@ -189,6 +189,38 @@ static void test_power(void)
 	assert(!hes_power_read_battery(&poll, NULL, &bat));
 	assert(!hes_power_read_battery(&poll, &fmt, NULL));
 	assert(!hes_power_read_usb(NULL, &usb) && !hes_power_read_usb(&poll, NULL));
+
+	/* Live HES-W00 Boot #2: mA units, discharge positive, placeholder 50%/27C rejected. */
+	struct hes_power_poll live = {0};
+	struct hes_battery_format live_fmt = {100, 100, 1, HES_NEGATIVE_CHARGES};
+	feed(&live, HES_BAT_STATUS, HES_BAT_CHARGING);
+	feed(&live, HES_BAT_PRESENT, 1);
+	feed(&live, HES_BAT_CAPACITY, 5000);
+	feed(&live, HES_BAT_VOLTAGE, 4298000);
+	feed(&live, HES_BAT_CURRENT, 1175);
+	feed(&live, HES_BAT_TEMP, 2700);
+	assert(hes_power_is_placeholder_gauge(&live));
+	assert(!hes_power_read_battery(&live, &live_fmt, &bat));
+	feed(&live, HES_BAT_STATUS, HES_BAT_DISCHARGING);
+	assert(!hes_power_read_battery(&live, &live_fmt, &bat)); /* still placeholder */
+	feed(&live, HES_BAT_TEMP, 2450);
+	assert(!hes_power_is_placeholder_gauge(&live));
+	feed(&live, HES_BAT_CAPACITY, 9800);
+	assert(hes_power_read_battery(&live, &live_fmt, &bat));
+	assert(bat.percent == 98 && bat.voltage_mv == 4298 && bat.net_ma == -1175 && bat.temp_deci_c == 245);
+	struct hes_power_poll partial_ph = live;
+	partial_ph.valid &= ~(1U << HES_BAT_TEMP);
+	assert(!hes_power_is_placeholder_gauge(&partial_ph));
+	assert(!hes_power_is_placeholder_gauge(NULL));
+	live_fmt.units_per_ma = 0;
+	assert(!hes_power_read_battery(&live, &live_fmt, &bat));
+	live_fmt.units_per_ma = 10;
+	assert(!hes_power_read_battery(&live, &live_fmt, &bat));
+	live_fmt.units_per_ma = 100;
+	assert(!hes_power_read_battery(&live, &live_fmt, &bat));
+	live_fmt.units_per_ma = 1;
+	feed(&live, HES_BAT_CURRENT, 30001);
+	assert(!hes_power_read_battery(&live, &live_fmt, &bat));
 }
 
 static void test_tsens(void)

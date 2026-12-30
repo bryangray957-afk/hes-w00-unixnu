@@ -56,6 +56,8 @@ volatile uint32_t gSavedLevel = kInitLevel;
 volatile uint32_t gPanelSleeping = 0;
 volatile uint64_t gLastWakeMs = 0;
 volatile uint64_t gZeroAtMs = 0;
+volatile uint64_t gLastDirectNitsMs = 0;
+volatile uint32_t gDiagLogs = 0;
 
 /* gPanel holds the newest brightness request and what the panel was last told.
  * gPanelLock guards it. gSendLock keeps requests in order from take to
@@ -270,7 +272,8 @@ public:
 			if (!taken) break;
 
 			bool triggered = false;
-			const bool ok = hes_dsi0_send_dcs_bl_14bit_ex(req.level, nullptr, nullptr, &triggered);
+			uint32_t ctrl = 0U, st = 0U;
+			const bool ok = hes_dsi0_send_dcs_bl_14bit_ex(req.level, &ctrl, &st, &triggered);
 			if (ok) {
 				__atomic_store_n(&gLastLevel, (uint32_t)req.level, __ATOMIC_RELEASE);
 				__atomic_fetch_add(&gWriteOk, 1U, __ATOMIC_RELAXED);
@@ -278,9 +281,21 @@ public:
 				__atomic_fetch_add(&gWriteFail, 1U, __ATOMIC_RELAXED);
 			}
 			IOLockLock(lock);
+			const bool prevDark = gPanel.dark;
 			retry = hes_panel_gate_complete(&gPanel, &req, ok, triggered);
-			__atomic_store_n(&gPanelDark, gPanel.dark, __ATOMIC_RELEASE);
+			const bool newDark = gPanel.dark;
+			__atomic_store_n(&gPanelDark, newDark, __ATOMIC_RELEASE);
 			IOLockUnlock(lock);
+
+			if (!ok || newDark != prevDark ||
+			    __atomic_load_n(&gDiagLogs, __ATOMIC_RELAXED) < 12U) {
+				if (ok && newDark == prevDark) {
+					__atomic_fetch_add(&gDiagLogs, 1U, __ATOMIC_RELAXED);
+				}
+				printf("HES BL: apply lvl=0x%x ok=%d trig=%d dark=%d->%d ctrl=0x%x st=0x%x\n",
+				       req.level, ok ? 1 : 0, triggered ? 1 : 0,
+				       prevDark ? 1 : 0, newDark ? 1 : 0, ctrl, st);
+			}
 
 			if (ok && self) {
 				__atomic_store_n(&self->curLevel, (uint32_t)req.level, __ATOMIC_RELEASE);
@@ -342,7 +357,11 @@ public:
 			setProperty("NativeSandboxGrantProcess", "backboardd,WindowServer,corebrightnessd");
 			setProperty("backlight-control", kOSBooleanTrue);
 			setProperty("SyncDBV", kOSBooleanFalse);
-			setProperty("force-brightness-control", kOSBooleanTrue);
+			const uint8_t force = 1U;
+			if (OSData *data = OSData::withBytes(&force, sizeof(force))) {
+				setProperty("force-brightness-control", data);
+				data->release();
+			}
 		}
 		publishCalibration();
 		publishParameters(curLevel, true);
@@ -357,31 +376,102 @@ public:
 	{
 		OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
 		if (!dict) return kIOReturnBadArgument;
+		if (OSCollectionIterator *it = OSCollectionIterator::withCollection(dict)) {
+			while (const OSSymbol *sym = OSDynamicCast(OSSymbol, it->getNextObject())) {
+				if (OSObject *val = dict->getObject(sym)) {
+					setProperty(sym, val);
+				}
+			}
+			it->release();
+		}
 		bool hasGoal = false;
 		bool wroteNits = false;
+		const char *srcKey = nullptr;
 		uint32_t goal = curLevel;
-		if (OSNumber *n = OSDynamicCast(OSNumber, dict->getObject("brightness-nits"))) {
-			goal = hes_bl_nits_to_dbv((int32_t)n->unsigned32BitValue(), kMaxNits);
+		const uint64_t nowMs = blNowMs();
+		if (OSNumber *mn = OSDynamicCast(OSNumber, dict->getObject("BrightnessMilliNits"))) {
+			const int32_t raw = (int32_t)mn->unsigned32BitValue();
+			goal = hes_bl_millinits_to_dbv(raw, kMaxNits);
+			if (raw > 0 && goal < kMinLitLevel) goal = kMinLitLevel;
+			if (raw > 0) __atomic_store_n(&gLastDirectNitsMs, nowMs, __ATOMIC_RELEASE);
+			hasGoal = true;
+			srcKey = "milliNits";
+		} else if (OSNumber *n = OSDynamicCast(OSNumber, dict->getObject("brightness-nits"))) {
+			const int32_t raw = (int32_t)n->unsigned32BitValue();
+			goal = hes_bl_nits_to_dbv(raw, kMaxNits);
+			if (raw > 0 && goal < kMinLitLevel) goal = kMinLitLevel;
+			if (raw > 0) __atomic_store_n(&gLastDirectNitsMs, nowMs, __ATOMIC_RELEASE);
 			hasGoal = true;
 			wroteNits = true;
-		} else if (OSNumber *mn = OSDynamicCast(OSNumber, dict->getObject("BrightnessMilliNits"))) {
-			goal = hes_bl_millinits_to_dbv((int32_t)mn->unsigned32BitValue(), kMaxNits);
+			srcKey = "nits";
+		} else if (OSNumber *b = OSDynamicCast(OSNumber, dict->getObject("brightness"))) {
+			const int32_t raw = (int32_t)b->unsigned32BitValue();
+			goal = (raw <= 0) ? 0U : ((uint32_t)raw > kMaxLevel ? kMaxLevel : (uint32_t)raw);
+			if (raw > 0) __atomic_store_n(&gLastDirectNitsMs, nowMs, __ATOMIC_RELEASE);
 			hasGoal = true;
-		} else if (OSNumber *raw = OSDynamicCast(OSNumber, dict->getObject("brightness"))) {
-			goal = raw->unsigned32BitValue();
-			if (goal > kMaxLevel) goal = kMaxLevel;
-			hasGoal = true;
+			srcKey = "raw";
 		} else if (OSNumber *sl = OSDynamicCast(OSNumber, dict->getObject("DisplayServicesBrightness"))) {
-			goal = hes_bl_slider_to_dbv((int32_t)sl->unsigned32BitValue(), kMaxNits);
+			const int32_t raw = (int32_t)sl->unsigned32BitValue();
+			goal = hes_bl_slider_to_dbv(raw, kMaxNits);
+			if (raw > 0 && goal < kMinLitLevel) goal = kMinLitLevel;
+			if (raw > 0) __atomic_store_n(&gLastDirectNitsMs, nowMs, __ATOMIC_RELEASE);
 			hasGoal = true;
+			srcKey = "dsb";
+		} else {
+			const uint64_t lastDirect = __atomic_load_n(&gLastDirectNitsMs, __ATOMIC_ACQUIRE);
+			const bool allowFallback = (lastDirect == 0ULL) ||
+			    (nowMs >= lastDirect && (nowMs - lastDirect) >= 250ULL);
+			if (allowFallback) {
+				if (OSDictionary *dbDict = OSDynamicCast(OSDictionary, dict->getObject("DisplayBrightness"))) {
+					static const char *const kNitsKeys[3] = { "Nits", "NitsPhysical", "NitsSDR" };
+					bool sawNitsKey = false;
+					int32_t nv = 0;
+					for (unsigned ki = 0U; ki < 3U && nv <= 0; ++ki) {
+						if (OSNumber *cand = OSDynamicCast(OSNumber, dbDict->getObject(kNitsKeys[ki]))) {
+							sawNitsKey = true;
+							const int32_t v = (int32_t)cand->unsigned32BitValue();
+							if (v > 0) nv = v;
+						}
+					}
+					if (nv > 0) {
+						const int32_t nvFixed = (nv <= (int32_t)kMaxNits) ? (nv << 16) : nv;
+						goal = hes_bl_nits_to_dbv(nvFixed, kMaxNits);
+						if (goal < kMinLitLevel) goal = kMinLitLevel;
+						hasGoal = true;
+						srcKey = "DB.Nits";
+					} else if (OSNumber *db = OSDynamicCast(OSNumber, dbDict->getObject("Brightness"))) {
+						const int32_t bv = (int32_t)db->unsigned32BitValue();
+						if (bv >= 0 && bv <= 0x10000) {
+							goal = (bv == 0) ? 0U : hes_bl_slider_to_dbv(bv, kMaxNits);
+							if (bv > 0 && goal < kMinLitLevel) goal = kMinLitLevel;
+							hasGoal = true;
+							srcKey = "DB.Brt";
+						}
+					} else if (sawNitsKey) {
+						goal = 0U;
+						hasGoal = true;
+						srcKey = "DB.Nits0";
+					}
+				} else if (OSNumber *sp = OSDynamicCast(OSNumber, dict->getObject("DisplayBrightnessSliderPosition"))) {
+					const int32_t sv = (int32_t)sp->unsigned32BitValue();
+					if (sv >= 0 && sv <= 0x10000) {
+						goal = (sv == 0) ? 0U : hes_bl_slider_to_dbv(sv, kMaxNits);
+						if (sv > 0 && goal < kMinLitLevel) goal = kMinLitLevel;
+						hasGoal = true;
+						srcKey = "slider";
+					}
+				}
+			}
 		}
 		if (!hasGoal) return kIOReturnSuccess;
-		const uint64_t nowMs = blNowMs();
 		const uint64_t wakeMs = __atomic_load_n(&gLastWakeMs, __ATOMIC_ACQUIRE);
-		if (goal == 0U && wakeMs != 0ULL && (nowMs - wakeMs) < kWakeZeroGuardMs) {
+		if (goal == 0U && wakeMs != 0ULL && nowMs >= wakeMs && (nowMs - wakeMs) < kWakeZeroGuardMs) {
 			return kIOReturnSuccess;
 		}
-		__atomic_fetch_add(&gReqCount, 1U, __ATOMIC_RELAXED);
+		const uint32_t reqNum = __atomic_add_fetch(&gReqCount, 1U, __ATOMIC_RELAXED);
+		if (reqNum <= 12U || goal == 0U) {
+			printf("HES BL: req#%u src=%s goal=0x%x\n", reqNum, srcKey ? srcKey : "?", goal);
+		}
 		if (goal >= kMinLitLevel) {
 			__atomic_store_n(&gSavedLevel, goal, __ATOMIC_RELEASE);
 			__atomic_store_n(&gZeroAtMs, 0ULL, __ATOMIC_RELEASE);

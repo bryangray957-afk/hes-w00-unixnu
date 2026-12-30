@@ -48,6 +48,7 @@ enum hes_current_polarity {
 struct hes_battery_format {
 	uint32_t units_per_percent; /* 1 or 100 */
 	uint32_t units_per_c;       /* 10 or 100 */
+	uint32_t units_per_ma;      /* 1 (mA, live HES-W00) or 1000 (uA) */
 	enum hes_current_polarity polarity;
 };
 
@@ -85,6 +86,10 @@ bool hes_power_encode_response(uint8_t *dst, size_t size, enum hes_power_field f
 /* A rejected reply invalidates the expected field even if previously seen. */
 bool hes_power_decode_response(const uint8_t *src, size_t size, enum hes_power_field expected,
                                struct hes_power_poll *poll);
+
+/* Returns true when capacity and temperature match the live-observed Honor
+ * uninitialized SOCCP placeholder pair (cap=5000, temp=2700). */
+bool hes_power_is_placeholder_gauge(const struct hes_power_poll *poll);
 
 /* Independent validity domains. Only consume an output on true. */
 bool hes_power_read_battery(const struct hes_power_poll *poll,

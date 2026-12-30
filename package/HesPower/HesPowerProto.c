@@ -116,6 +116,14 @@ bool hes_power_decode_response(const uint8_t *src, size_t size, enum hes_power_f
 	return true;
 }
 
+bool hes_power_is_placeholder_gauge(const struct hes_power_poll *poll)
+{
+	const uint32_t required = FIELD_BIT(HES_BAT_CAPACITY) | FIELD_BIT(HES_BAT_TEMP);
+	return poll && (poll->valid & required) == required &&
+	       poll->raw[HES_BAT_CAPACITY] == 5000 &&
+	       poll->raw[HES_BAT_TEMP] == 2700;
+}
+
 bool hes_power_read_battery(const struct hes_power_poll *poll,
                             const struct hes_battery_format *format, struct hes_battery *out)
 {
@@ -125,32 +133,37 @@ bool hes_power_read_battery(const struct hes_power_poll *poll,
 	if (!poll || !format || !out || (poll->valid & required) != required ||
 	    (format->units_per_percent != 1U && format->units_per_percent != 100U) ||
 	    (format->units_per_c != 10U && format->units_per_c != 100U) ||
+	    (format->units_per_ma != 1U && format->units_per_ma != 1000U) ||
 	    (format->polarity != HES_POSITIVE_CHARGES && format->polarity != HES_NEGATIVE_CHARGES))
+		return false;
+
+	if (hes_power_is_placeholder_gauge(poll))
 		return false;
 
 	const int32_t *v = poll->raw;
 	const int32_t status = v[HES_BAT_STATUS];
 	const int32_t scale = (int32_t)format->units_per_c;
+	const int64_t max_current = INT64_C(30000) * (int64_t)format->units_per_ma;
 	if (v[HES_BAT_PRESENT] != 1 || status < HES_BAT_CHARGING || status > HES_BAT_FULL ||
 	    v[HES_BAT_CAPACITY] < 0 || (uint32_t)v[HES_BAT_CAPACITY] > 100U * format->units_per_percent ||
 	    v[HES_BAT_VOLTAGE] < 2000000 || v[HES_BAT_VOLTAGE] > 6000000 ||
 	    v[HES_BAT_TEMP] < -50 * scale || v[HES_BAT_TEMP] > 120 * scale ||
-	    v[HES_BAT_CURRENT] < -30000000 || v[HES_BAT_CURRENT] > 30000000)
+	    (int64_t)v[HES_BAT_CURRENT] < -max_current || (int64_t)v[HES_BAT_CURRENT] > max_current)
 		return false;
 
 	/* Check the sign before truncating sub-mA readings. USB state is irrelevant. */
-	int32_t net_ua = v[HES_BAT_CURRENT];
+	int32_t net_raw = v[HES_BAT_CURRENT];
 	if (format->polarity == HES_NEGATIVE_CHARGES)
-		net_ua = -net_ua;
-	if ((status == HES_BAT_CHARGING && net_ua < 0) ||
-	    ((status == HES_BAT_DISCHARGING || status == HES_BAT_NOT_CHARGING) && net_ua > 0))
+		net_raw = -net_raw;
+	if ((status == HES_BAT_CHARGING && net_raw < 0) ||
+	    ((status == HES_BAT_DISCHARGING || status == HES_BAT_NOT_CHARGING) && net_raw > 0))
 		return false;
 
 	*out = (struct hes_battery){
 		.status = (enum hes_battery_status)status,
 		.percent = (uint32_t)v[HES_BAT_CAPACITY] / format->units_per_percent,
 		.voltage_mv = (uint32_t)v[HES_BAT_VOLTAGE] / 1000U,
-		.net_ma = net_ua / 1000,
+		.net_ma = net_raw / (int32_t)format->units_per_ma,
 		.temp_deci_c = v[HES_BAT_TEMP] / (scale / 10)
 	};
 	return true;

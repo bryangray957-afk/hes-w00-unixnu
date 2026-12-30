@@ -412,13 +412,21 @@ def main() -> int:
     ap.add_argument("--data-ramdisk", type=Path, help="Optional Data seed (Payloads/scratch-data.img)")
     ap.add_argument("--stage4a", action="store_true", help="Emit Stage 4A dual-mode GPU menu (Adreno 840v2 default + SoftMetal fallback)")
     ap.add_argument("--stage4b", action="store_true", help="Emit Stage 4B DPU 13.0 240Hz menu (portrait zero-copy, landscape, 120Hz safe, GOP fallback)")
-    ap.add_argument("--default-entry", default="xnu", choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop"], help="Default menu entry ID")
+    ap.add_argument("--stage4c", action="store_true", help="Emit Stage 4C.1 THESCI1500 Touch bring-up menu (L1 identify, L2 track, L3 HID portrait/landscape, touch-off fallback)")
+    ap.add_argument(
+        "--default-entry",
+        default="xnu",
+        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch"],
+        help="Default menu entry ID",
+    )
     ap.add_argument("--out-name", default="hes-chain-m4-kernel.efi", help="Output EFI filename under --out-dir")
     args = ap.parse_args()
 
     mode_count = sum([bool(args.adt_only), bool(args.phase2_smoke), bool(args.kernel)])
     if mode_count != 1:
         raise SystemExit("ERROR: specify exactly one of --adt-only, --phase2-smoke, or --kernel <path>")
+    if sum([bool(args.stage4a), bool(args.stage4b), bool(args.stage4c)]) > 1:
+        raise SystemExit("ERROR: --stage4a, --stage4b, and --stage4c are mutually exclusive")
 
     chip_id = args.unique_chip_id.strip() or os.environ.get("UNIXNU_UNIQUE_CHIP_ID", "").strip()
     if not chip_id:
@@ -530,23 +538,107 @@ def main() -> int:
         console_tokens.append("hes-early-console=1")
     console_args = " ".join(console_tokens)
     initrd_line = ['initrd = "Payloads/scratch-data.img"'] if args.data_ramdisk else []
-    if args.stage4b:
-        def replace_tokens(base_str: str, overrides: dict[str, str]) -> str:
-            out_toks: list[str] = []
-            seen: set[str] = set()
-            for tok in base_str.split():
-                key = tok.split("=", 1)[0]
-                if key in overrides:
-                    if key not in seen:
-                        out_toks.append(f"{key}={overrides[key]}")
-                        seen.add(key)
-                else:
-                    out_toks.append(tok)
-            for key, val in overrides.items():
+    def replace_tokens(base_str: str, overrides: dict[str, str]) -> str:
+        out_toks: list[str] = []
+        seen: set[str] = set()
+        for tok in base_str.split():
+            key = tok.split("=", 1)[0]
+            if key in overrides:
                 if key not in seen:
-                    out_toks.append(f"{key}={val}")
-            return " ".join(out_toks)
+                    out_toks.append(f"{key}={overrides[key]}")
+                    seen.add(key)
+            else:
+                out_toks.append(tok)
+        for key, val in overrides.items():
+            if key not in seen:
+                out_toks.append(f"{key}={val}")
+        return " ".join(out_toks)
 
+    if args.stage4c:
+        t1_args = replace_tokens(boot_args, {
+            "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "240", "backlight": "1", "vsync": "240",
+            "hes-touch": "1", "hes-touch-wake": "1", "hes-touch-orient": "0",
+        })
+        t2_args = replace_tokens(boot_args, {
+            "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "240", "backlight": "1", "vsync": "240",
+            "hes-touch": "2", "hes-touch-wake": "1", "hes-touch-orient": "0",
+        })
+        t3_args = replace_tokens(boot_args, {
+            "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "240", "backlight": "1", "vsync": "240",
+            "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
+        })
+        t3_land_args = replace_tokens(boot_args, {
+            "tb-land": "1", "dpu-scanout": "1", "dpu-vblank": "1", "dpu-hz": "240", "backlight": "1", "vsync": "240",
+            "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
+        })
+        notouch_args = replace_tokens(boot_args, {
+            "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "240", "backlight": "1", "vsync": "240",
+            "hes-touch": "0",
+        })
+        toml_text = "\n".join([
+            "version = 1",
+            "[boot]",
+            f"timeout = {args.timeout}",
+            f'default = "{args.default_entry}"',
+            "[ui]",
+            'title = "Honor WIN Tablet (HES-W00) macOS 27.3 Stage 4C.1 (Touch)"',
+            "[kits]",
+            "autoload = false",
+            "",
+            "[[entry]]",
+            'id = "xnu"',
+            'title = "Boot macOS 27.3 Touch L1 Identify + DPU 240Hz + A840v2"',
+            'type = "xnu"',
+            'path = "Payloads/kernel.macho"',
+            *initrd_line,
+            f'args = "{t1_args}"',
+            "",
+            "[[entry]]",
+            'id = "xnu-t2"',
+            'title = "Boot macOS 27.3 Touch L2 Decode & Track + DPU 240Hz + A840v2"',
+            'type = "xnu"',
+            'path = "Payloads/kernel.macho"',
+            *initrd_line,
+            f'args = "{t2_args}"',
+            "",
+            "[[entry]]",
+            'id = "xnu-t3"',
+            'title = "Boot macOS 27.3 Touch L3 Full HID Portrait + DPU 240Hz + A840v2"',
+            'type = "xnu"',
+            'path = "Payloads/kernel.macho"',
+            *initrd_line,
+            f'args = "{t3_args}"',
+            "",
+            "[[entry]]",
+            'id = "xnu-t3-land"',
+            'title = "Boot macOS 27.3 Touch L3 Full HID Landscape 2304x1440 + A840v2"',
+            'type = "xnu"',
+            'path = "Payloads/kernel.macho"',
+            *initrd_line,
+            f'args = "{t3_land_args}"',
+            "",
+            "[[entry]]",
+            'id = "xnu-notouch"',
+            'title = "Boot macOS 27.3 Stage 4B Touch-Off Fallback + DPU 240Hz"',
+            'type = "xnu"',
+            'path = "Payloads/kernel.macho"',
+            *initrd_line,
+            f'args = "{notouch_args}"',
+            "",
+            "[[entry]]",
+            'id = "reset"',
+            'title = "Restart Device"',
+            'type = "action"',
+            'action = "reset"',
+            "",
+            "[[entry]]",
+            'id = "shutdown"',
+            'title = "Power Off"',
+            'type = "action"',
+            'action = "shutdown"',
+            "",
+        ])
+    elif args.stage4b:
         p240_args = replace_tokens(boot_args, {
             "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "240", "backlight": "1", "vsync": "240",
         })

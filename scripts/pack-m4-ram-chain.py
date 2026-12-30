@@ -522,28 +522,43 @@ def main() -> int:
     if not any(t.startswith("cpus=") for t in fallback_tokens):
         fallback_tokens.append("cpus=1")
     fallback_args = " ".join(fallback_tokens)
+    console_tokens = ["hes-early-console=1" if t == "hes-early-console=0" else t for t in boot_args.split()]
+    if not any(t.startswith("hes-early-console=") for t in console_tokens):
+        console_tokens.append("hes-early-console=1")
+    console_args = " ".join(console_tokens)
+    initrd_line = ['initrd = "Payloads/scratch-data.img"'] if args.data_ramdisk else []
     toml_text = "\n".join([
         "version = 1",
         "[boot]",
         f"timeout = {args.timeout}",
         'default = "xnu"',
         "[ui]",
-        'title = "Honor WIN Tablet (HES-W00) macOS 27.3 Stage 3A"',
+        'title = "Honor WIN Tablet (HES-W00) macOS 27.3 Stage 3B.2"',
         "[kits]",
         "autoload = false",
         "",
         "[[entry]]",
         'id = "xnu"',
-        'title = "Boot macOS 27.3 Kernel (8-Core SMP + USB CDC)"',
+        'title = "Boot macOS 27.3 Desktop (8-Core + GOP + yixin)"',
         'type = "xnu"',
         'path = "Payloads/kernel.macho"',
+        *initrd_line,
         f'args = "{boot_args}"',
         "",
         "[[entry]]",
-        'id = "xnu-1cpu"',
-        'title = "Boot macOS 27.3 Kernel (1-CPU Safe Fallback)"',
+        'id = "xnu-console"',
+        'title = "Boot macOS 27.3 (Early Console Diagnostics)"',
         'type = "xnu"',
         'path = "Payloads/kernel.macho"',
+        *initrd_line,
+        f'args = "{console_args}"',
+        "",
+        "[[entry]]",
+        'id = "xnu-1cpu"',
+        'title = "Boot macOS 27.3 (1-CPU Safe Fallback)"',
+        'type = "xnu"',
+        'path = "Payloads/kernel.macho"',
+        *initrd_line,
         f'args = "{fallback_args}"',
         "",
         "[[entry]]",

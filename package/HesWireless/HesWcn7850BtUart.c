@@ -1,0 +1,207 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+#include "HesWcn7850BtUart.h"
+#include "HesWcn7850Proto.h"
+
+enum {
+	SE_STATUS = 0x40, M_CLK = 0x48, S_CLK = 0x4c, IF_DISABLE = 0x64, FW_REV = 0x68,
+	DMA_MODE = 0x258, TX_CFG = 0x25c, TX_PACK0 = 0x260, TX_PACK1 = 0x264,
+	TX_BITS = 0x268, TX_STOP = 0x26c, TX_LEN = 0x270,
+	RX_CFG = 0x280, RX_PACK0 = 0x284, RX_PACK1 = 0x288, RX_BITS = 0x28c,
+	M_CMD = 0x600, M_IRQ = 0x610, S_CMD = 0x630, S_IRQ = 0x640,
+	TX_DATA = 0x700, RX_DATA = 0x780, TX_STATUS = 0x800, RX_STATUS = 0x804,
+	M_ACTIVE = 1U, S_ACTIVE = 1U << 12, UART_START = 1U << 27,
+	TX_POLLS = 20, RX_POLLS = 100
+};
+
+size_t
+hes_wcn_bt_wake(uint8_t *dst, size_t cap)
+{
+	if (!dst || !cap)
+		return 0;
+	dst[0] = HES_WCN_BT_WAKE_BYTE;
+	return 1;
+}
+
+bool
+hes_wcn_bt_reset_complete(const uint8_t *src, size_t len, struct hes_wcn_bt_complete *out)
+{
+	struct hes_wcn_h4 event;
+	if (!out || len != HES_WCN_BT_EVENT_BYTES ||
+	    hes_wcn_h4_decode(src, len, &event) != len ||
+	    event.type != HES_H4_EVT || event.field != 0x0e || event.len != 4 ||
+	    event.payload[1] != 3 || event.payload[2] != 0x0c)
+		return false;
+	*out = (struct hes_wcn_bt_complete){event.payload[0], event.payload[3]};
+	return true;
+}
+
+bool
+hes_wcn_bt_feed(struct hes_wcn_bt_stream *parser, uint8_t byte, struct hes_wcn_bt_complete *out)
+{
+	if (!parser || !out || parser->used >= sizeof(parser->bytes))
+		return false;
+	parser->bytes[parser->used++] = byte;
+	if (parser->used < sizeof(parser->bytes))
+		return false;
+	if (hes_wcn_bt_reset_complete(parser->bytes, parser->used, out)) {
+		parser->used = 0;
+		return true;
+	}
+	/* Keep overlapping candidates, including an event that began in a
+	 * truncated header or immediately after an IBS wake acknowledgement. */
+	for (size_t i = 1; i < parser->used; ++i)
+		parser->bytes[i - 1] = parser->bytes[i];
+	--parser->used;
+	return false;
+}
+
+static bool
+read_reg(const struct hes_wcn_bt_io *io, uint64_t pa, uint32_t *v)
+{
+	return io->read(io->ctx, pa, v) && *v != UINT32_MAX;
+}
+
+static bool
+se_read(const struct hes_wcn_bt_io *io, unsigned offset, uint32_t *v)
+{
+	return read_reg(io, HES_WCN_BT_UART_BASE + offset, v);
+}
+
+static bool
+clocks(const struct hes_wcn_bt_io *io, struct hes_wcn_bt_census *c)
+{
+	/* GCC QUP3 master/slave AHB, core, core 2x and SE5 branch status. */
+	const uint64_t gcc = HES_WCN_GCC_QUP3;
+	uint32_t master, slave, core, twice, se;
+	if (!read_reg(io, gcc, &master) || !read_reg(io, gcc + 4, &slave) ||
+	    !read_reg(io, gcc + 8, &core) || !read_reg(io, gcc + 0x1c, &twice) ||
+	    !read_reg(io, HES_WCN_GCC_SE5, &se))
+		return false;
+	const uint32_t off = UINT32_C(1) << 31;
+	c->wrapper_on = !((master | slave | core | twice) & off) &&
+	                (master | slave | core | twice) != 0;
+	c->se_on = c->wrapper_on && se && !(se & off);
+	return true;
+}
+
+static bool
+uart_format(const struct hes_wcn_bt_io *io)
+{
+	/* Only handle the inherited 8N1, four-byte, LSB-first FIFO format.
+	 * Each pair of ten-bit packing vectors selects two successive bytes.
+	 * Refuse FIFO-disabled hardware, stale errors or an inactive RX command. */
+	static const struct { unsigned reg, mask, expected; } checks[] = {
+		{IF_DISABLE, 1, 0}, {TX_BITS, 0x3ff, 8}, {RX_BITS, 0x3ff, 8},
+		{TX_CFG, 1, 0}, {TX_STOP, 3, 0}, {RX_CFG, 0x10, 0},
+		{TX_PACK0, 0xfffff, 0x4380e}, {TX_PACK1, 0xfffff, 0xc3e0e},
+		{RX_PACK0, 0xfffff, 0x4380e}, {RX_PACK1, 0xfffff, 0xc3e0e},
+		{S_CMD, 0xf8000000U, UART_START},
+		{M_IRQ, 0x3300003e, 0}, {S_IRQ, 0x0300003e, 0}
+	};
+	for (size_t i = 0; i < sizeof(checks) / sizeof(checks[0]); ++i) {
+		uint32_t v;
+		if (!se_read(io, checks[i].reg, &v) || (v & checks[i].mask) != checks[i].expected)
+			return false;
+	}
+	return true;
+}
+
+bool
+hes_wcn_bt_census_read(const struct hes_wcn_bt_io *io, struct hes_wcn_bt_census *out)
+{
+	struct hes_wcn_bt_census c = {0};
+	if (!io || !io->read || !out || !clocks(io, &c))
+		return false;
+	if (c.wrapper_on && !read_reg(io, HES_WCN_QUP3_BASE + 4, &c.version))
+		return false;
+	if (c.se_on && c.version) {
+		if (!se_read(io, FW_REV, &c.firmware) || !se_read(io, SE_STATUS, &c.status) ||
+		    !se_read(io, M_CLK, &c.m_clk) || !se_read(io, S_CLK, &c.s_clk) ||
+		    !se_read(io, DMA_MODE, &c.dma) || !se_read(io, TX_STATUS, &c.tx_fifo) ||
+		    !se_read(io, RX_STATUS, &c.rx_fifo))
+			return false;
+		c.uart = ((c.firmware >> 8) & 0xffU) == 2;
+		c.ready = c.uart && !(c.dma & 1U) && (c.m_clk & 1U) &&
+		          (c.m_clk & 0xfff0U) && c.m_clk == c.s_clk &&
+		          (c.status & (M_ACTIVE | S_ACTIVE)) == S_ACTIVE &&
+		          !c.tx_fifo && !c.rx_fifo && uart_format(io);
+	}
+	*out = c;
+	return true;
+}
+
+static enum hes_wcn_bt_result
+transmit(const struct hes_wcn_bt_io *io, const uint8_t *bytes, unsigned count)
+{
+	uint32_t word = 0;
+	for (unsigned i = 0; i < count; ++i)
+		word |= (uint32_t)bytes[i] << (8 * i);
+
+	const uint64_t se = HES_WCN_BT_UART_BASE;
+	if (!io->write(io->ctx, se + TX_LEN, count) ||
+	    !io->write(io->ctx, se + M_CMD, UART_START) ||
+	    !io->write(io->ctx, se + TX_DATA, word))
+		return HES_BT_IO_ERROR;
+	for (unsigned i = 0; i < TX_POLLS; ++i) {
+		uint32_t status, irq, fifo;
+		if (!se_read(io, SE_STATUS, &status) || !(status & S_ACTIVE) ||
+		    !se_read(io, M_IRQ, &irq) || (irq & 0x3300003eU) ||
+		    !se_read(io, TX_STATUS, &fifo))
+			return HES_BT_IO_ERROR;
+		if (!(status & M_ACTIVE) && !fifo)
+			return HES_BT_COMPLETE;
+		io->sleep_ms(io->ctx, 1);
+	}
+	return HES_BT_TIMEOUT;
+}
+
+enum hes_wcn_bt_result
+hes_wcn_bt_reset_probe(const struct hes_wcn_bt_io *io, struct hes_wcn_bt_complete *out)
+{
+	struct hes_wcn_bt_census c;
+	uint8_t wake, cmd[4];
+	if (!io || !io->write || !io->sleep_ms || !out ||
+	    !hes_wcn_bt_census_read(io, &c) || !c.ready ||
+	    hes_wcn_bt_wake(&wake, 1) != 1 || hes_wcn_h4_reset(cmd, sizeof(cmd)) != sizeof(cmd))
+		return HES_BT_SKIPPED;
+
+	enum hes_wcn_bt_result result = transmit(io, &wake, 1);
+	if (result != HES_BT_COMPLETE)
+		return result;
+	io->sleep_ms(io->ctx, 5);
+	/* A wake acknowledgement may already be waiting in RX. */
+	uint32_t status, tx;
+	if (!clocks(io, &c) || !c.se_on || !se_read(io, SE_STATUS, &status) ||
+	    (status & (M_ACTIVE | S_ACTIVE)) != S_ACTIVE || !se_read(io, TX_STATUS, &tx) || tx)
+		return HES_BT_IO_ERROR;
+	result = transmit(io, cmd, sizeof(cmd));
+	if (result != HES_BT_COMPLETE)
+		return result;
+
+	struct hes_wcn_bt_stream parser = {0};
+	for (unsigned i = 0; i < RX_POLLS; ++i) {
+		uint32_t fifo, word, irq;
+		if (!se_read(io, S_IRQ, &irq) || (irq & 0x0300003eU) ||
+		    !se_read(io, RX_STATUS, &fifo))
+			return HES_BT_IO_ERROR;
+		uint32_t words = fifo & 0x1ffffffU;
+		if (!words) {
+			io->sleep_ms(io->ctx, 1);
+			continue;
+		}
+		unsigned n = 4;
+		if (words == 1 && (fifo >> 31)) {
+			unsigned valid = (fifo >> 28) & 7U;
+			if (valid > 4)
+				return HES_BT_IO_ERROR;
+			if (valid)
+				n = valid;
+		}
+		if (!io->read(io->ctx, HES_WCN_BT_UART_BASE + RX_DATA, &word))
+			return HES_BT_IO_ERROR;
+		for (unsigned j = 0; j < n; ++j)
+			if (hes_wcn_bt_feed(&parser, (uint8_t)(word >> (8 * j)), out))
+				return HES_BT_COMPLETE;
+	}
+	return HES_BT_TIMEOUT;
+}

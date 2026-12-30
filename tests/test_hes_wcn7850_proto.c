@@ -372,6 +372,82 @@ test_h4(void)
 	assert(h.len == 65535 && h.payload[65534] == 42);
 }
 
+#ifdef HES_TEST_DRIVERS
+#include "HesWcn7850BtUart.h"
+#include "HesWcn7850Pcie.h"
+
+struct fake_wcn_mmio {
+	uint32_t core_domain, phy_domain, reset, phy_reset;
+	uint32_t ahb, aux, phy_aux, pipe, master, slave, q2a;
+	uint32_t phy_status, phy_power_down;
+	uint32_t parf_sys, parf_phy, parf_ltssm;
+};
+
+static bool fake_pcie_read(void *ctx, uint64_t pa, uint32_t *out)
+{
+	const struct fake_wcn_mmio *f = ctx;
+	switch (pa) {
+	case HES_WCN_GCC_PCIE + 0x004: *out = f->core_domain; return true;
+	case HES_WCN_GCC_PCIE + 0x1000: *out = f->phy_domain; return true;
+	case HES_WCN_GCC_PCIE + 0x000: *out = f->reset; return true;
+	case HES_WCN_GCC_PCIE + 0x101c: *out = f->phy_reset; return true;
+	case HES_WCN_GCC_PCIE + 0x040: *out = f->ahb; return true;
+	case HES_WCN_GCC_PCIE + 0x044: *out = f->aux; return true;
+	case HES_WCN_GCC_PCIE + 0x054: *out = f->phy_aux; return true;
+	case HES_WCN_GCC_PCIE + 0x064: *out = f->pipe; return true;
+	case HES_WCN_GCC_PCIE + 0x030: *out = f->master; return true;
+	case HES_WCN_GCC_PCIE + 0x020: *out = f->slave; return true;
+	case HES_WCN_GCC_PCIE + 0x01c: *out = f->q2a; return true;
+	case HES_WCN_PHY_BASE + HES_WCN_PHY_STATUS: *out = f->phy_status; return true;
+	case HES_WCN_PHY_BASE + HES_WCN_PHY_POWER_DOWN: *out = f->phy_power_down; return true;
+	case HES_WCN_PARF_BASE + 0x000: *out = f->parf_sys; return true;
+	case HES_WCN_PARF_BASE + 0x040: *out = f->parf_phy; return true;
+	case HES_WCN_PARF_BASE + 0x1b0: *out = f->parf_ltssm; return true;
+	default: return false;
+	}
+}
+
+static void
+test_drivers(void)
+{
+	struct fake_wcn_mmio f = {
+		.core_domain = 1U << 31, .phy_domain = 1U << 31,
+		.phy_status = 0U, .phy_power_down = 1U,
+		.parf_sys = 0x1234U, .parf_phy = 0x56U, .parf_ltssm = 1U << 8
+	};
+	const struct hes_wcn_pcie_io pio = { &f, fake_pcie_read, NULL };
+	struct hes_wcn_pcie_clocks clks = {0};
+	struct hes_wcn_parf parf = {0};
+	struct hes_wcn_phy phy = {0};
+	assert(hes_wcn_pcie_census_clocks(&pio, &clks));
+	assert(clks.parf && clks.phy && clks.link);
+	assert(hes_wcn_pcie_census_parf(&pio, &parf) && parf.sys_ctrl == 0x1234U);
+	assert(hes_wcn_pcie_census_phy(&pio, &phy) && phy.powered && phy.locked);
+	f.phy_status = 1U << HES_WCN_PHY_STATUS_BIT;
+	assert(hes_wcn_pcie_census_phy(&pio, &phy) && phy.powered && !phy.locked);
+	f.phy_power_down = 0U;
+	assert(hes_wcn_pcie_census_phy(&pio, &phy) && !phy.powered && !phy.locked);
+
+	uint8_t wake = 0;
+	assert(hes_wcn_bt_wake(&wake, 1) == 1 && wake == HES_WCN_BT_WAKE_BYTE);
+	assert(hes_wcn_bt_wake(&wake, 0) == 0);
+	const uint8_t ok_evt[7] = { 0x04, 0x0e, 0x04, 0x01, 0x03, 0x0c, 0x00 };
+	struct hes_wcn_bt_complete cc = {0};
+	assert(hes_wcn_bt_reset_complete(ok_evt, sizeof(ok_evt), &cc));
+	assert(cc.ncmd == 1 && cc.status == 0);
+	assert(!hes_wcn_bt_reset_complete(ok_evt, 6, &cc));
+	struct hes_wcn_bt_stream st = {0};
+	const uint8_t noisy[] = { 0xfd, 0xaa, 0x04, 0x0e, 0x04, 0x01, 0x03, 0x0c, 0x00 };
+	bool found = false;
+	for (size_t i = 0; i < sizeof(noisy); ++i) {
+		if (hes_wcn_bt_feed(&st, noisy[i], &cc)) {
+			found = (i == sizeof(noisy) - 1 && cc.ncmd == 1 && cc.status == 0);
+		}
+	}
+	assert(found);
+}
+#endif
+
 int
 main(void)
 {
@@ -382,6 +458,9 @@ main(void)
 	test_boot();
 	test_qrtr();
 	test_h4();
+#ifdef HES_TEST_DRIVERS
+	test_drivers();
+#endif
 	puts("HES-W00 WCN7850: PCIe, iATU, MHI, BHI/BHIe, QRTR and H4 passed");
 	return 0;
 }

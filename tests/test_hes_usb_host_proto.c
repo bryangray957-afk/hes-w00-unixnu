@@ -427,6 +427,100 @@ static void test_typec(void)
 	}
 }
 
+#ifdef HES_TEST_XHCI
+#include "HesUsbHostXhci.h"
+
+struct fake_xhci {
+	uint32_t regs[0x1100 / 4];
+	uint32_t last_portsc_wr;
+	uint32_t writes;
+};
+
+static uint32_t fake_xhci_r32(void *ctx, uint32_t off)
+{
+	struct fake_xhci *f = ctx;
+	if (off + 4 > sizeof(f->regs) || (off & 3U))
+		return UINT32_MAX;
+	return f->regs[off / 4];
+}
+
+static void fake_xhci_w32(void *ctx, uint32_t off, uint32_t val)
+{
+	struct fake_xhci *f = ctx;
+	if (off + 4 > sizeof(f->regs) || (off & 3U))
+		return;
+	++f->writes;
+	if (off == 0x40U + HES_XHCI_USBCMD) {
+		if (val & 2U) {
+			/* HCRST clears itself and leaves controller halted. */
+			f->regs[off / 4] = val & ~3U;
+			f->regs[(0x40U + HES_XHCI_USBSTS) / 4] = 1U;
+			return;
+		}
+		if (val & 1U) {
+			f->regs[(0x40U + HES_XHCI_USBSTS) / 4] &= ~1U;
+		} else {
+			f->regs[(0x40U + HES_XHCI_USBSTS) / 4] |= 1U;
+		}
+	}
+	if (off == 0x40U + HES_XHCI_PORTSC1) {
+		f->last_portsc_wr = val;
+		f->regs[off / 4] &= ~(val & HES_PORT_CHANGES);
+		return;
+	}
+	f->regs[off / 4] = val;
+}
+
+static void test_xhci_driver(void)
+{
+	assert(hes_usb_host_mode_allowed(0, 0));
+	assert(hes_usb_host_mode_allowed(0, 2));
+	assert(hes_usb_host_mode_allowed(1, 2));
+	assert(hes_usb_host_mode_allowed(2, 0));
+	assert(!hes_usb_host_mode_allowed(2, 1));
+	assert(!hes_usb_host_mode_allowed(2, 2));
+
+	struct fake_xhci f = {0};
+	f.regs[HES_XHCI_CAPLENGTH / 4] = 0x01100040U; /* cap=0x40, hci=1.1 */
+	f.regs[HES_XHCI_HCSPARAMS1 / 4] = (2U << 24) | (3U << 8) | 32U; /* 2 ports, 3 intr, 32 slots */
+	f.regs[HES_XHCI_HCSPARAMS2 / 4] = 0x11U;
+	f.regs[HES_XHCI_HCSPARAMS3 / 4] = 0U;
+	f.regs[HES_XHCI_HCCPARAMS1 / 4] = 0x0005U;
+	f.regs[HES_XHCI_DBOFF / 4] = 0x1000U;
+	f.regs[HES_XHCI_RTSOFF / 4] = 0x800U;
+	f.regs[(0x40U + HES_XHCI_USBCMD) / 4] = 1U;
+	f.regs[(0x40U + HES_XHCI_USBSTS) / 4] = 0U;
+	f.regs[(0x40U + HES_XHCI_PORTSC1) / 4] = HES_PORT_PP | HES_PORT_CCS | HES_PORT_CSC | (4U << 10);
+
+	struct hes_xhci hc = {0};
+	const struct hes_xhci_io io = { &f, fake_xhci_r32, fake_xhci_w32, NULL };
+	assert(hes_xhci_probe(&hc, &io));
+	assert(hc.caps.ports == 2 && hc.caps.slots == 32);
+	assert(hes_xhci_halt(&hc, 4));
+	assert(hes_xhci_reset(&hc, 4));
+
+	uint32_t raw = 0;
+	struct hes_xhci_port p = {0};
+	assert(hes_xhci_read_port(&hc, 1, &raw, &p));
+	assert(p.connected && p.powered && p.changes == HES_PORT_CSC);
+	assert(hes_xhci_ack_port(&hc, 1, HES_PORT_CSC));
+	assert((f.last_portsc_wr & HES_PORT_PP) != 0);
+	assert((f.last_portsc_wr & HES_PORT_PR) == 0);
+	assert((f.last_portsc_wr & HES_PORT_CSC) != 0);
+
+	_Alignas(64) volatile uint32_t ring_mem[64] = {0};
+	struct hes_xhci_ring r = {0};
+	assert(!hes_xhci_ring_init(&r, HES_RING_PRODUCER, 0x90000000U, ring_mem, sizeof(ring_mem), 4));
+	assert(hes_xhci_ring_init(&r, HES_RING_PRODUCER, 0x90000000U, ring_mem, sizeof(ring_mem), 16));
+	struct hes_trb noop = { .type = HES_TRB_NOOP_COMMAND };
+	assert(hes_xhci_enqueue(&r, &noop));
+	assert(r.pending == 1);
+	struct hes_trb comp = { .type = HES_TRB_COMMAND_COMPLETION, .parameter = 0x90000000U, .completion = 1 };
+	assert(hes_xhci_complete(&r, &comp));
+	assert(r.pending == 0);
+}
+#endif
+
 int main(void)
 {
 	test_dwc3();
@@ -437,6 +531,9 @@ int main(void)
 	test_rings();
 	test_ucsi();
 	test_typec();
+#ifdef HES_TEST_XHCI
+	test_xhci_driver();
+#endif
 	puts("HesUsbHostProto: all tests passed");
 	return 0;
 }

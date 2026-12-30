@@ -612,6 +612,25 @@ def main() -> int:
                 f'args = "{power_args}"',
                 "",
             ])
+        stage4c2_entries = []
+        for eid, label, overrides in (
+            ("xnu-u1", "USB-C Host L1 Read-Only Census + CDC On", {"hes-usb-host": "1"}),
+            ("xnu-u2", "USB-C Host L2 xHCI Init (CDC Off)", {"hes-usb-cdc": "0", "hes-usb-host": "2"}),
+            ("xnu-a1", "Audio L1 Read-Only + Haptics L1 Probe", {"hes-audio-probe": "1", "hes-haptics": "1"}),
+            ("xnu-w1", "WCN7850 Wi-Fi L1 + BT L1 Read-Only Census", {"hes-wifi": "1", "hes-bt": "1"}),
+            ("xnu-c1", "Camera L1 + Flash L1 Read-Only Census", {"hes-camera": "1", "hes-flash": "1"}),
+        ):
+            ea = replace_tokens(t3_args, overrides)
+            stage4c2_entries.extend([
+                "[[entry]]",
+                f'id = "{eid}"',
+                f'title = "{label} + Touch L3 + DPU 185Hz"',
+                'type = "xnu"',
+                'path = "Payloads/kernel.macho"',
+                *initrd_line,
+                f'args = "{ea}"',
+                "",
+            ])
         toml_text = "\n".join([
             "version = 1",
             "[boot]",
@@ -647,6 +666,7 @@ def main() -> int:
             f'args = "{t3_args}"',
             "",
             *power_entries,
+            *stage4c2_entries,
             "[[entry]]",
             'id = "xnu-t3-land"',
             'title = "Boot macOS 27.3 Touch L3 Full HID Landscape 2304x1440 + DPU 185Hz + A840v2"',

@@ -183,16 +183,16 @@ revision = "a0bef6cf9c8aefee7a67b8f2f66bf0e7f4e57e02"
 
 [[area]]
 id = "network"
-status = "planned"
+status = "implemented"
 components = []
-paths = ["docs/hardware-evidence.md", "package/HesWireless/**", "tests/test_hes_wcn7850_proto.c"]
-inputs = ["Wi-Fi PCI 17cb:1107 (kiwi_v2)."]
-configuration = ["No network component is selected."]
-procedure = ["Host-test HesWcn7850Proto.c with gcc ASan+UBSan via tests/test_hes_wcn7850_proto.c."]
-findings = ["The siblings use WCN7860 (17cb:110e). 17cb:1107 is the WCN7850 family, so their radio firmware and runtime do not apply.", "Clean-room WCN7850 (17cb:1107) PCIe/iATU/MHI/BHI/BHIe/QRTR/BT-H4 protocol library (package/HesWireless) passes host ASan+UBSan tests."]
+paths = ["docs/hardware-evidence.md", "package/HesWireless/**", "scripts/build-hes-wireless.py", "tests/test_hes_wcn7850_proto.c"]
+inputs = ["Wi-Fi PCI 17cb:1107 (kiwi_v2); BT QUP3 SE5 UART 0x01994000."]
+configuration = ["libHesWireless.a enabled via CONFIG_XNU_HES_WIRELESS=y with board.toml defaults hes-wifi=0 and hes-bt=0. Mode 1 runs read-only census; mode 2 adds guarded link/CFG0/MHI-BHI read or BT HCI Reset probe."]
+procedure = ["Host-test HesWcn7850Proto.c, HesWcn7850Pcie.c, and HesWcn7850BtUart.c with gcc ASan+UBSan (-DHES_TEST_DRIVERS) via tests/test_hes_wcn7850_proto.c."]
+findings = ["The siblings use WCN7860 (17cb:110e). 17cb:1107 is the WCN7850 family, so their radio firmware and runtime do not apply.", "Clean-room WCN7850 PCIe/iATU/MHI/BHI/BHIe/QRTR/BT-H4 protocol + census/probe driver (package/HesWireless) passes host ASan+UBSan tests. Not yet cross-compiled on macOS XNU or run on hardware."]
 completion = ["Scan, associate and transfer data; pair a Bluetooth device."]
-limits = ["PCIe bring-up is reusable in principle but untested here."]
-next_action = ["Compare the upstream WCN7850 ports (sheng, zorn) when storage works."]
+limits = ["No firmware upload, QMI/WMI association, or macOS en0/BT stack wiring yet; untested on hardware."]
+next_action = ["Cross-compile libHesWireless.a when CI quota resumes and run read-only xnu-w1 census (hes-wifi=1 hes-bt=1)."]
 [[area.evidence]]
 kind = "source"
 reference = "docs/hardware-evidence.md"
@@ -200,16 +200,16 @@ result = "PCI vendor and device ID read on the live system."
 
 [[area]]
 id = "audio"
-status = "planned"
+status = "implemented"
 components = []
-paths = ["docs/hardware-evidence.md", "package/HesAudioHaptics/**", "tests/test_hes_audio_haptics_proto.c"]
-inputs = ["Two fs192x amplifiers and a wcd939x codec."]
-configuration = ["No audio component is selected."]
-procedure = ["Host-test HesAw8693xProto.c and read-only HesFs192xProbe.c with gcc ASan+UBSan via tests/test_hes_audio_haptics_proto.c."]
-findings = ["No sibling drives fs192x.", "Clean-room AW8693x haptics state machine and strictly read-only FS192x probe guards (package/HesAudioHaptics) pass host ASan+UBSan tests."]
+paths = ["docs/hardware-evidence.md", "package/HesAudioHaptics/**", "scripts/build-hes-audio-haptics.py", "tests/test_hes_audio_haptics_proto.c"]
+inputs = ["Two fs192x amplifiers (I2C hub 0 SE4 0x00990000, 0x50/0x51), wcd939x codec (QUP1 SE3 0x00A8C000, 0x0E), and dual aw8693x haptics (QUP4 SE3 0x01A8C000, 0x5A/0x5B)."]
+configuration = ["libHesAudioHaptics.a enabled via CONFIG_XNU_HES_AUDIO_HAPTICS=y with board.toml defaults hes-audio-probe=0 and hes-haptics=0. FS192x speaker writes and SDZ GPIO173 toggling are unconditionally refused in code."]
+procedure = ["Host-test HesAw8693xProto.c, HesFs192xProbe.c, and HesAudioGeniI2c.c with gcc ASan+UBSan (-DHES_TEST_GENI_I2C) via tests/test_hes_audio_haptics_proto.c."]
+findings = ["No sibling drives fs192x.", "Clean-room GENI I2C framing, FS192x read-only write-refusal guard, and bounded AW8693x haptics policy (package/HesAudioHaptics) pass host ASan+UBSan tests. Not yet cross-compiled on macOS XNU or run on hardware."]
 completion = ["Playback and capture on each route at a safe level."]
-limits = ["Speaker protection limits are unknown; do not enable the amplifiers without them."]
-next_action = ["None until storage and power work."]
+limits = ["Speaker protection limits are unknown; amplifiers stay strictly read-only. Untested on hardware."]
+next_action = ["Cross-compile libHesAudioHaptics.a when CI quota resumes and run read-only xnu-a1 census (hes-audio-probe=1 hes-haptics=1)."]
 [[area.evidence]]
 kind = "source"
 reference = "docs/hardware-evidence.md"
@@ -269,14 +269,14 @@ result = "Stage 2 macos-26 cloud kernel build workflow."
 id = "diagnostics"
 status = "implemented"
 components = []
-paths = ["docs/milestone2-capture.md", "package/HesEarlyConsole/**", "package/HesUsbCdc/**", "package/HesUsbHost/**", "tests/test_hes_usb_host_proto.c", "scripts/**"]
-inputs = ["No UART is known.", "Live FDT confirms ssusb@a600000/dwc3@a600000, QSCRATCH 0x0A6F8800, GCC 0x00139000, APPS SMMU 0x15000000 SID 0x40."]
-configuration = ["HesEarlyConsole (0xFC800000 WC) verified in Stage 2B; Stage 3A.1 adds polled DWC3 USB-C CDC-ACM (1209:4857, hes-usb-cdc=2)."]
-procedure = ["Connect tablet USB-C to PC and open the enumerated CDC-ACM COM port during Stage 3A.1 boot."]
-findings = ["Stage 2B proved full early panel console output from serial_init() through Waiting on IOMedia.", "BaldurUsbCdc DWC3 core + SMMU bypass claim maps cleanly onto HES-W00 hardware addresses."]
+paths = ["docs/milestone2-capture.md", "package/HesEarlyConsole/**", "package/HesUsbCdc/**", "package/HesUsbHost/**", "package/HesCamera/**", "scripts/build-hes-usb-host.py", "scripts/build-hes-camera.py", "tests/test_hes_usb_host_proto.c", "tests/test_hes_camera_proto.c", "scripts/**"]
+inputs = ["No UART is known.", "Live FDT confirms ssusb@a600000/dwc3@a600000, QSCRATCH 0x0A6F8800, GCC 0x00139000, APPS SMMU 0x15000000 SID 0x40; dtbo_0_match.dtb and vendor_boot_dtb_7.dtb confirm camcc 0x0956D000, cci0 0x0941B000, csiphy1 0x09525000, csiphy4 0x0952B000, se8 0x00880000, and pmh0101 flash SID1 0xEE00."]
+configuration = ["HesEarlyConsole (0xFC800000 WC) verified in Stage 2B; Stage 3A.1 added DWC3 USB-C CDC-ACM (1209:4857, hes-usb-cdc=2). Stage 4C.2 adds default-off libHesUsbHost.a (hes-usb-host=0) and libHesCamera.a (hes-camera=0, hes-flash=0 with hard torch caps <=100 mA / <=200 ms and flash strobe disabled)."]
+procedure = ["Connect tablet USB-C to PC and open the enumerated CDC-ACM COM port during boot.", "Host-test HesUsbHostProto.c/HesUsbHostXhci.c (-DHES_TEST_XHCI) and HesCameraProto.c with gcc ASan+UBSan."]
+findings = ["Stage 2B proved full early panel console output from serial_init() through Waiting on IOMedia.", "BaldurUsbCdc DWC3 core + SMMU bypass claim is hardware-verified on HES-W00.", "Stage 4C.2 adds clean-room xHCI host census/init (libHesUsbHost.a, refusing mode 2 while hes-usb-cdc!=0) and camera + PMH0101 flash census/bounded-torch driver (libHesCamera.a); both pass host ASan+UBSan tests. Not yet cross-compiled on macOS XNU or run on hardware."]
 completion = ["S1 to S6 progress is readable on the panel or over USB."]
-limits = ["USB CDC-ACM has not yet run on live HES-W00 hardware."]
-next_action = ["Build and hardware-verify HesUsbCdc (1209:4857) in Stage 3A.1 (m4-kernel #11)."]
+limits = ["libHesUsbHost.a and libHesCamera.a are not yet cross-compiled or hardware-tested; camcc/gcc clock gate offsets for active camera probing remain configurable via boot-args."]
+next_action = ["Cross-compile all Stage 4C.2 archives when CI quota resumes and run read-only xnu-u1 and xnu-c1 probes."]
 [[area.evidence]]
 kind = "source"
 reference = "docs/milestone2-capture.md"

@@ -151,9 +151,15 @@ int baldur_video_wait_boot_completion(uint32_t timeout_ms);
 void baldur_wifi_start(void);
 int baldur_ane_prepare_surface(void *client, void *args);
 
+#if !defined(XNU_HES_AUDIO_HAPTICS) || !XNU_HES_AUDIO_HAPTICS
 void baldur_audio_start(void) {}
+#endif
+#if !defined(XNU_HES_WIRELESS) || !XNU_HES_WIRELESS
 void baldur_bt_start(void) {}
+#endif
+#if !defined(XNU_HES_CAMERA) || !XNU_HES_CAMERA
 void baldur_camera_start(void) {}
+#endif
 void baldur_cdsp_start(void) {}
 size_t baldur_get_boot_reset_reason(char *buf, size_t cap)
 {
@@ -176,10 +182,14 @@ void baldur_platform_ipc_start(void) {}
 #if !defined(XNU_HES_TOUCH) || !XNU_HES_TOUCH
 void baldur_touch_start(void) {}
 #endif /* !XNU_HES_TOUCH */
+#if !defined(XNU_HES_USB_HOST) || !XNU_HES_USB_HOST
 void baldur_usb_dp_start(void) {}
+#endif
 void baldur_video_start(void) {}
 int baldur_video_wait_boot_completion(uint32_t timeout_ms) { (void)timeout_ms; return 0; }
+#if !defined(XNU_HES_WIRELESS) || !XNU_HES_WIRELESS
 void baldur_wifi_start(void) {}
+#endif
 int baldur_ane_prepare_surface(void *client, void *args)
 {
 	(void)client;
@@ -316,6 +326,7 @@ int baldur_rpmh_gmu_read(uint32_t *cx, uint32_t *mx)
 	(void)cx; (void)mx;
 	return -1;
 }
+#if !defined(XNU_HES_CAMERA) || !XNU_HES_CAMERA
 size_t baldur_cam_run_phase0_census(char *dst, size_t cap)
 {
 	if (dst && cap) { dst[0] = '\0'; }
@@ -327,6 +338,7 @@ size_t baldur_cam_format_status(char *dst, size_t cap)
 	return 0;
 }
 int baldur_cam_trigger_probe(int mode) { (void)mode; return -1; }
+#endif
 size_t baldur_video_format_status(char *dst, size_t cap)
 {
 	if (dst && cap) { dst[0] = '\0'; }

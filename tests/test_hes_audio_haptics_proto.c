@@ -306,6 +306,274 @@ static void test_interlocks(void)
 	}
 }
 
+#ifdef HES_TEST_GENI_I2C
+#include "HesAudioGeniI2c.h"
+
+static void test_geni_framing(void)
+{
+	uint32_t cmd;
+	assert(GENI_FW_REVISION_RO == 0x68 && GENI_SER_M_CLK_CFG == 0x48);
+	assert(GENI_M_CMD0 == 0x600 && GENI_M_CMD_CTRL_REG == 0x604);
+	assert(GENI_M_IRQ_STATUS == 0x610 && GENI_M_IRQ_CLEAR == 0x618);
+	assert(GENI_TX_FIFOn == 0x700 && GENI_RX_FIFOn == 0x780);
+	assert(GENI_TX_FIFO_STATUS == 0x800 && GENI_RX_FIFO_STATUS == 0x804);
+	assert(GENI_I2C_TX_TRANS_LEN == 0x26C && GENI_I2C_RX_TRANS_LEN == 0x270);
+	assert(hes_geni_is_i2c(0x12340356) && !hes_geni_is_i2c(0x0203));
+	for (unsigned addr = 0; addr < 128; ++addr) {
+		assert(hes_geni_i2c_cmd0(HES_GENI_I2C_WRITE, addr, &cmd));
+		assert(cmd == (0x08000000U | addr << 9));
+		assert(hes_geni_i2c_cmd0(HES_GENI_I2C_READ, addr, &cmd));
+		assert(cmd == (0x10000000U | addr << 9));
+	}
+	assert(!hes_geni_i2c_cmd0(1, 128, &cmd));
+	assert(!hes_geni_i2c_cmd0(2, 0x15A, &cmd));
+	assert(!hes_geni_i2c_cmd0(0, 0x5A, &cmd));
+	assert(!hes_geni_i2c_cmd0(3, 0x5A, &cmd));
+	assert(!hes_geni_i2c_cmd0(1, 0x5A, NULL));
+
+	assert(hes_geni_i2c_decode_irq(0, false) == HES_GENI_PENDING);
+	assert(hes_geni_i2c_decode_irq(1, true) == HES_GENI_DONE);
+	assert(hes_geni_i2c_decode_irq(1U << 27, true) == HES_GENI_TIMEOUT);
+	const struct { unsigned bit; enum hes_geni_result error; } errors[] = {
+		{ 1, HES_GENI_CMD_ERROR }, { 3, HES_GENI_CMD_ERROR },
+		{ 10, HES_GENI_NACK }, { 12, HES_GENI_BUS_PROTO }, { 13, HES_GENI_ARB_LOST },
+		{ 24, HES_GENI_RX_FIFO_UNDERRUN }, { 25, HES_GENI_RX_FIFO_OVERRUN },
+		{ 28, HES_GENI_TX_FIFO_UNDERRUN }, { 29, HES_GENI_TX_FIFO_OVERRUN }
+	};
+	for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); ++i)
+		assert(hes_geni_i2c_decode_irq((1U << errors[i].bit) | 1U, false) == errors[i].error);
+}
+
+struct fake_se {
+	uint8_t regs[256], selector, ignore;
+	uint32_t fw, clk, dma, irq, tx_len, sent, rx_count, addr;
+	unsigned reads, writes, commands, assignments, plays, stops, bursts, aborts;
+	uint64_t us;
+	bool active, held, stuck_tx, stuck_irq, nack, empty_rx, stuck_play, hot;
+};
+
+static const struct fake_se configured = {
+	.fw = 0x0301, .clk = 0x11, .addr = 0x5A,
+	.regs = {
+		[HES_AW_CHIPIDH] = 0x93, [HES_AW_CHIPIDL] = 0x70,
+		[HES_AW_PLAYCFG1] = 0x0F, [HES_AW_PLAYCFG3] = 8,
+		[HES_AW_F0_H] = 8, [HES_AW_F0_L] = 0xD3, /* 2259 */
+		[0x2D] = 8, [0x48] = 0xA0
+	}
+};
+
+static uint32_t fake_read(void *ctx, uint32_t offset)
+{
+	struct fake_se *f = ctx;
+	++f->reads;
+	switch (offset) {
+	case GENI_FW_REVISION_RO: return f->fw;
+	case GENI_SER_M_CLK_CFG: return f->clk;
+	case GENI_IF_DISABLE_RO: return 0;
+	case GENI_DMA_MODE_EN: return f->dma;
+	case GENI_TX_PACKING_CFG0: case GENI_RX_PACKING_CFG0: return 0x7F8FE;
+	case GENI_TX_PACKING_CFG1: case GENI_RX_PACKING_CFG1: return 0xFFEFE;
+	case GENI_STATUS: return f->active;
+	case GENI_TX_FIFO_STATUS: return f->stuck_tx && f->active;
+	case GENI_RX_FIFO_STATUS: return f->rx_count;
+	case GENI_M_IRQ_STATUS: return f->irq;
+	case GENI_RX_FIFOn:
+		assert(f->rx_count == 1 && f->selector != HES_AW_PLAYCFG4);
+		f->rx_count = 0;
+		return f->regs[f->selector];
+	default: assert(0); return 0;
+	}
+}
+
+static void fake_tx(struct fake_se *f, uint32_t word)
+{
+	assert(f->active && f->sent < f->tx_len);
+	if (!f->sent)
+		f->selector = (uint8_t)word;
+	if (f->tx_len == 1) {
+		assert(f->held && word == f->selector);
+	} else if (f->tx_len == 2) {
+		const uint8_t reg = f->selector, value = (uint8_t)(word >> 8);
+		assert(!f->held && word <= UINT16_MAX);
+		++f->assignments;
+		if (reg != f->ignore)
+			f->regs[reg] = value;
+		if (reg == HES_AW_PLAYCFG4) {
+			assert(value == 1);
+			if ((f->regs[HES_AW_PLAYCFG3] & 3) == 3) {
+				++f->stops;
+				f->regs[HES_AW_GLBRD5] = 0;
+			} else {
+				assert(f->regs[HES_AW_PLAYCFG3] == 9);
+				assert(f->regs[HES_AW_PLAYCFG2] <= 0x20 && f->stops == 1);
+				++f->plays;
+				f->regs[HES_AW_GLBRD5] = 8;
+			}
+		}
+	} else {
+		assert(!f->held && f->selector == 0x32 && f->tx_len == 289);
+		assert(f->plays == 1 && !f->bursts);
+		if (f->sent + 4 >= f->tx_len) {
+			++f->bursts;
+			if (!f->stuck_play)
+				f->regs[HES_AW_GLBRD5] = 0;
+			if (f->hot)
+				f->regs[HES_AW_SYSST] = 2;
+		}
+	}
+	f->sent += 4;
+	if (f->sent >= f->tx_len && !f->stuck_irq) {
+		f->irq = f->nack ? 0x409U : 1U;
+		f->active = false;
+	}
+}
+
+static void fake_write(void *ctx, uint32_t offset, uint32_t value)
+{
+	struct fake_se *f = ctx;
+	++f->writes;
+	switch (offset) {
+	case GENI_I2C_TX_TRANS_LEN:
+		assert(!f->held);
+		f->tx_len = value;
+		f->sent = 0;
+		break;
+	case GENI_I2C_RX_TRANS_LEN:
+		assert(f->held && value == 1);
+		break;
+	case GENI_M_CMD0:
+		assert(!f->active && !f->irq);
+		++f->commands;
+		if (f->held) {
+			assert(value == (0x10000000U | f->addr << 9));
+			f->held = false;
+			f->rx_count = !f->empty_rx;
+			f->irq = 0x08000001U;
+		} else {
+			f->held = f->tx_len == 1;
+			assert(value == (0x08000000U | f->addr << 9 | (f->held ? 4U : 0U)));
+			f->active = true;
+		}
+		break;
+	case GENI_TX_FIFOn: fake_tx(f, value); break;
+	case GENI_M_IRQ_CLEAR:
+		assert(value == f->irq);
+		f->irq = 0;
+		break;
+	case GENI_M_CMD_CTRL_REG:
+		assert(f->active && value == 2);
+		++f->aborts;
+		f->active = false;
+		f->irq = 1U << 5;
+		break;
+	default: assert(0);
+	}
+}
+
+static void fake_delay(void *ctx, uint32_t us)
+{
+	((struct fake_se *)ctx)->us += us;
+}
+
+static uint64_t fake_now(void *ctx)
+{
+	return ((struct fake_se *)ctx)->us;
+}
+
+static void test_geni_io(void)
+{
+	struct fake_se f = configured;
+	struct hes_geni_i2c io = { HES_FS_BUS, &f, fake_read, fake_write, fake_delay, fake_now };
+	uint8_t value = 0xBC;
+	for (unsigned a = 0x50; a <= 0x51; ++a) {
+		for (unsigned reg = 0; reg <= 255; ++reg) {
+			assert(hes_geni_i2c_write_reg8(&io, a, reg, 1) == HES_GENI_REFUSED);
+			assert(hes_geni_i2c_read_reg8(&io, a, reg, &value) == HES_GENI_REFUSED);
+		}
+		assert(hes_geni_aw_buzz(&io, a) == HES_GENI_REFUSED);
+	}
+	assert(hes_geni_i2c_write_reg8(&io, 0x5A, 7, 1) == HES_GENI_REFUSED);
+	io.bus = HES_WCD_BUS;
+	assert(hes_geni_i2c_write_reg8(&io, HES_WCD_ADDR, 7, 1) == HES_GENI_REFUSED);
+	io.bus = HES_AW_BUS;
+	assert(hes_geni_i2c_write_reg8(&io, 0x50, 7, 1) == HES_GENI_REFUSED);
+	assert(hes_geni_i2c_write_reg8(&io, 0x15A, 7, 1) == HES_GENI_REFUSED);
+	assert(hes_geni_i2c_write_reg8(&io, 0x5A, 0x107, 1) == HES_GENI_REFUSED);
+	assert(hes_geni_i2c_write_reg8(&io, 0x5A, 7, 0x21) == HES_GENI_REFUSED);
+	assert(hes_geni_i2c_read_reg8(&io, 0x5A, 0, NULL) == HES_GENI_REFUSED);
+	assert(!f.reads && !f.writes && value == 0xBC);
+
+	f.fw = 0x0100;
+	assert(hes_geni_aw_buzz(&io, f.addr) == HES_GENI_NOT_READY);
+	f.fw = configured.fw;
+	f.clk = 0;
+	assert(hes_geni_i2c_read_reg8(&io, f.addr, 1, &value) == HES_GENI_NOT_READY);
+	f.clk = 1;
+	f.dma = 1;
+	assert(hes_geni_i2c_write_reg8(&io, f.addr, 7, 1) == HES_GENI_NOT_READY);
+	f.dma = 0;
+	f.irq = 1;
+	assert(hes_geni_i2c_write_reg8(&io, f.addr, 7, 1) == HES_GENI_NOT_READY);
+	assert(!f.writes);
+	f = configured;
+	uint16_t id;
+	assert(hes_geni_aw_chip_id(&io, f.addr, &id) == HES_GENI_DONE && id == 0x9370);
+	assert(f.commands == 4 && !f.assignments && f.selector == 0x58);
+	assert(hes_geni_i2c_write_reg8(&io, f.addr, 7, 32) == HES_GENI_DONE && f.regs[7] == 32);
+	f.empty_rx = true;
+	assert(hes_geni_i2c_read_reg8(&io, f.addr, 1, &value) == HES_GENI_RX_FIFO_UNDERRUN);
+	f.nack = true;
+	assert(hes_geni_i2c_read_reg8(&io, f.addr, 1, &value) == HES_GENI_NACK);
+	assert(value == 0xBC && !f.irq);
+	for (unsigned i = 0; i < 2; ++i) {
+		f = configured;
+		f.stuck_tx = i == 0;
+		f.stuck_irq = i != 0;
+		assert(hes_geni_i2c_write_reg8(&io, f.addr, 7, 1) == HES_GENI_TIMEOUT);
+		assert(f.us > 0 && f.us < 10000 && f.aborts == 1 && !f.irq && f.commands == 1);
+	}
+}
+
+static void test_geni_buzz(void)
+{
+	struct fake_se f = configured;
+	const struct hes_geni_i2c io = { HES_AW_BUS, &f, fake_read, fake_write, fake_delay, fake_now };
+	const uint8_t unsafe[][2] = {
+		{ HES_AW_CHIPIDL, 0 }, { HES_AW_PLAYCFG1, 0x10 }, { HES_AW_PLAYCFG1, 0x20 },
+		{ HES_AW_PLAYCFG3, 0x14 }, { HES_AW_GLBRD5, 7 }, { HES_AW_SYSST, 0x20 },
+		{ HES_AW_SYSINT, 4 }, { HES_AW_F0_H, 0 }, { 0x2D, 0x88 }, { 0x46, 1 },
+		{ 0x46, 0x20 }, { 0x47, 0x80 }, { 0x48, 0 }
+	};
+	for (size_t i = 0; i < sizeof(unsafe) / sizeof(unsafe[0]); ++i) {
+		f = configured;
+		f.regs[unsafe[i][0]] = unsafe[i][1];
+		assert(hes_geni_aw_buzz(&io, f.addr) == HES_GENI_REFUSED);
+		assert(!f.assignments && !f.bursts);
+	}
+	f = configured;
+	f.ignore = HES_AW_PLAYCFG3;
+	assert(hes_geni_aw_buzz(&io, f.addr) != HES_GENI_DONE);
+	assert(!f.stops && !f.plays && !f.bursts);
+	f = configured;
+	f.ignore = HES_AW_PLAYCFG2;
+	assert(hes_geni_aw_buzz(&io, f.addr) != HES_GENI_DONE);
+	assert(!f.plays && !f.bursts);
+	f = configured;
+	f.addr = 0x5B;
+	f.regs[HES_AW_CHIPIDL] = 0x80;
+	assert(hes_geni_aw_buzz(&io, f.addr) == HES_GENI_DONE);
+	assert(f.plays == 1 && f.stops == 1 && f.bursts == 1 && f.us < 60000);
+	f = configured;
+	f.stuck_play = true;
+	assert(hes_geni_aw_buzz(&io, f.addr) == HES_GENI_TIMEOUT);
+	assert(f.plays == 1 && f.stops == 2 && f.bursts == 1 && f.us < 60000);
+	f = configured;
+	f.hot = true;
+	assert(hes_geni_aw_buzz(&io, f.addr) == HES_GENI_VERIFY_FAILED);
+	assert(f.plays == 1 && f.stops == 2 && f.bursts == 1);
+}
+#endif
+
 int main(void)
 {
 	test_wiring();
@@ -315,6 +583,11 @@ int main(void)
 	test_descriptors();
 	test_playback();
 	test_interlocks();
+#ifdef HES_TEST_GENI_I2C
+	test_geni_framing();
+	test_geni_io();
+	test_geni_buzz();
+#endif
 	puts("HES-W00 audio/haptics protocol tests passed");
 	return 0;
 }

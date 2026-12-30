@@ -41,6 +41,10 @@ jobs:
             device/scripts/build-hes-dpu-display.py \
             device/scripts/build-hes-touch.py \
             device/scripts/build-hes-power.py \
+            device/scripts/build-hes-usb-host.py \
+            device/scripts/build-hes-audio-haptics.py \
+            device/scripts/build-hes-wireless.py \
+            device/scripts/build-hes-camera.py \
             device/scripts/make-hes-w00-adt.py \
             device/probe/audit-probe.py
           python3 - <<'PY'
@@ -75,17 +79,22 @@ jobs:
           gcc $flags tests/test_hes_touch_proto.c package/HesTouch/HesTouchProto.c \
             package/HesTouch/HesTouchTrack.c -o /tmp/test_hes_touch_proto
           /tmp/test_hes_touch_proto
-          gcc $flags -Ipackage/HesWireless tests/test_hes_wcn7850_proto.c \
-            package/HesWireless/HesWcn7850Proto.c -o /tmp/test_hes_wcn7850_proto
+          gcc $flags -DHES_TEST_DRIVERS -Ipackage/HesWireless tests/test_hes_wcn7850_proto.c \
+            package/HesWireless/HesWcn7850Proto.c package/HesWireless/HesWcn7850Pcie.c \
+            package/HesWireless/HesWcn7850BtUart.c -o /tmp/test_hes_wcn7850_proto
           /tmp/test_hes_wcn7850_proto
-          gcc $flags -Ipackage/HesUsbHost tests/test_hes_usb_host_proto.c \
-            package/HesUsbHost/HesUsbHostProto.c -o /tmp/test_hes_usb_host_proto
+          gcc $flags -DHES_TEST_XHCI -Ipackage/HesUsbHost tests/test_hes_usb_host_proto.c \
+            package/HesUsbHost/HesUsbHostProto.c package/HesUsbHost/HesUsbHostXhci.c \
+            -o /tmp/test_hes_usb_host_proto
           /tmp/test_hes_usb_host_proto
-          gcc $flags -Ipackage/HesAudioHaptics tests/test_hes_audio_haptics_proto.c \
+          gcc $flags -DHES_TEST_GENI_I2C -Ipackage/HesAudioHaptics tests/test_hes_audio_haptics_proto.c \
             package/HesAudioHaptics/HesAw8693xProto.c package/HesAudioHaptics/HesFs192xProbe.c \
-            -o /tmp/test_hes_audio_haptics_proto
+            package/HesAudioHaptics/HesAudioGeniI2c.c -o /tmp/test_hes_audio_haptics_proto
           /tmp/test_hes_audio_haptics_proto
           gcc $flags -DHES_TEST_SOCCP -Ipackage/HesPower tests/test_hes_power_proto.c \
             package/HesPower/HesPowerProto.c package/HesPower/HesFanProto.c \
             package/HesPower/HesSoccpGlink.c -o /tmp/test_hes_power_proto
           /tmp/test_hes_power_proto
+          gcc $flags -Ipackage/HesCamera tests/test_hes_camera_proto.c \
+            package/HesCamera/HesCameraProto.c -o /tmp/test_hes_camera_proto
+          /tmp/test_hes_camera_proto

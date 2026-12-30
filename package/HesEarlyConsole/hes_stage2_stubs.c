@@ -31,9 +31,12 @@ volatile uint32_t native_legacy_panel_off = 0U;
 #endif
 volatile uint32_t sheng_system_sleeping = 0U;
 
-/* Stage 3B.2 GPU bundle protection and ANE scratch hook defaults. */
+/* Stage 3B.2 GPU bundle protection (defined in kern_exec.c by macos-gpu-bundles.patch)
+ * and ANE scratch hook defaults. */
+#if !defined(XNU_BALDUR_SOURCE_STORAGE) && !defined(XNU_BALDUR_MACOS27_SERVICES)
 volatile int native_gpu_bundle_protected = 0;
 volatile int native_gpu_bundle_protect_error = 0;
+#endif
 void *baldur_ane_scratch_call = NULL;
 void *baldur_ane_scratch_drop = NULL;
 

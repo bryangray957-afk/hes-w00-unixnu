@@ -10,6 +10,7 @@
  *   - bl-min-level = 0x0008, bl-max-level = 0x3FFF, brightnessMax = 460 nits
  */
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOTimerEventSource.h>
@@ -28,9 +29,12 @@
 
 #include "HesDpuProto.h"
 #include "../BaldurDpuDisplay/BaldurDpuDisplay.h"
+#include "HesTouch/HesTouchProto.h"
 
 extern "C" bool hes_dsi0_is_cmd_mode_active(uint32_t *ctrl_out, uint32_t *st_out);
-extern "C" bool hes_dsi0_send_dcs_bl_14bit(uint16_t level_14bit, uint32_t *ctrl_out, uint32_t *st_out);
+extern "C" bool hes_dsi0_send_dcs_bl_14bit_ex(uint16_t level_14bit, uint32_t *ctrl_out, uint32_t *st_out,
+                                              bool *triggered_out);
+extern "C" bool hes_panel_dark_get(void);
 
 namespace {
 
@@ -47,13 +51,47 @@ volatile int32_t  gStage = 0; /* 0=off, 1=dsi-ok, 3=published, 4=impersonated, <
 volatile uint32_t gReqCount = 0;
 volatile uint32_t gWriteOk = 0;
 volatile uint32_t gWriteFail = 0;
-volatile uint32_t gApplyRunning = 0;
 volatile uint32_t gLastLevel = kInitLevel;
 volatile uint32_t gSavedLevel = kInitLevel;
-volatile uint64_t gPendingReq = 0; /* bit 63=valid, bit 62=sync_props, bits 13..0=level */
 volatile uint32_t gPanelSleeping = 0;
 volatile uint64_t gLastWakeMs = 0;
 volatile uint64_t gZeroAtMs = 0;
+
+/* gPanel holds the newest brightness request and what the panel was last told.
+ * gPanelLock guards it. gSendLock keeps requests in order from take to
+ * complete, whichever thread sends them; it is always taken first. */
+IOLock *gPanelLock = nullptr;
+IOLock *gSendLock = nullptr;
+struct hes_panel_gate gPanel;
+bool gPanelDark = false; /* atomic copy of gPanel.dark for hes_panel_dark_get() */
+
+/* baldur_backlight_power() can come before baldur_backlight_start(). */
+IOLock *lazyLock(IOLock **slot)
+{
+	IOLock *lock = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+	if (lock) return lock;
+	IOLock *fresh = IOLockAlloc();
+	if (!fresh) return nullptr;
+	if (__atomic_compare_exchange_n(slot, &lock, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+		return fresh;
+	}
+	IOLockFree(fresh);
+	return lock;
+}
+
+/* Queue a level. A blank turns the gate dark here, before anything is sent.
+ * Returns the generation of the request, 0 when there is no lock. */
+uint32_t panelRequest(uint32_t level, bool syncProps)
+{
+	IOLock *lock = lazyLock(&gPanelLock);
+	if (!lock) return 0U;
+	if (level > kMaxLevel) level = kMaxLevel;
+	IOLockLock(lock);
+	const uint32_t gen = hes_panel_gate_request(&gPanel, (uint16_t)level, syncProps);
+	__atomic_store_n(&gPanelDark, gPanel.dark, __ATOMIC_RELEASE);
+	IOLockUnlock(lock);
+	return gen;
+}
 
 uint64_t blNowMs(void)
 {
@@ -165,10 +203,8 @@ class HesDcsBacklight : public IOService {
 
 	void scheduleApply(uint32_t goal, bool syncProps)
 	{
-		if (goal > kMaxLevel) goal = kMaxLevel;
-		uint64_t req = (1ULL << 63) | (syncProps ? (1ULL << 62) : 0ULL) | (uint64_t)(goal & kMaxLevel);
-		__atomic_store_n(&gPendingReq, req, __ATOMIC_RELEASE);
-		if (applyCall && __atomic_exchange_n(&gApplyRunning, 1U, __ATOMIC_ACQ_REL) == 0U) {
+		/* The call is coalesced while queued and queued again while running. */
+		if (panelRequest(goal, syncProps) != 0U && applyCall) {
 			thread_call_enter(applyCall);
 		}
 	}
@@ -176,34 +212,31 @@ class HesDcsBacklight : public IOService {
 	static void applyWorker(thread_call_param_t param0, thread_call_param_t)
 	{
 		HesDcsBacklight *self = static_cast<HesDcsBacklight *>(param0);
-		for (;;) {
-			const uint64_t req = __atomic_exchange_n(&gPendingReq, 0ULL, __ATOMIC_ACQ_REL);
-			if ((req >> 63) == 0ULL) break;
-			const bool syncProps = ((req >> 62) & 1ULL) != 0ULL;
-			const uint16_t goal = static_cast<uint16_t>(req & kMaxLevel);
-			if (hes_dsi0_send_dcs_bl_14bit(goal, nullptr, nullptr)) {
-				__atomic_store_n(&self->curLevel, (uint32_t)goal, __ATOMIC_RELEASE);
-				__atomic_store_n(&gLastLevel, (uint32_t)goal, __ATOMIC_RELEASE);
-				__atomic_fetch_add(&gWriteOk, 1U, __ATOMIC_RELAXED);
-				if (syncProps) {
-					self->publishParameters(goal, true);
-				}
-			} else {
-				__atomic_fetch_add(&gWriteFail, 1U, __ATOMIC_RELAXED);
-			}
-		}
-		__atomic_store_n(&gApplyRunning, 0U, __ATOMIC_RELEASE);
-		__atomic_thread_fence(__ATOMIC_SEQ_CST);
-		if ((__atomic_load_n(&gPendingReq, __ATOMIC_ACQUIRE) >> 63) != 0ULL && self->applyCall) {
-			thread_call_enter(self->applyCall);
+		if (applyPending(self)) self->armRetry();
+	}
+
+	void armRetry()
+	{
+		if (loop && wakeGuardTimer) {
+			loop->runAction(&HesDcsBacklight::updateWakeGuardAction, this, (void *)(uintptr_t)1);
 		}
 	}
 
+	/* Runs HES_PANEL_RESTORE_MS after a wake or a failed restore. */
 	static void wakeGuardFired(OSObject *owner, IOTimerEventSource *)
 	{
 		HesDcsBacklight *self = static_cast<HesDcsBacklight *>(owner);
 		if (!self || __atomic_load_n(&gPanelSleeping, __ATOMIC_ACQUIRE) != 0U) return;
-		if (__atomic_load_n(&gLastLevel, __ATOMIC_ACQUIRE) == 0U) {
+		IOLock *lock = lazyLock(&gPanelLock);
+		if (!lock) return;
+		IOLockLock(lock);
+		const bool retry = hes_panel_gate_retry(&gPanel);
+		const bool blanked = gPanel.level == 0U && !gPanel.pending;
+		IOLockUnlock(lock);
+		if (retry) {
+			if (self->applyCall) thread_call_enter(self->applyCall);
+		} else if (blanked && __atomic_load_n(&gLastLevel, __ATOMIC_ACQUIRE) == 0U) {
+			/* A blank overtook the wake: the display is on, the panel is not. */
 			uint32_t restore = __atomic_load_n(&gSavedLevel, __ATOMIC_ACQUIRE);
 			if (restore < kWakeMinLevel) restore = kInitLevel;
 			self->scheduleApply(restore, true);
@@ -214,12 +247,64 @@ class HesDcsBacklight : public IOService {
 	{
 		HesDcsBacklight *self = static_cast<HesDcsBacklight *>(owner);
 		if (!self || !self->wakeGuardTimer) return kIOReturnSuccess;
-		if (arg0 != nullptr) self->wakeGuardTimer->setTimeoutMS(350);
+		if (arg0 != nullptr) self->wakeGuardTimer->setTimeoutMS(HES_PANEL_RESTORE_MS);
 		else self->wakeGuardTimer->cancelTimeout();
 		return kIOReturnSuccess;
 	}
 
 public:
+	/* Send whatever is queued, newest level only. self is null when no backlight
+	 * service is published. Returns true when a failed restore needs a retry. */
+	static bool applyPending(HesDcsBacklight *self)
+	{
+		IOLock *lock = lazyLock(&gPanelLock);
+		IOLock *send = lazyLock(&gSendLock);
+		if (!lock || !send) return false;
+		bool retry = false;
+		IOLockLock(send);
+		for (;;) {
+			struct hes_panel_request req = {};
+			IOLockLock(lock);
+			const bool taken = hes_panel_gate_take(&gPanel, &req);
+			IOLockUnlock(lock);
+			if (!taken) break;
+
+			bool triggered = false;
+			const bool ok = hes_dsi0_send_dcs_bl_14bit_ex(req.level, nullptr, nullptr, &triggered);
+			if (ok) {
+				__atomic_store_n(&gLastLevel, (uint32_t)req.level, __ATOMIC_RELEASE);
+				__atomic_fetch_add(&gWriteOk, 1U, __ATOMIC_RELAXED);
+			} else {
+				__atomic_fetch_add(&gWriteFail, 1U, __ATOMIC_RELAXED);
+			}
+			IOLockLock(lock);
+			retry = hes_panel_gate_complete(&gPanel, &req, ok, triggered);
+			__atomic_store_n(&gPanelDark, gPanel.dark, __ATOMIC_RELEASE);
+			IOLockUnlock(lock);
+
+			if (ok && self) {
+				__atomic_store_n(&self->curLevel, (uint32_t)req.level, __ATOMIC_RELEASE);
+				if (req.sync) self->publishParameters(req.level, true);
+			}
+		}
+		IOLockUnlock(send);
+		return retry;
+	}
+
+	/* Queue a level and wait until it is out. When a newer request replaced it
+	 * meanwhile, the result is that of the newer one. */
+	static bool applyNow(HesDcsBacklight *self, uint32_t level)
+	{
+		const uint32_t gen = panelRequest(level, false);
+		if (gen == 0U) return false;
+		if (applyPending(self) && self) self->armRetry();
+		IOLock *lock = lazyLock(&gPanelLock);
+		IOLockLock(lock);
+		const bool ok = !hes_panel_gate_newer(gen, gPanel.done_gen) && gPanel.done_ok;
+		IOLockUnlock(lock);
+		return ok;
+	}
+
 	void handleDisplayPower(bool on)
 	{
 		if (!on) {
@@ -362,8 +447,7 @@ baldur_backlight_power(bool on)
 	HesDcsBacklight *bl = __atomic_load_n(&gBacklightInst, __ATOMIC_ACQUIRE);
 	if (!bl) {
 		const uint32_t target = on ? __atomic_load_n(&gSavedLevel, __ATOMIC_ACQUIRE) : 0U;
-		return hes_dsi0_send_dcs_bl_14bit((uint16_t)(target ? target : (on ? kInitLevel : 0U)),
-		                                  nullptr, nullptr);
+		return HesDcsBacklight::applyNow(nullptr, target ? target : (on ? kInitLevel : 0U));
 	}
 	bl->handleDisplayPower(on);
 	return true;
@@ -385,29 +469,32 @@ extern "C" bool
 baldur_backlight_set_level(uint16_t level_14bit)
 {
 	if (level_14bit > kMaxLevel) level_14bit = kMaxLevel;
-	const bool ok = hes_dsi0_send_dcs_bl_14bit(level_14bit, nullptr, nullptr);
-	if (ok) {
-		__atomic_store_n(&gLastLevel, (uint32_t)level_14bit, __ATOMIC_RELEASE);
-		if (level_14bit >= kMinLitLevel) {
-			__atomic_store_n(&gSavedLevel, (uint32_t)level_14bit, __ATOMIC_RELEASE);
-		}
-		__atomic_fetch_add(&gWriteOk, 1U, __ATOMIC_RELAXED);
-	} else {
-		__atomic_fetch_add(&gWriteFail, 1U, __ATOMIC_RELAXED);
+	const bool ok = HesDcsBacklight::applyNow(__atomic_load_n(&gBacklightInst, __ATOMIC_ACQUIRE), level_14bit);
+	if (ok && level_14bit >= kMinLitLevel) {
+		__atomic_store_n(&gSavedLevel, (uint32_t)level_14bit, __ATOMIC_RELEASE);
 	}
 	return ok;
+}
+
+/* True from the moment a blank is requested until a later nonzero level is
+ * confirmed, or the blank turns out never to have been sent. */
+extern "C" bool
+hes_panel_dark_get(void)
+{
+	return __atomic_load_n(&gPanelDark, __ATOMIC_ACQUIRE);
 }
 
 extern "C" size_t
 baldur_backlight_format_diag(char *buf, size_t cap)
 {
 	if (!buf || cap == 0U) return 0U;
-	int n = snprintf(buf, cap, "HES-BL st=%d lvl=0x%x req=%u ok=%u fail=%u sleep=%u",
+	int n = snprintf(buf, cap, "HES-BL st=%d lvl=0x%x req=%u ok=%u fail=%u sleep=%u dark=%d",
 	                 __atomic_load_n(&gStage, __ATOMIC_ACQUIRE),
 	                 __atomic_load_n(&gLastLevel, __ATOMIC_ACQUIRE),
 	                 __atomic_load_n(&gReqCount, __ATOMIC_ACQUIRE),
 	                 __atomic_load_n(&gWriteOk, __ATOMIC_ACQUIRE),
 	                 __atomic_load_n(&gWriteFail, __ATOMIC_ACQUIRE),
-	                 __atomic_load_n(&gPanelSleeping, __ATOMIC_ACQUIRE));
+	                 __atomic_load_n(&gPanelSleeping, __ATOMIC_ACQUIRE),
+	                 hes_panel_dark_get() ? 1 : 0);
 	return (n > 0) ? ((size_t)n < cap ? (size_t)n : cap - 1U) : 0U;
 }

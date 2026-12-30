@@ -171,7 +171,9 @@ size_t baldur_get_last_flight(char *buf, size_t cap)
 }
 void baldur_memlat_hint(int up) { (void)up; }
 void baldur_platform_ipc_start(void) {}
+#if !defined(XNU_HES_TOUCH) || !XNU_HES_TOUCH
 void baldur_touch_start(void) {}
+#endif /* !XNU_HES_TOUCH */
 void baldur_usb_dp_start(void) {}
 void baldur_video_start(void) {}
 int baldur_video_wait_boot_completion(uint32_t timeout_ms) { (void)timeout_ms; return 0; }
@@ -294,6 +296,7 @@ size_t baldur_dpu_format_dfps_status(char *buf, size_t cap)
 uint32_t baldur_dpu_refresh_get(void) { return 0U; }
 int baldur_dpu_refresh_set(uint32_t target_hz) { (void)target_hz; return -1; }
 #endif /* !XNU_HES_DPU_DISPLAY */
+#if !defined(XNU_HES_TOUCH) || !XNU_HES_TOUCH
 size_t baldur_touch_format_status(char *buf, size_t cap)
 {
 	if (buf && cap) { buf[0] = '\0'; }
@@ -301,6 +304,7 @@ size_t baldur_touch_format_status(char *buf, size_t cap)
 }
 int baldur_touch_get_sense_mode(void) { return 0; }
 int baldur_touch_set_sense_mode(int mode) { (void)mode; return -1; }
+#endif /* !XNU_HES_TOUCH */
 int baldur_power_mode_get(void) { return 0; }
 int baldur_ifpc_mark(uint32_t mark) { (void)mark; return 0; }
 int baldur_rpmh_gmu_read(uint32_t *cx, uint32_t *mx)

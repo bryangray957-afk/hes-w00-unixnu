@@ -38,6 +38,8 @@ jobs:
             device/scripts/sync-uefi-hes-w00.py \
             device/scripts/pack-m4-ram-chain.py \
             device/scripts/build-hes-early-console.py \
+            device/scripts/build-hes-dpu-display.py \
+            device/scripts/build-hes-touch.py \
             device/scripts/make-hes-w00-adt.py \
             device/probe/audit-probe.py
           python3 - <<'PY'
@@ -60,3 +62,15 @@ jobs:
               yaml.safe_load(p.read_text(encoding='utf-8'))
           print('YAML checks passed')
           PY
+
+      - name: host-test display and touch protocol code
+        working-directory: device
+        run: |
+          set -euo pipefail
+          flags="-std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined"
+          gcc $flags tests/test_hes_dpu_proto.c package/HesDpuDisplay/HesDpuProto.c \
+            -o /tmp/test_hes_dpu_proto
+          /tmp/test_hes_dpu_proto
+          gcc $flags tests/test_hes_touch_proto.c package/HesTouch/HesTouchProto.c \
+            package/HesTouch/HesTouchTrack.c -o /tmp/test_hes_touch_proto
+          /tmp/test_hes_touch_proto

@@ -30,6 +30,8 @@ void     baldur_gop_panel_rate_changed(uint32_t hz, uint32_t gen, int status) __
 bool hes_dsi0_is_cmd_mode_active(uint32_t *ctrl_out, uint32_t *st_out);
 bool hes_dsi0_send_dcs_short(uint8_t reg, uint8_t val);
 bool hes_dsi0_send_dcs_bl_14bit(uint16_t level_14bit, uint32_t *ctrl_out, uint32_t *st_out);
+bool hes_dsi0_send_dcs_bl_14bit_ex(uint16_t level_14bit, uint32_t *ctrl_out, uint32_t *st_out,
+                                   bool *triggered_out);
 
 volatile uint32_t native_ufs_dpu_state = 0U;
 }
@@ -185,10 +187,13 @@ static bool dsiLpModeEnabled(void)
 
 /* Transmit a single FIFO command on DSI0 (caller holds dsiLock).
  * SM8850P DSI v2.10 FIFO quirk: 4-byte short packets require TWO 32-bit
- * words written to TPG_DMA_FIFO_DATA while keeping DMA_CMD_LENGTH = 4. */
+ * words written to TPG_DMA_FIFO_DATA while keeping DMA_CMD_LENGTH = 4.
+ * triggeredOut separates a packet that never left (false) from one that failed
+ * after the trigger, whose effect on the panel is unknown (true). */
 static bool dsi0SendFifoLocked(uint32_t w0, uint32_t w1, uint32_t byteLen,
-                               uint32_t *ctrlOut, uint32_t *stOut)
+                               uint32_t *ctrlOut, uint32_t *stOut, bool *triggeredOut = nullptr)
 {
+	if (triggeredOut) *triggeredOut = false;
 	uintptr_t b = ensureDsi0Locked();
 	if (!b) {
 		if (ctrlOut) *ctrlOut = 0U;
@@ -243,6 +248,7 @@ static bool dsi0SendFifoLocked(uint32_t w0, uint32_t w1, uint32_t byteLen,
 	/* 5. Commit byte length (4 for short, 8 for long) and trigger SW DMA */
 	wr(b, HES_DSI_DMA_CMD_LENGTH_OFF, byteLen);
 	wr(b, HES_DSI_TRIG_DMA_OFF, 1U);
+	if (triggeredOut) *triggeredOut = true;
 
 	/* 6. Poll CMD_MODE_DMA_DONE (bit 0) up to 10 ms */
 	bool ok = false;
@@ -721,8 +727,11 @@ hes_dsi0_send_dcs_short(uint8_t reg, uint8_t val)
 }
 
 extern "C" bool
-hes_dsi0_send_dcs_bl_14bit(uint16_t level_14bit, uint32_t *ctrl_out, uint32_t *st_out)
+hes_dsi0_send_dcs_bl_14bit_ex(uint16_t level_14bit, uint32_t *ctrl_out, uint32_t *st_out,
+                              bool *triggered_out)
 {
+	/* Only the 0x51 packet counts: selecting page 0 does not change the panel. */
+	if (triggered_out) *triggered_out = false;
 	if (level_14bit > HES_BL_DBV_MAX) {
 		level_14bit = HES_BL_DBV_MAX;
 	}
@@ -736,9 +745,15 @@ hes_dsi0_send_dcs_bl_14bit(uint16_t level_14bit, uint32_t *ctrl_out, uint32_t *s
 
 	dsiLockAcquire();
 	const bool ok1 = dsi0SendFifoLocked(page0, 0U, 4U, ctrl_out, st_out);
-	const bool ok2 = ok1 && dsi0SendFifoLocked(w0, w1, 8U, ctrl_out, st_out);
+	const bool ok2 = ok1 && dsi0SendFifoLocked(w0, w1, 8U, ctrl_out, st_out, triggered_out);
 	dsiLockRelease();
 	return ok2;
+}
+
+extern "C" bool
+hes_dsi0_send_dcs_bl_14bit(uint16_t level_14bit, uint32_t *ctrl_out, uint32_t *st_out)
+{
+	return hes_dsi0_send_dcs_bl_14bit_ex(level_14bit, ctrl_out, st_out, nullptr);
 }
 
 /* ---- BaldurDpuDisplay.h C ABI ---- */

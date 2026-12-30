@@ -617,10 +617,20 @@ extern "C" void native_legacy_swap_stage(unsigned stage)
     /* pl52: the display raises stage 1 on the flip and further stages on later
      * paths; recording which ones were reached separates "the swap never got
      * here" from "the swap got here and the scanout did not follow". */
-    if (stage < 32 && !(gSwapStagesSeen & (1u << stage))) {
-        gSwapStagesSeen |= 1u << stage;
+    if (stage >= 32) {
+        return;
+    }
+    const uint32_t bit = 1u << stage;
+    if ((__atomic_load_n(&gSwapStagesSeen, __ATOMIC_RELAXED) & bit) == 0u &&
+        (__atomic_fetch_or(&gSwapStagesSeen, bit, __ATOMIC_ACQ_REL) & bit) == 0u) {
         printf("BALDUR GopDisplay: swap stage %u reached\n", stage);
     }
+}
+
+/* HesTouch leaves its hardware alone until the desktop has flipped once. */
+extern "C" bool hes_display_first_flip_seen(void)
+{
+    return (__atomic_load_n(&gSwapStagesSeen, __ATOMIC_ACQUIRE) & (1u << 1)) != 0u;
 }
 
 extern "C" void native_legacy_client_enter(task_t task, uint32_t type)

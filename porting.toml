@@ -112,9 +112,9 @@ paths = ["docs/hardware-evidence.md", "dts/**", "firmware/Platforms/Honor/hes-w0
 inputs = ["1440x2304 command-mode OLED, 60/90/120/165/185/240 Hz (shared DSI clock 1,723,850,000 Hz, DSC 1.2); splash window 0xfc800000 + 0x2b00000.", "Live DPU 13.0 probe: VIG0/VIG1 SRC0_ADDR=0xfc800000, SRC_SIZE=0x090002d0 (720x2304 each), SRC_YSTRIDE0=0x1680 (5760 B), CTL0=0x2,0x30000, INTF1 TEAR_EN=0x9 TEAR_VSYNC=0x180080 TEAR_AUTOREF=0x80000002."]
 configuration = ["Stage 4B adds libHesDpuDisplay.a (dpu-scanout=2 dpu-vblank=1 dpu-hz=240 backlight=1 vsync=240 gop-fence-irq=0), strong native_adreno_surface_fence() in BaldurA840Core.c, exact dtbo[1] DCS timing-switch tables for 60/90/120/165/185/240 Hz, INTF1_TEAR_INTR RD_PTR VBlank IRQ (GIC SPI 83 / INTID 115), 14-bit inverted DBV DCS 0x51 AppleARMBacklight (0x0008..0x3FFF, 2..460 nits), and --stage4b landscape entry (tb-land=1 dpu-scanout=1)."]
 procedure = ["Host-test HesDpuProto.c and BaldurPanelModeData.h with clang ASan+UBSan via tests/test_hes_dpu_proto.c, build kernel via stage4a-a840.yml (build_addon=false), and pack --stage4b RAM-only EFI reusing Stage 4A addon and trustcache."]
-findings = ["Stage 1.5B live verification proved INTF1 TE auto-refresh updates the framebuffer automatically when the menu cursor moves, with no manual CTL_START kick required in UEFI.", "Stage 2B (m4-kernel #10) hardware-verified HesEarlyConsole (0xFC800000 WC, 1440x2304) and Stage 4A Boot #3 verified live GOP desktop presentation at 1440x2304.", "Stage 4B Boot #1 proved all DPU/IRQ/BL hardware blocks arm cleanly on first try and pinpointed a direct-scanout fence deadlock in the weak native_adreno_surface_fence() stub (fixed in commit d287a9b).", "Stage 4B Boot #2 (hes-chain-stage4b-dpu240-v2.efi, commit d287a9b) visually verified full-color macOS 27.3 desktop on the 1440x2304 OLED via pure hardware zero-copy DPU 13.0 scanout (direct=1 gpu8=0 cpu8=0, CB79<-2 smr=2 ctl=0, flip#1..60+ stride=5888), INTID 115 VBlank IRQ (sp=0, storm=0), 14-bit DCS 0x51 backlight registration, and live DCS 120Hz switch (measured=120Hz), with zero SMMU faults, zero CommandWake timeouts, and zero WindowServer crashes."]
+findings = ["Stage 1.5B live verification proved INTF1 TE auto-refresh updates the framebuffer automatically when the menu cursor moves, with no manual CTL_START kick required in UEFI.", "Stage 2B (m4-kernel #10) hardware-verified HesEarlyConsole (0xFC800000 WC, 1440x2304) and Stage 4A Boot #3 verified live GOP desktop presentation at 1440x2304.", "Stage 4B Boot #1 proved all DPU/IRQ/BL hardware blocks arm cleanly on first try and pinpointed a direct-scanout fence deadlock in the weak native_adreno_surface_fence() stub (fixed in commit d287a9b).", "Stage 4B Boot #2 (hes-chain-stage4b-dpu240-v2.efi, commit d287a9b) visually verified full-color macOS 27.3 desktop on the 1440x2304 OLED via pure hardware zero-copy DPU 13.0 scanout (direct=1 gpu8=0 cpu8=0, CB79<-2 smr=2 ctl=0, flip#1..60+ stride=5888), INTID 115 VBlank IRQ (sp=0, storm=0), 14-bit DCS 0x51 backlight registration, and live DCS 120Hz switch (measured=120Hz), with zero SMMU faults, zero CommandWake timeouts, and zero WindowServer crashes.", "Stage 4C.1 adds a backlight dark gate for touch, not yet run on hardware: hes_panel_dark_get() is true from the blank request until a later nonzero 0x51 completes, a blank that never reached the DSI trigger keeps the panel lit, and a failed restore is retried every 350 ms up to 10 times."]
 completion = ["A test frame appears with correct geometry and colours and keeps updating."]
-limits = ["240Hz DCS mode currently measures 115Hz under UEFI boot TEAR_VSYNC=0x180080 (120Hz measures exact 120Hz); 165/185/240Hz native cadence tuning and xnu-land (2304x1440 landscape) live verification remain pending.", "Raw DPU SRC_FORMAT=0x0 enum mapping and physical backlight dimming slider / sleep-wake cycles remain to be checked interactively."]
+limits = ["240Hz DCS mode currently measures 115Hz under UEFI boot TEAR_VSYNC=0x180080 (120Hz measures exact 120Hz); 165/185/240Hz native cadence tuning and xnu-land (2304x1440 landscape) live verification remain pending.", "Raw DPU SRC_FORMAT=0x0 enum mapping and physical backlight dimming slider / sleep-wake cycles, including the new dark gate and restore retry, remain to be checked interactively."]
 next_action = ["Tune 165/240Hz TE cadence (using refs/hes-ref findings) and live-test xnu-land landscape, then advance to Stage 4C.1 THESCI1500 touch and Stage 4C.2 WCN7850 Wi-Fi/BT/audio."]
 [[area.evidence]]
 kind = "source"
@@ -130,15 +130,15 @@ revision = "d287a9b16f51b1983fd732097d1a6f07efea2d82"
 [[area]]
 id = "input"
 status = "implemented"
-components = []
-paths = ["docs/hardware-evidence.md", "firmware/Platforms/Honor/hes-w00Pkg/Drivers/HesButtonsDxe/**"]
-inputs = ["Buttons: VolUp TLMM GPIO 101 active-low; VolDown/Power PMK8850 PON SPMI PPID 0x013.", "honor_thp on spi2.0 (a88000.spi); reset 13, irq 158, cs 43.", "Haptics: two aw8693x at 0x5a (right) and 0x5b (left)."]
-configuration = ["HesButtonsDxe wired to SimpleTextInput(Ex) ConIn in Phase 1 UEFI.", "No macOS touch component is selected yet."]
-procedure = ["Navigate and confirm Phase 1 UniXNU menu entries using physical VolUp, VolDown, and Power keys."]
-findings = ["Stage 1.5B confirmed HesButtonsDxe (VolUp GPIO 101 + PMK8850 PPID 0x013) works out of the box on HES-W00.", "No sibling drives Honor THP (THESCI1500, coordinate_protocol=v2). wuji's GENI SPI transport and AW8693x code are the closest sources."]
+components = ["QcomGeniSpi"]
+paths = ["docs/hardware-evidence.md", "firmware/Platforms/Honor/hes-w00Pkg/Drivers/HesButtonsDxe/**", "package/HesTouch/**", "scripts/build-hes-touch.py", "scripts/hid-device-26C5035r.json", "tests/test_hes_touch_proto.c"]
+inputs = ["Buttons: VolUp TLMM GPIO 101 active-low; VolDown/Power PMK8850 PON SPMI PPID 0x013.", "honor_thp on spi2.0 (a88000.spi); reset 13, irq 158 (TLMM summary INTID 240), cs 43; rails L4B_E0 1800 mV and L14B_E0 3200 mV; SMMU stream 0xA3.", "Haptics: two aw8693x at 0x5a (right) and 0x5b (left)."]
+configuration = ["HesButtonsDxe wired to SimpleTextInput(Ex) ConIn in Phase 1 UEFI.", "Stage 4C.1 adds libHesTouch.a (QcomGeniSpi SE-DMA behind the apps SMMU, host-side contact tracking, IOHIDDevice bridge). hes-touch selects 0 off, 1 identify only (default), 2 decode and track, 3 HID input; hes-touch-wake=1 and hes-touch-orient=0."]
+procedure = ["Navigate and confirm Phase 1 UniXNU menu entries using physical VolUp, VolDown, and Power keys.", "Host-test HesTouchProto.c and HesTouchTrack.c with ASan and UBSan via tests/test_hes_touch_proto.c, then boot with hes-touch=1, 2 and 3 in that order and read hw.baldur_touch_status."]
+findings = ["Stage 1.5B confirmed HesButtonsDxe (VolUp GPIO 101 + PMK8850 PPID 0x013) works out of the box on HES-W00.", "THESCI1500 sends raw capacitance matrices, not coordinates: 28x44 mutual cells in two banks plus 72 self lines, checksummed frames of up to 8192 bytes. The host computes up to 10 contacts.", "SE2 needs DMA: hes-ref saw a permanent FIFO timeout with IF_DISABLE=1.", "wuji's AW8693x code is the closest source for haptics."]
 completion = ["Stable multitouch, buttons and haptics."]
-limits = ["Only UEFI physical buttons are implemented; macOS touch IC protocol (libthp.so) is closed-source."]
-next_action = ["Keep HesButtonsDxe for Phase 2 UEFI; defer THESCI1500 touch bring-up until after XNU kernel entry."]
+limits = ["The macOS touch driver has not run on hardware. The SMMU context choice, the RPMh rail votes, wake by touch and the tracking thresholds are unproven.", "macOS has no physical button or haptics driver yet."]
+next_action = ["Boot with hes-touch=1 and check for a valid version record while storage, USB and display stay unaffected; then raise hes-touch to 2 and 3."]
 [[area.evidence]]
 kind = "source"
 reference = "firmware/Platforms/Honor/hes-w00Pkg/Drivers/HesButtonsDxe/HesButtonsDxe.c"
@@ -147,6 +147,10 @@ result = "Clean-room button driver verified in Stage 1.5B Phase 1 menu navigatio
 kind = "source"
 reference = "docs/hardware-evidence.md"
 result = "Stage 1.5B button confirmation and live SPI/I2C peripheral inventory."
+[[area.evidence]]
+kind = "source"
+reference = "package/HesTouch/HesTouchBoard.cpp"
+result = "THESCI1500 touch driver source; not yet run on hardware."
 
 [[area]]
 id = "gpu"

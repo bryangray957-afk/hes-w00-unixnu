@@ -1,0 +1,130 @@
+name: build-bootshim-addon
+
+on:
+  workflow_dispatch:
+    inputs:
+      unixnu_ref:
+        description: "UniXNU/UniXNU commit or ref"
+        type: string
+        default: "114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197"
+
+permissions:
+  contents: read
+
+jobs:
+  build-addon:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: checkout device repo
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: checkout UniXNU (shallow, no submodules)
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ inputs.unixnu_ref }}
+          path: UniXNU
+
+      - name: select Xcode
+        run: |
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode found" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+
+      - name: build NativeSoftMetal.bundle, apfs_boot_util shim, and NGPUADD2 gpuaddon
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/dist-addon"
+          STAGE_METAL="$GITHUB_WORKSPACE/stage-softmetal"
+          STAGE_SHIM="$GITHUB_WORKSPACE/stage-bootshim"
+          mkdir -p "$OUT" "$STAGE_METAL" "$STAGE_SHIM"
+
+          # 1. Build & 4K-sign NativeSoftMetal.bundle
+          python3 device/scripts/build-baldur-soft-metal.py --out "$STAGE_METAL"
+          METAL_BIN="$STAGE_METAL/NativeSoftMetal.bundle/Contents/MacOS/NativeSoftMetal"
+          codesign --verify --strict "$STAGE_METAL/NativeSoftMetal.bundle"
+          METAL_CDHASH=$(codesign --display --verbose=4 "$METAL_BIN" 2>&1 | awk -F= '/^CDHash=/{print $2; exit}')
+          if ! [[ "$METAL_CDHASH" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "ERROR: bad METAL_CDHASH='$METAL_CDHASH'" >&2
+            codesign --display --verbose=4 "$METAL_BIN" 2>&1 || true
+            exit 1
+          fi
+
+          # 2. Build & 4K-sign owner apfs_boot_util no-op shim (MIT)
+          SDK=$(xcrun --sdk macosx --show-sdk-path)
+          SHIM_BIN="$STAGE_SHIM/apfs_boot_util"
+          xcrun --sdk macosx clang -target arm64e-apple-macos15.0 -isysroot "$SDK" -O2 -Wall -Werror \
+            UniXNU/scripts/macos-boot-shims/apfs_boot_util.c -o "$SHIM_BIN"
+          codesign --force --sign - --pagesize 4096 --identifier org.unixnu.apfs_boot_util "$SHIM_BIN"
+          codesign --verify --strict "$SHIM_BIN"
+          SHIM_CDHASH=$(codesign --display --verbose=4 "$SHIM_BIN" 2>&1 | awk -F= '/^CDHash=/{print $2; exit}')
+          if ! [[ "$SHIM_CDHASH" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "ERROR: bad SHIM_CDHASH='$SHIM_CDHASH'" >&2
+            codesign --display --verbose=4 "$SHIM_BIN" 2>&1 || true
+            exit 1
+          fi
+
+          # 3. Pack NGPUADD2 containing NativeSoftMetal.bundle + LaunchAgent + bootshim/apfs_boot_util
+          python3 - "$STAGE_METAL/NativeSoftMetal.bundle" "$SHIM_BIN" "$OUT/kernel.macho.gpuaddon" "$METAL_CDHASH" "$SHIM_CDHASH" "$OUT/addon-manifest.json" <<'PY'
+          import hashlib, json, plistlib, struct, sys, zlib
+          from pathlib import Path
+
+          bundle, shim, output = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+          metal_cdhash, shim_cdhash = sys.argv[4].lower(), sys.argv[5].lower()
+          manifest_out = Path(sys.argv[6])
+
+          def pad8(data: bytes) -> bytes:
+              return data + bytes(-len(data) % 8)
+
+          files = []
+          for p in sorted(f for f in bundle.rglob("*") if f.is_file()):
+              is_bin = p.parent.name == "MacOS" or p.suffix == ".dylib"
+              mode = 0o755 if is_bin else 0o644
+              files.append(("GPUBundles/NativeSoftMetal.bundle/" + p.relative_to(bundle).as_posix(), mode, p.read_bytes()))
+
+          job = {"Label": "org.unixnu.ShaderCache.register", "RunAtLoad": False, "ProgramArguments": ["/usr/bin/true"]}
+          files.append(("Library/LaunchAgents/org.unixnu.ShaderCache.register.plist", 0o644, plistlib.dumps(job, fmt=plistlib.FMT_XML)))
+          files.append(("bootshim/apfs_boot_util", 0o755, shim.read_bytes()))
+
+          body = bytearray()
+          for name, mode, data in files:
+              encoded = name.encode("utf-8") + b"\x00"
+              if len(encoded) > 160 or ".." in name.split("/") or name.startswith("/"):
+                  raise SystemExit(f"Invalid addon path: {name}")
+              packed = zlib.compress(data, 9)
+              body += struct.pack("<IIQQ", len(encoded), mode, len(data), len(packed)) + pad8(encoded) + pad8(packed)
+          blob = b"NGPUADD2" + struct.pack("<IIQ", len(files), 0, 24 + len(body)) + bytes(body)
+          output.write_bytes(blob)
+
+          manifest = {
+              "metal_cdhash": metal_cdhash,
+              "apfs_boot_util_cdhash": shim_cdhash,
+              "gpuaddon_bytes": len(blob),
+              "gpuaddon_sha256": hashlib.sha256(blob).hexdigest(),
+              "entries": [{"path": n, "mode": oct(m), "bytes": len(d)} for n, m, d in files],
+          }
+          manifest_out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: upload bootshim addon artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hes-w00-bootshim-addon
+          path: dist-addon/
+          retention-days: 7
+          if-no-files-found: error

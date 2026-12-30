@@ -410,6 +410,7 @@ def main() -> int:
     ap.add_argument("--trustcache", type=Path, help="Optional trustcache bundle (Payloads/kernel.macho.trustcache)")
     ap.add_argument("--gpuaddon", type=Path, help="Optional NGPUADD2 bundle (Payloads/kernel.macho.gpuaddon)")
     ap.add_argument("--data-ramdisk", type=Path, help="Optional Data seed (Payloads/scratch-data.img)")
+    ap.add_argument("--default-entry", default="xnu", choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu"], help="Default menu entry ID")
     ap.add_argument("--out-name", default="hes-chain-m4-kernel.efi", help="Output EFI filename under --out-dir")
     args = ap.parse_args()
 
@@ -531,7 +532,7 @@ def main() -> int:
         "version = 1",
         "[boot]",
         f"timeout = {args.timeout}",
-        'default = "xnu"',
+        f'default = "{args.default_entry}"',
         "[ui]",
         'title = "Honor WIN Tablet (HES-W00) macOS 27.3 Stage 3B.2"',
         "[kits]",
@@ -544,6 +545,14 @@ def main() -> int:
         'path = "Payloads/kernel.macho"',
         *initrd_line,
         f'args = "{boot_args}"',
+        "",
+        "[[entry]]",
+        'id = "xnu-init"',
+        'title = "Initialize macOS 27.3 Data and Boot (First Install)"',
+        'type = "xnu"',
+        'path = "Payloads/kernel.macho"',
+        *initrd_line,
+        f'args = "{boot_args} data-reset=1"',
         "",
         "[[entry]]",
         'id = "xnu-console"',

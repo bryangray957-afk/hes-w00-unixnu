@@ -187,12 +187,20 @@ kernel_args = [
   "fb-bgra=1",
   "gpu-addon=1",
   "baldur-soft-gpu=1",
+  "legacy-frame-info=0",
   "stderr-log=1",
   "disable-watchdogd=1",
   "ml-timeout-sched-preemption=0",
   "sched_preemption_disable_debug_mode=0",
   "ml-timeout-interrupt-masked=0",
   "interrupt-masked-debug-mode=0",
+]
+text_fixups = [
+  "dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5",
+  "dyld_shared_cache_arm64e.03,5dfde50,c332082a,e303162a",
+  "dyld_shared_cache_arm64e.03,5b6ce84,8a782036,2a062036",
+  "appstoreagent,6d3388,412a009021801f91,c12a009021803391",
+  "dyld_shared_cache_arm64e.11,7389ac4,cbce2794,7bd32294",
 ]
 
 [payload.adt]

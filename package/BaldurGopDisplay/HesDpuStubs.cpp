@@ -201,6 +201,11 @@ void baldur_dpu_int_slot_unmap(unsigned, unsigned)
 {
 }
 
+void baldur_backlight_note_frame(void)
+{
+}
+#endif /* !XNU_HES_DPU_DISPLAY */
+
 bool baldur_dpu_plan_layers(const struct baldur_dpu_layer_req *, unsigned, bool, bool, bool,
                             struct baldur_dpu_scene_plan *out)
 {
@@ -209,11 +214,6 @@ bool baldur_dpu_plan_layers(const struct baldur_dpu_layer_req *, unsigned, bool,
 	}
 	return false;
 }
-
-void baldur_backlight_note_frame(void)
-{
-}
-#endif /* !XNU_HES_DPU_DISPLAY */
 
 unsigned baldur_overlay_take_test(void)
 {

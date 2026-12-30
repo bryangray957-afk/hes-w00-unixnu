@@ -412,11 +412,11 @@ def main() -> int:
     ap.add_argument("--data-ramdisk", type=Path, help="Optional Data seed (Payloads/scratch-data.img)")
     ap.add_argument("--stage4a", action="store_true", help="Emit Stage 4A dual-mode GPU menu (Adreno 840v2 default + SoftMetal fallback)")
     ap.add_argument("--stage4b", action="store_true", help="Emit Stage 4B DPU 13.0 240Hz menu (portrait zero-copy, landscape, 120Hz safe, GOP fallback)")
-    ap.add_argument("--stage4c", action="store_true", help="Emit Stage 4C.1 THESCI1500 Touch bring-up menu (L1 identify, L2 track, L3 HID portrait/landscape, touch-off fallback)")
+    ap.add_argument("--stage4c", action="store_true", help="Emit Stage 4C.2 touch and power bring-up menu")
     ap.add_argument(
         "--default-entry",
         default="xnu",
-        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240"],
+        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240", "xnu-p1", "xnu-p2", "xnu-p3"],
         help="Default menu entry ID",
     )
     ap.add_argument("--out-name", default="hes-chain-m4-kernel.efi", help="Output EFI filename under --out-dir")
@@ -599,13 +599,26 @@ def main() -> int:
             "dpu-scanout": "0", "dpu-vblank": "0", "dpu-hz": "0", "backlight": "0", "vsync": "120",
             "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
         })
+        power_entries = []
+        for level, label in ((1, "TSENS + shadow fan"), (2, "Raw BATTMGR"), (3, "Verified battery")):
+            power_args = replace_tokens(t3_args, {"hes-power": str(level)})
+            power_entries.extend([
+                "[[entry]]",
+                f'id = "xnu-p{level}"',
+                f'title = "Power L{level} {label} + Touch L3 + DPU 185Hz"',
+                'type = "xnu"',
+                'path = "Payloads/kernel.macho"',
+                *initrd_line,
+                f'args = "{power_args}"',
+                "",
+            ])
         toml_text = "\n".join([
             "version = 1",
             "[boot]",
             f"timeout = {args.timeout}",
             f'default = "{args.default_entry}"',
             "[ui]",
-            'title = "Honor WIN Tablet (HES-W00) macOS 27.3 Stage 4C.1 (Touch)"',
+            'title = "Honor WIN Tablet (HES-W00) macOS 27.3 Stage 4C.2 (Touch + Power)"',
             "[kits]",
             "autoload = false",
             "",
@@ -633,6 +646,7 @@ def main() -> int:
             *initrd_line,
             f'args = "{t3_args}"',
             "",
+            *power_entries,
             "[[entry]]",
             'id = "xnu-t3-land"',
             'title = "Boot macOS 27.3 Touch L3 Full HID Landscape 2304x1440 + DPU 185Hz + A840v2"',

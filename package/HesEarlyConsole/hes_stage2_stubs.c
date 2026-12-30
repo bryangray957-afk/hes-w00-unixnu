@@ -170,7 +170,9 @@ size_t baldur_get_last_flight(char *buf, size_t cap)
 	return 0;
 }
 void baldur_memlat_hint(int up) { (void)up; }
+#if !defined(XNU_HES_POWER) || !XNU_HES_POWER
 void baldur_platform_ipc_start(void) {}
+#endif
 #if !defined(XNU_HES_TOUCH) || !XNU_HES_TOUCH
 void baldur_touch_start(void) {}
 #endif /* !XNU_HES_TOUCH */
@@ -241,10 +243,13 @@ int baldur_ufs_boot_update(const void *data, size_t length)
 	(void)data; (void)length;
 	return (int)0xe00002c7U; /* kIOReturnUnsupported */
 }
-int baldur_power_source_state(void) { return 0; }
 uint32_t baldur_thermal_settings(void) { return 0U; }
+#if !defined(XNU_HES_POWER) || !XNU_HES_POWER
+int baldur_power_source_state(void) { return 0; }
 int32_t baldur_cpu_temp_dc(void) { return -1000; }
 uint32_t baldur_cpu_thermal_tier(void) { return 0U; }
+int baldur_power_mode_get(void) { return 0; }
+#endif
 bool baldur_cpu_vote_snapshot(uint64_t at, uint64_t vote_us[2], uint64_t vote_mhz_us[2], uint64_t below_us[2])
 {
 	(void)at; (void)vote_us; (void)vote_mhz_us; (void)below_us;
@@ -305,7 +310,6 @@ size_t baldur_touch_format_status(char *buf, size_t cap)
 int baldur_touch_get_sense_mode(void) { return 0; }
 int baldur_touch_set_sense_mode(int mode) { (void)mode; return -1; }
 #endif /* !XNU_HES_TOUCH */
-int baldur_power_mode_get(void) { return 0; }
 int baldur_ifpc_mark(uint32_t mark) { (void)mark; return 0; }
 int baldur_rpmh_gmu_read(uint32_t *cx, uint32_t *mx)
 {

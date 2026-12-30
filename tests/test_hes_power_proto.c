@@ -358,8 +358,76 @@ static void test_tach(void)
 	assert(state.tach_status == HES_FAN_TACH_OK && state.rpm == 20000);
 }
 
+#ifdef HES_TEST_SOCCP
+#include "HesSoccpGlink.h"
+
+static void test_soccp(void)
+{
+	static uint32_t ram[HES_SMEM_BYTES / 4];
+	uint32_t ipcc[4] = {0}, lock = 0;
+	uint32_t *toc = ram + (HES_SMEM_BYTES - 4096) / 4;
+	uint32_t *p = ram + 1024;
+	struct hes_power_poll out;
+	assert(!hes_soccp_init(ram, sizeof(ram), ipcc, &lock));
+	toc[0] = 0x434f5424;
+	toc[1] = toc[2] = 1;
+	toc[8] = 4096;
+	toc[9] = p[2] = p[4] = 32768;
+	toc[11] = p[1] = 19U << 16;
+	p[0] = 0x54525024;
+	p[3] = 32 + 16 + 1024;
+	p[8] = (480U << 16) | 0xa5a5;
+	p[9] = 1024;
+	uint32_t *rx = p + 12, *desc = rx + 256 + 4, *tx = desc + 8 + 4;
+	assert(hes_soccp_init(ram, sizeof(ram), ipcc, &lock) && !lock);
+	assert(hes_soccp_poll(0, &out) == HES_SOCCP_WAIT);
+	assert(ipcc[3] == 13U << 16 && tx[0] == 1U << 16);
+	const uint32_t cid = 7U << 16;
+	rx[0] = (1U << 16) | 1;
+	rx[1] = 1;
+	rx[2] = cid | 2;
+	rx[3] = sizeof(HES_PMIC_GLINK_CHANNEL);
+	memcpy(rx + 4, HES_PMIC_GLINK_CHANNEL, sizeof(HES_PMIC_GLINK_CHANNEL));
+	desc[3] = 40;
+	assert(hes_soccp_poll(1, &out) == HES_SOCCP_WAIT);
+	assert(!memcmp(tx + 6, HES_PMIC_GLINK_CHANNEL, sizeof(HES_PMIC_GLINK_CHANNEL)));
+	rx[10] = (1U << 16) | 4;
+	rx[12] = cid | 5;
+	rx[13] = 1;
+	rx[14] = 64;
+	rx[15] = 23;
+	desc[3] = 64;
+	assert(hes_soccp_poll(2, &out) == HES_SOCCP_READY);
+	for (unsigned i = 0; i < 10; ++i) {
+		const uint32_t head = desc[1];
+		enum hes_power_field field;
+		assert(hes_power_decode_request((uint8_t *)tx + head - 24, 24, &field));
+		assert(hes_soccp_poll(3 + 2 * i, &out) == HES_SOCCP_READY && desc[1] == head);
+		desc[0] = head;
+		uint32_t *msg = rx + desc[3] / 4;
+		msg[0] = cid | 14;
+		msg[1] = 23;
+		msg[2] = cid | 9;
+		msg[3] = 1;
+		msg[4] = 24;
+		assert(hes_power_encode_response((uint8_t *)(msg + 6), 24, field, 1, 0));
+		desc[3] += 48;
+		assert(hes_soccp_poll(4 + 2 * i, &out) == (i == 9 ? HES_SOCCP_SAMPLE : HES_SOCCP_READY));
+	}
+	assert(out.valid == (1U << HES_POWER_FIELDS) - 1);
+	assert(hes_soccp_poll(11000, &out) == HES_SOCCP_READY);
+	assert(hes_soccp_poll(13000, &out) == HES_SOCCP_LOST && !out.valid);
+	assert((tx[desc[1] / 4 - 2] & 0xffff) == 3);
+	desc[3] = 1024;
+	assert(hes_soccp_poll(13001, &out) == HES_SOCCP_ERROR);
+}
+#endif
+
 int main(void)
 {
+#ifdef HES_TEST_SOCCP
+	test_soccp();
+#endif
 	test_wire();
 	test_power();
 	test_tsens();

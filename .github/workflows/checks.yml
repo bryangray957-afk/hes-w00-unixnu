@@ -40,6 +40,7 @@ jobs:
             device/scripts/build-hes-early-console.py \
             device/scripts/build-hes-dpu-display.py \
             device/scripts/build-hes-touch.py \
+            device/scripts/build-hes-power.py \
             device/scripts/make-hes-w00-adt.py \
             device/probe/audit-probe.py
           python3 - <<'PY'
@@ -84,7 +85,7 @@ jobs:
             package/HesAudioHaptics/HesAw8693xProto.c package/HesAudioHaptics/HesFs192xProbe.c \
             -o /tmp/test_hes_audio_haptics_proto
           /tmp/test_hes_audio_haptics_proto
-          gcc $flags -Ipackage/HesPower tests/test_hes_power_proto.c \
+          gcc $flags -DHES_TEST_SOCCP -Ipackage/HesPower tests/test_hes_power_proto.c \
             package/HesPower/HesPowerProto.c package/HesPower/HesFanProto.c \
-            -o /tmp/test_hes_power_proto
+            package/HesPower/HesSoccpGlink.c -o /tmp/test_hes_power_proto
           /tmp/test_hes_power_proto

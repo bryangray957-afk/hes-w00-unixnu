@@ -63,6 +63,7 @@ archives = [
   "device:scripts/build-baldur-macos27-services.py",
   "device:scripts/build-hes-dpu-display.py",
   "device:scripts/build-hes-touch.py",
+  "device:scripts/build-hes-power.py",
   "device:scripts/build-baldur-gop-display.py",
 ]
 
@@ -199,6 +200,7 @@ kernel_args = [
   "hes-touch=3",
   "hes-touch-wake=1",
   "hes-touch-orient=0",
+  "hes-power=1",
   "vsync=185",
   "gpu-metal=1",
   "gpu-addon=1",

@@ -57,7 +57,7 @@ result = "Stage 1.5B live hardware evidence for DPU probe, hes-chain.efi handoff
 id = "cpu"
 status = "implemented"
 components = ["ArmDTPlatform", "ArmCpu"]
-paths = ["dts/**"]
+paths = ["dts/**", "package/BaldurArmCpu/**"]
 inputs = ["Eight CPUs: 0x0 to 0x500, 0x10000 and 0x10100.", "GICD 0x17000000, ITS 0x17040000, GICR 0x17080000, PSCI over smc."]
 configuration = ["Stage 2B verified single-core (cpus=1); Stage 3A.1 tests cpus=8 smp=1 smp-gic=1 armcpu-self-ipi=1 armcpu-edge=1 with a 1-CPU menu fallback."]
 procedure = ["Boot via RAM-only hes-chain-m4-kernel.efi menu entries (8-core default, 1-CPU safe fallback)."]
@@ -144,20 +144,24 @@ result = "Stage 1.5B button confirmation and live SPI/I2C peripheral inventory."
 
 [[area]]
 id = "gpu"
-status = "planned"
+status = "implemented"
 components = []
-paths = ["docs/hardware-evidence.md"]
-inputs = ["Adreno840v2 at 0x3d00000, GMU 0x3d37000, SMMU 0x3da0000; gen80200 firmware."]
-configuration = ["CONFIG_XNU_NATIVE_ADRENO=n."]
-procedure = ["Not run."]
-findings = ["The GPU model matches iceland and baldur, which both have working code."]
+paths = ["docs/hardware-evidence.md", "package/BaldurA840/**", "patches/adreno-metal/**"]
+inputs = ["Adreno840v2 at 0x3d00000, GMU 0x3d37000, SMMU 0x3da0000; chipid 0x44050a01; kgsl_3d0_irq SPI 300; zap 0x9959a000+0x2000; cmd-db 0x81c60000; tsens5 0xc22e000; gen80200 firmware."]
+configuration = ["Stage 4A ports BaldurArmCpu (armcpu_spi_attach/mask), BaldurA840 (libBaldurA840.a), and NativeAdrenoMetal (Turnip A840v2 + metal2vulkan) with baldur-a840=2 gpu-metal=1 fb-gpu=1 fb-half=2 tu-debug=sysmem tu-cb=0; SoftMetal fallback retained."]
+procedure = ["Build kernel and unsigned NativeAdrenoMetal/NativeSoftMetal addon via .github/workflows/stage4a-a840.yml on macos-26; inject locally extracted HES-W00 gen80200_* firmware via scripts/inject-baldur-firmware.py; rebuild owner trustcache and pack hes-chain-stage4a-a840.efi."]
+findings = ["Live HES-W00 FDT matches BaldurA840 hardware addresses, SMMU SID/ACTLR, OPP tables, DDR bus table, cmd-db, zap region, and TSENS5 bit-for-bit."]
 completion = ["Submissions complete and Metal renders a known image."]
-limits = ["The signed zap firmware must come from this tablet and stay out of the repository."]
-next_action = ["Start after storage and the desktop work."]
+limits = ["The signed zap firmware stays strictly local and out of git. Stage 4A kernel and Metal bundle are not yet hardware-verified on HES-W00."]
+next_action = ["Run stage4a-a840.yml cloud build, inject local gen80200_* firmware, and boot-test hes-chain-stage4a-a840.efi via KernelBL with USB CDC capture."]
 [[area.evidence]]
 kind = "source"
 reference = "docs/hardware-evidence.md"
 result = "GPU model and firmware set from the live system."
+[[area.evidence]]
+kind = "source"
+reference = "package/BaldurA840/BaldurA840Core.c"
+result = "SM8850P Adreno 840v2 kernel driver ported from UniXNU-baldur (registers verified against live HES-W00 FDT)."
 
 [[area]]
 id = "network"

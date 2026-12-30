@@ -1,0 +1,362 @@
+name: stage4a-a840
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub macOS runner image"
+        type: choice
+        options: ["macos-26", "macos-15"]
+        default: "macos-26"
+      unixnu_ref:
+        description: "UniXNU/UniXNU commit or ref"
+        type: string
+        default: "114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197"
+      unique_chip_id:
+        description: "Optional 16-hex platform seed (empty: secret UNIXNU_UNIQUE_CHIP_ID, else public default 0000000000000001)"
+        type: string
+        default: ""
+      allow_unencrypted_private_artifact:
+        description: "If repo is PRIVATE, upload Stage 4A artifacts directly"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stage4a-a840-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-kernel:
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    timeout-minutes: 180
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - name: checkout device repo
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: checkout UniXNU
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ inputs.unixnu_ref }}
+          path: UniXNU
+          submodules: recursive
+
+      - name: prepare pinned GopFramebuffer checkout compatible with Baldur display patches
+        run: |
+          set -euo pipefail
+          GOP_REF="53f49cd506aa8e07adcfda22a620a2c70671e5b6"
+          GOP_PINNED="$GITHUB_WORKSPACE/gop-pinned"
+          GOP_REMOTE=$(git -C UniXNU/drivers/GopFramebuffer remote get-url origin)
+          rm -rf "$GOP_PINNED"
+          git clone --filter=blob:none --no-checkout "$GOP_REMOTE" "$GOP_PINNED"
+          git -C "$GOP_PINNED" fetch --depth 1 origin "$GOP_REF" || git -C "$GOP_PINNED" fetch origin
+          git -C "$GOP_PINNED" checkout --detach "$GOP_REF"
+          test "$(git -C "$GOP_PINNED" rev-parse HEAD)" = "$GOP_REF"
+          echo "HES_GOP_FRAMEBUFFER_DIR=$GOP_PINNED" >> "$GITHUB_ENV"
+          echo "HES_GOP_FRAMEBUFFER_REF=$GOP_REF" >> "$GITHUB_ENV"
+
+      - name: select Xcode
+        run: |
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: install build tools
+        run: |
+          brew install dtc mtools cmake ninja bison unifdef zstd pkgconf xz age blacktop/tap/ipsw llvm lld openssl@3
+          BISON_PREFIX=$(brew --prefix bison)
+          echo "$BISON_PREFIX/bin" >> "$GITHUB_PATH"
+          for t in clang xcodebuild make git ninja cmake dtc fdtget mformat mcopy ipsw unifdef zstd age aea; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 1; }
+          done
+
+      - name: resolve platform seed
+        id: seed
+        env:
+          INPUT_SEED: ${{ inputs.unique_chip_id }}
+          SECRET_SEED: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          SEED="${INPUT_SEED:-${SECRET_SEED:-0000000000000001}}"
+          if ! [[ "$SEED" =~ ^[0-9a-fA-F]{16}$ ]] || [[ "$SEED" =~ ^0+$ ]]; then
+            echo "unique_chip_id / UNIXNU_UNIQUE_CHIP_ID must be 16 nonzero hex digits" >&2
+            exit 1
+          fi
+          echo "value=$(echo "$SEED" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: build Stage 4A XNU kernel (BaldurArmCpu + BaldurA840)
+        working-directory: UniXNU
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ steps.seed.outputs.value }}
+        run: |
+          python3 ./unixnu defconfig hes-w00_macos_defconfig -D ../device
+          python3 ./unixnu fetch
+          python3 ./unixnu ipsw fetch
+          python3 ./unixnu tree
+          python3 ./unixnu build kernel
+
+      - name: package Stage 4A kernel, ADT, and manifest
+        working-directory: UniXNU
+        env:
+          SEED: ${{ steps.seed.outputs.value }}
+          IS_PRIVATE: ${{ github.event.repository.private }}
+          ALLOW_UNENC: ${{ inputs.allow_unencrypted_private_artifact }}
+        run: |
+          set -euo pipefail
+          WORK="out/hes-w00/macos-27.3-26C5035r/hes-w00_macos"
+          OUT="$GITHUB_WORKSPACE/dist-kernel"
+          mkdir -p "$OUT"
+
+          if [ "$IS_PRIVATE" != "true" ] || [ "$ALLOW_UNENC" != "true" ]; then
+            echo "::error::Refusing to upload private Stage 4A kernel in non-private repo." >&2
+            exit 1
+          fi
+
+          python3 ../device/scripts/pack-m4-ram-chain.py \
+            --adt-only \
+            --unixnu "$PWD" \
+            --unique-chip-id "$SEED" \
+            --out-dir "$OUT"
+
+          find "$WORK" -name 'prelink-report.json' -exec cp -v {} "$OUT/" \;
+          KERNEL_BIN=$(find "$WORK/kernel" -maxdepth 2 -name 'kernel.macho' -type f | head -n 1 || true)
+          [ -n "$KERNEL_BIN" ] || { echo "ERROR: kernel.macho not found under $WORK/kernel" >&2; exit 1; }
+
+          python3 - "$KERNEL_BIN" "$OUT" <<'PY'
+          import hashlib, json, lzma, os, struct, sys
+          from pathlib import Path
+
+          kpath, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
+          raw = kpath.read_bytes()
+          comp = bytearray(lzma.compress(raw, format=lzma.FORMAT_ALONE, preset=6))
+          comp[5:13] = struct.pack("<Q", len(raw))
+          out_lzma = out_dir / "kernel.macho.lzma"
+          out_lzma.write_bytes(bytes(comp))
+
+          manifest = {
+              "device": "hes-w00",
+              "stage": "4a-a840-kernel",
+              "os_profile": "macos-27.3-26C5035r",
+              "commit": os.environ.get("GITHUB_SHA", ""),
+              "kernel_raw_bytes": len(raw),
+              "kernel_raw_sha256": hashlib.sha256(raw).hexdigest(),
+              "kernel_lzma_bytes": len(comp),
+              "kernel_lzma_sha256": hashlib.sha256(comp).hexdigest(),
+          }
+          (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: upload Stage 4A kernel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hes-w00-stage4a-kernel
+          path: dist-kernel/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: upload kernel build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hes-w00-stage4a-kernel-logs
+          retention-days: 3
+          if-no-files-found: ignore
+          path: |
+            UniXNU/out/hes-w00/**/**/*.log
+            UniXNU/out/hes-w00/**/build/*/*.log
+
+  build-adreno-metal-addon:
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    timeout-minutes: 180
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - name: checkout device repo
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: checkout UniXNU
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ inputs.unixnu_ref }}
+          path: UniXNU
+          submodules: recursive
+
+      - name: select Xcode
+        run: |
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+
+      - name: install build tools and Rust 1.98.0 with rust-src
+        run: |
+          set -euo pipefail
+          brew install glslang bison llvm lld ninja cmake pkgconf
+          BISON_PREFIX=$(brew --prefix bison)
+          LLVM_PREFIX=$(brew --prefix llvm)
+          echo "$BISON_PREFIX/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$BISON_PREFIX/bin:$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          fi
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          glslangValidator --version
+          bison --version | head -n 1
+          "$LLVM_PREFIX/bin/llvm-as" --version | head -n 1
+          cargo +1.98.0 --version
+
+      - name: build NativeAdrenoMetal, NativeSoftMetal, apfs_boot_util shim, and NGPUADD2 gpuaddon
+        env:
+          IS_PRIVATE: ${{ github.event.repository.private }}
+          ALLOW_UNENC: ${{ inputs.allow_unencrypted_private_artifact }}
+        run: |
+          set -euo pipefail
+          if [ "$IS_PRIVATE" != "true" ] || [ "$ALLOW_UNENC" != "true" ]; then
+            echo "::error::Refusing to upload private Stage 4A addon in non-private repo." >&2
+            exit 1
+          fi
+
+          OUT="$GITHUB_WORKSPACE/dist-addon"
+          STAGE_ADRENO="$GITHUB_WORKSPACE/stage-adrenometal"
+          STAGE_SOFT="$GITHUB_WORKSPACE/stage-softmetal"
+          STAGE_SHIM="$GITHUB_WORKSPACE/stage-bootshim"
+          mkdir -p "$OUT" "$STAGE_ADRENO" "$STAGE_SOFT" "$STAGE_SHIM"
+
+          # 1. Build real NativeAdrenoMetal.bundle (Turnip A840v2 + metal2vulkan)
+          python3 device/scripts/build-baldur-adreno-metal.py --unixnu "$PWD/UniXNU" --out "$STAGE_ADRENO"
+
+          # 2. Build NativeSoftMetal.bundle (safe fallback)
+          python3 device/scripts/build-baldur-soft-metal.py --out "$STAGE_SOFT"
+
+          # 3. Build & 4K-sign apfs_boot_util no-op shim
+          SDK=$(xcrun --sdk macosx --show-sdk-path)
+          SHIM_BIN="$STAGE_SHIM/apfs_boot_util"
+          xcrun --sdk macosx clang -target arm64e-apple-macos15.0 -isysroot "$SDK" -O2 -Wall -Werror \
+            UniXNU/scripts/macos-boot-shims/apfs_boot_util.c -o "$SHIM_BIN"
+          codesign --force --sign - --pagesize 4096 --identifier org.unixnu.apfs_boot_util "$SHIM_BIN"
+
+          ADRENO_BUNDLE="$STAGE_ADRENO/NativeAdrenoMetal.bundle"
+          SOFT_BUNDLE="$STAGE_SOFT/NativeSoftMetal.bundle"
+          ADRENO_BIN="$ADRENO_BUNDLE/Contents/MacOS/NativeAdrenoMetal"
+          TURNIP_BIN="$ADRENO_BUNDLE/Contents/MacOS/libvulkan_freedreno.dylib"
+          SOFT_BIN="$SOFT_BUNDLE/Contents/MacOS/NativeSoftMetal"
+
+          codesign --verify --strict "$ADRENO_BUNDLE"
+          codesign --verify --strict "$SOFT_BUNDLE"
+          codesign --verify --strict "$SHIM_BIN"
+
+          cdhash_of() {
+            local bin="$1"
+            local label="$2"
+            local val
+            val=$(codesign --display --verbose=4 "$bin" 2>&1 | awk -F= '/^CDHash=/{print $2; exit}')
+            if ! [[ "$val" =~ ^[0-9a-fA-F]{40}$ ]]; then
+              echo "ERROR: bad CDHash for $label: '$val'" >&2
+              codesign --display --verbose=4 "$bin" 2>&1 || true
+              exit 1
+            fi
+            echo "$val"
+          }
+
+          ADRENO_CDHASH=$(cdhash_of "$ADRENO_BIN" "NativeAdrenoMetal")
+          TURNIP_CDHASH=$(cdhash_of "$TURNIP_BIN" "libvulkan_freedreno.dylib")
+          SOFT_CDHASH=$(cdhash_of "$SOFT_BIN" "NativeSoftMetal")
+          SHIM_CDHASH=$(cdhash_of "$SHIM_BIN" "apfs_boot_util")
+
+          # 4. Pack clean NGPUADD2 (zero proprietary firmware)
+          python3 - "$ADRENO_BUNDLE" "$SOFT_BUNDLE" "$SHIM_BIN" "$OUT/kernel.macho.gpuaddon" \
+            "$ADRENO_CDHASH" "$TURNIP_CDHASH" "$SOFT_CDHASH" "$SHIM_CDHASH" "$OUT/addon-manifest.json" <<'PY'
+          import hashlib, json, plistlib, struct, sys, zlib
+          from pathlib import Path
+
+          adreno_bundle = Path(sys.argv[1])
+          soft_bundle = Path(sys.argv[2])
+          shim = Path(sys.argv[3])
+          output = Path(sys.argv[4])
+          adreno_cd = sys.argv[5].lower()
+          turnip_cd = sys.argv[6].lower()
+          soft_cd = sys.argv[7].lower()
+          shim_cd = sys.argv[8].lower()
+          manifest_out = Path(sys.argv[9])
+
+          def pad8(data: bytes) -> bytes:
+              return data + bytes(-len(data) % 8)
+
+          files = []
+          for bundle, prefix in (
+              (adreno_bundle, "GPUBundles/NativeAdrenoMetal.bundle/"),
+              (soft_bundle, "GPUBundles/NativeSoftMetal.bundle/"),
+          ):
+              for p in sorted(f for f in bundle.rglob("*") if f.is_file()):
+                  is_bin = p.parent.name == "MacOS" or p.suffix == ".dylib"
+                  mode = 0o755 if is_bin else 0o644
+                  files.append((prefix + p.relative_to(bundle).as_posix(), mode, p.read_bytes()))
+
+          job = {"Label": "org.unixnu.ShaderCache.register", "RunAtLoad": False, "ProgramArguments": ["/usr/bin/true"]}
+          files.append(("Library/LaunchAgents/org.unixnu.ShaderCache.register.plist", 0o644, plistlib.dumps(job, fmt=plistlib.FMT_XML)))
+          files.append(("bootshim/apfs_boot_util", 0o755, shim.read_bytes()))
+
+          body = bytearray()
+          for name, mode, data in files:
+              encoded = name.encode("utf-8") + b"\x00"
+              if len(encoded) > 160 or ".." in name.split("/") or name.startswith("/"):
+                  raise SystemExit(f"Invalid addon path: {name}")
+              packed = zlib.compress(data, 9)
+              body += struct.pack("<IIQQ", len(encoded), mode, len(data), len(packed)) + pad8(encoded) + pad8(packed)
+          blob = b"NGPUADD2" + struct.pack("<IIQ", len(files), 0, 24 + len(body)) + bytes(body)
+          output.write_bytes(blob)
+
+          manifest = {
+              "adreno_metal_cdhash": adreno_cd,
+              "turnip_cdhash": turnip_cd,
+              "soft_metal_cdhash": soft_cd,
+              "apfs_boot_util_cdhash": shim_cd,
+              "gpuaddon_bytes": len(blob),
+              "gpuaddon_sha256": hashlib.sha256(blob).hexdigest(),
+              "entries": [{"path": n, "mode": oct(m), "bytes": len(d)} for n, m, d in files],
+          }
+          manifest_out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: upload Stage 4A addon artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hes-w00-stage4a-addon
+          path: dist-addon/
+          retention-days: 7
+          if-no-files-found: error

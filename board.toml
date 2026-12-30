@@ -55,6 +55,7 @@ archives = [
   "component:ArmCpu",
   "build-libpthread-kernel.py",
   "device:scripts/build-hes-early-console.py",
+  "device:scripts/build-hes-usb-cdc.py",
 ]
 
 [kernel.prelink]
@@ -141,11 +142,16 @@ kernel_args = [
   "-v",
   "serial=3",
   "debug=0x14e",
-  "cpus=1",
+  "cpus=8",
+  "smp=1",
+  "smp-gic=1",
+  "armcpu-self-ipi=1",
+  "armcpu-edge=1",
   "timebase-hz=24000000",
   "use_contiguous_hint=0",
   "window-auto=0",
   "hes-early-console=1",
+  "hes-usb-cdc=2",
   "disable-watchdogd=1",
   "ml-timeout-sched-preemption=0",
   "sched_preemption_disable_debug_mode=0",

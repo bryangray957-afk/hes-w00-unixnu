@@ -470,22 +470,41 @@ def main() -> int:
 
     needed_mib = int(math.ceil((kernel_in.stat().st_size + adt_path.stat().st_size) / (1024 * 1024))) + 12
     payload_mib = max(36, args.payload_mib, needed_mib)
+    smp_remove = {"smp=1", "smp-gic=1", "armcpu-self-ipi=1", "armcpu-edge=1"}
+    fallback_tokens: list[str] = []
+    for tok in boot_args.split():
+        if tok in smp_remove:
+            continue
+        if tok.startswith("cpus="):
+            fallback_tokens.append("cpus=1")
+        else:
+            fallback_tokens.append(tok)
+    if not any(t.startswith("cpus=") for t in fallback_tokens):
+        fallback_tokens.append("cpus=1")
+    fallback_args = " ".join(fallback_tokens)
     toml_text = "\n".join([
         "version = 1",
         "[boot]",
         f"timeout = {args.timeout}",
         'default = "xnu"',
         "[ui]",
-        'title = "Honor WIN Tablet (HES-W00) macOS 27.3 Stage 2"',
+        'title = "Honor WIN Tablet (HES-W00) macOS 27.3 Stage 3A"',
         "[kits]",
         "autoload = false",
         "",
         "[[entry]]",
         'id = "xnu"',
-        'title = "Boot macOS 27.3 Kernel (RAM Stage 2)"',
+        'title = "Boot macOS 27.3 Kernel (8-Core SMP + USB CDC)"',
         'type = "xnu"',
         'path = "Payloads/kernel.macho"',
         f'args = "{boot_args}"',
+        "",
+        "[[entry]]",
+        'id = "xnu-1cpu"',
+        'title = "Boot macOS 27.3 Kernel (1-CPU Safe Fallback)"',
+        'type = "xnu"',
+        'path = "Payloads/kernel.macho"',
+        f'args = "{fallback_args}"',
         "",
         "[[entry]]",
         'id = "reset"',

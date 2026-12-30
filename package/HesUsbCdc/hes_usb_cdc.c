@@ -1,0 +1,763 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/*
+ * Honor WIN Tablet (HES-W00 / SM8850P) USB CDC-ACM early console.
+ *
+ * Adapted cleanly from UniXNU-baldur package/BaldurUsbCdc.
+ * Verified against live HES-W00 fdt.dtb (ssusb@a600000 / dwc3@a600000):
+ *   DWC3 core     0x0A600000 .. 0x0A60E000 (core registers at +0xC000)
+ *   QSCRATCH      0x0A6F8800
+ *   GCC USB page  0x00139000
+ *   APPS SMMU     0x15000000 (0x200000), USB SID 0x40 (iommus = <0x22 0x40 0x00>)
+ *
+ * Boot-args:
+ *   hes-usb-cdc=0    disable
+ *   hes-usb-cdc=1    early console (default)
+ *   hes-usb-cdc=2    dedicated console with HesEarlyConsole header progress
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include <kern/clock.h>
+#include <kern/cpu_number.h>
+#include <kern/misc_protos.h>
+#include <kern/processor.h>
+#include <kern/sched_prim.h>
+#include <kern/thread.h>
+#include <machine/machine_routines.h>
+#include <pexpert/pexpert.h>
+#include <vm/pmap.h>
+
+#include "Dwc3.h"
+#include "hes_usb_cdc.h"
+#include "../HesEarlyConsole/hes_early_console.h"
+
+#define HES_USB_GCC_PHYS        0x00139000ULL
+#define HES_USB_GCC_BYTES       0x1000U
+#define HES_USB_GDSCR           0x04U
+#define HES_USB_CLK_CORE        0x18U
+#define HES_USB_DWC_PHYS        0x0A600000ULL
+#define HES_USB_DWC_BYTES       0xE000U
+#define HES_USB_SMMU_PHYS       0x15000000ULL
+#define HES_USB_SMMU_BYTES      0x200000U
+#define HES_USB_SID             0x40U
+#define HES_USB_QSCRATCH_PHYS   0x0A6F8800ULL
+
+#define HES_USB_RING_BYTES      (1024u * 1024u)
+
+#define HES_USB_VID             0x1209
+#define HES_USB_PID             0x4857
+
+static uint8_t ring[HES_USB_RING_BYTES];
+static uint64_t ring_end, tx_cursor, ring_lost;
+static volatile uint32_t ring_lock, dev_lock, panic_once;
+static volatile uint32_t capture, active, thread_running;
+static uint32_t dedicated;
+static uint32_t worker_started;
+static int poll_error;
+static uint64_t freq;
+
+static uintptr_t gcc, regs, smmu, qs;
+static uint64_t dma_phys;
+static uint64_t ctx[DWC3_CONTEXT_BYTES / 8];
+static uint8_t dma_buf[DWC3_DMA_BYTES] __attribute__((aligned(4096)));
+static const char *hw_err;
+static uint32_t trace_ev, trace_a, trace_b;
+static uint32_t diag_gcc_bcr, diag_gcc_gdscr, diag_smmu_cr0, diag_smmu_id0, diag_smmu_id1, diag_dwc3_id;
+static uint32_t smmu_slot = 0xffffffffu;
+static uint32_t smmu_bank = 0xffffffffu;
+static uint32_t smmu_pages;
+static uint32_t smmu_claim_state;   /* 1 claimed, 2 reused */
+
+static uint64_t
+ticks (void)
+{
+  uint64_t v;
+  __asm__ volatile ("isb\n\tmrs %0, cntvct_el0" : "=r" (v));
+  return v;
+}
+
+static uint32_t
+rd (uintptr_t b, uint32_t o)
+{
+  uint32_t v = *(volatile uint32_t *)(b + o);
+  __asm__ volatile ("dmb oshld" ::: "memory");
+  return v;
+}
+
+static void
+wr (uintptr_t b, uint32_t o, uint32_t v)
+{
+  __asm__ volatile ("str %w0, [%1]\n\tdsb sy" :: "r" (v), "r" (b + o) : "memory");
+}
+
+static int
+trylock (volatile uint32_t *l)
+{
+  uint32_t zero = 0;
+  return __atomic_compare_exchange_n (l, &zero, 1u, 0u, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+
+static void
+unlock (volatile uint32_t *l)
+{
+  __atomic_store_n (l, 0u, __ATOMIC_RELEASE);
+}
+
+static void
+spin_us (uint64_t us)
+{
+  uint64_t start = ticks ();
+  uint64_t want = us * freq / 1000000u;
+  while (ticks () - start < want) {
+    __asm__ volatile ("yield");
+  }
+}
+
+static void
+ring_put (uint8_t b)
+{
+  if (!trylock (&ring_lock)) {
+    __atomic_fetch_add (&ring_lost, 1, __ATOMIC_RELAXED);
+    return;
+  }
+  ring[ring_end % HES_USB_RING_BYTES] = b;
+  ring_end++;
+  unlock (&ring_lock);
+}
+
+static void
+ring_puts (const char *s)
+{
+  while (*s) {
+    ring_put ((uint8_t)*s++);
+  }
+}
+
+static void
+ring_hex (uint32_t v)
+{
+  static const char digits[] = "0123456789abcdef";
+  char out[11];
+  unsigned i;
+
+  out[0] = '0';
+  out[1] = 'x';
+  for (i = 0u; i < 8u; i++) {
+    out[2u + i] = digits[(v >> (28u - 4u * i)) & 15u];
+  }
+  out[10] = 0;
+  ring_puts (out);
+}
+
+static void
+diag_log (void)
+{
+  ring_puts ("HES_USB: diag gcc bcr=");
+  ring_hex (diag_gcc_bcr);
+  ring_puts (" gdscr=");
+  ring_hex (diag_gcc_gdscr);
+  ring_puts (" smmu cr0=");
+  ring_hex (diag_smmu_cr0);
+  ring_puts (" id0=");
+  ring_hex (diag_smmu_id0);
+  ring_puts (" id1=");
+  ring_hex (diag_smmu_id1);
+  ring_puts (" dwc3 id=");
+  ring_hex (diag_dwc3_id);
+  ring_puts (" sid=0x40 smr=");
+  ring_hex (smmu_slot);
+  ring_puts (" bank=");
+  ring_hex (smmu_bank);
+  ring_puts (" pages=");
+  ring_hex (smmu_pages);
+  ring_puts (" claim=");
+  ring_hex (smmu_claim_state);
+  ring_puts ("\r\n");
+}
+
+static size_t
+ring_take (uint8_t *out, size_t cap)
+{
+  size_t n = 0;
+  if (!trylock (&ring_lock)) {
+    return 0;
+  }
+  if (ring_end - tx_cursor > HES_USB_RING_BYTES) {
+    __atomic_fetch_add (&ring_lost, ring_end - tx_cursor - HES_USB_RING_BYTES, __ATOMIC_RELAXED);
+    tx_cursor = ring_end - HES_USB_RING_BYTES;
+  }
+  while (tx_cursor < ring_end && n < cap) {
+    out[n++] = ring[tx_cursor++ % HES_USB_RING_BYTES];
+  }
+  unlock (&ring_lock);
+  return n;
+}
+
+/* ---- DWC3 platform callbacks --------------------------------------------- */
+
+static uint32_t
+io_rd (void *c, uint32_t o)
+{
+  (void)c;
+  return o < HES_USB_DWC_BYTES && !(o & 3) ? rd (regs, o) : 0;
+}
+
+static void
+io_wr (void *c, uint32_t o, uint32_t v)
+{
+  (void)c;
+  if (o < HES_USB_DWC_BYTES && !(o & 3)) {
+    wr (regs, o, v);
+  }
+}
+
+static void
+io_delay (void *c, uint32_t us)
+{
+  (void)c;
+  spin_us (us);
+}
+
+static void
+io_barrier (void *c)
+{
+  (void)c;
+  __asm__ volatile ("dsb sy" ::: "memory");
+}
+
+static void
+io_sync (void *c, void *cpu, size_t bytes, enum dwc3_sync_direction d)
+{
+  uintptr_t p = (uintptr_t)cpu, base = (uintptr_t)dma_buf, end;
+  (void)c;
+  if (p < base || p > base + DWC3_DMA_BYTES || bytes > base + DWC3_DMA_BYTES - p) {
+    return;
+  }
+  end = (p + bytes + 63) & ~(uintptr_t)63;
+  for (p &= ~(uintptr_t)63; p < end; p += 64) {
+    if (d == DWC3_TO_DEVICE) {
+      __asm__ volatile ("dc cvac, %0" :: "r" (p) : "memory");
+    } else {
+      __asm__ volatile ("dc civac, %0" :: "r" (p) : "memory");
+    }
+  }
+  __asm__ volatile ("dsb sy" ::: "memory");
+}
+
+static void
+io_trace (void *c, enum dwc3_trace e, uint32_t a, uint32_t b)
+{
+  (void)c;
+  trace_ev = (uint32_t)e;
+  trace_a = a;
+  trace_b = b;
+}
+
+static struct dwc3 *
+dev (void)
+{
+  return (struct dwc3 *)(void *)ctx;
+}
+
+/* ---- APPS SMMU (qsmmu-v500): claim a bypass context for USB SID 0x40 ----- */
+
+#define HES_SMMU_SMR(i)       (0x800u + 4u * (i))
+#define HES_SMMU_S2CR(i)      (0xc00u + 4u * (i))
+#define HES_SMMU_CBAR(i)      (0x1000u + 4u * (i))
+#define HES_SMMU_CBA2R(i)     (0x1800u + 4u * (i))
+#define HES_SMMU_SCTLR(p, i)  (((p) + (i)) * 4096u)
+#define HES_SMMU_BYPASS_CBAR  0x10000u
+
+static uint32_t
+smmu_addr_bits (uint32_t code)
+{
+  static const uint8_t bits[] = { 32, 36, 40, 42, 44, 48 };
+  return code < 6u ? (uint32_t)bits[code] : 0u;
+}
+
+static const char *
+smmu_claim (uint64_t dma, uint64_t bytes)
+{
+  uint32_t cr0 = rd (smmu, 0), id0 = rd (smmu, 0x20), id1 = rd (smmu, 0x24), id2 = rd (smmu, 0x28);
+  uint32_t streams = id0 & 255u, banks = id1 & 255u, stage2 = (id1 >> 16) & 255u;
+  uint32_t pages = 1u << (((id1 >> 28) & 7u) + 1u);
+  uint32_t i, shift, slot = 0xffffffffu, free_slot = 0xffffffffu, matches = 0u, match_mask = 0u;
+  uint32_t s2cr = 0u, mask, type, bank = 0xffffffffu;
+  uint32_t sctlr, cbar, cba2r;
+  uint8_t used[128];
+
+  if ((cr0 & 9u) != 0u || (id0 & 0x48000000u) != 0x48000000u || (id2 & 0x1000u) == 0u ||
+      (id1 & 0x80000000u) != 0u || streams == 0u || banks == 0u || banks > sizeof (used) || banks > pages ||
+      stage2 > banks || pages * 8192u > HES_USB_SMMU_BYTES) {
+    return "smmu-id";
+  }
+  if (streams > 128u) streams = 128u;
+  for (shift = 0u; shift <= 8u; shift += 4u) {
+    uint32_t bits = smmu_addr_bits ((id2 >> shift) & 15u);
+    if (bits == 0u || dma >= (1ULL << bits) || bytes > (1ULL << bits) - dma) {
+      return "smmu-width";
+    }
+  }
+  smmu_pages = pages;
+
+  for (i = 0u; i < streams; i++) {
+    uint32_t v = rd (smmu, HES_SMMU_SMR (i));
+    if ((v & 0x80000000u) == 0u) {
+      if (free_slot == 0xffffffffu) {
+        free_slot = i;
+      }
+      continue;
+    }
+    mask = (v >> 16) & 0x7fffu;
+    if ((((v ^ HES_USB_SID) & 0xffffu) & ~mask) != 0u) {
+      continue;
+    }
+    matches++;
+    slot = i;
+    match_mask = mask;
+    s2cr = rd (smmu, HES_SMMU_S2CR (i));
+  }
+  if (matches > 1u) {
+    return "smmu-multi";
+  }
+  if (matches == 1u && match_mask != 0u) {
+    return "smmu-shared";
+  }
+  if (matches == 0u) {
+    if (free_slot == 0xffffffffu) {
+      return "smmu-noslot";
+    }
+    slot = free_slot;
+    s2cr = 0u;
+  }
+  type = (s2cr >> 16) & 3u;
+  if (matches == 1u && type == 1u) {
+    smmu_slot = slot;
+    smmu_claim_state = 2u;
+    return NULL;
+  }
+  if (matches == 1u && type != 0u) {
+    return "smmu-type";
+  }
+
+  memset (used, 0, sizeof (used));
+  for (i = 0u; i < streams; i++) {
+    uint32_t v, c;
+    if (i == slot) {
+      continue;
+    }
+    v = rd (smmu, HES_SMMU_SMR (i));
+    if ((v & 0x80000000u) == 0u) {
+      continue;
+    }
+    c = rd (smmu, HES_SMMU_S2CR (i));
+    if (((c >> 16) & 3u) == 0u && (c & 0xffu) < banks) {
+      used[c & 0xffu] = 1u;
+    }
+  }
+
+  if (matches == 1u) {
+    bank = s2cr & 0xffu;
+    if (bank >= banks || bank < stage2 || used[bank] != 0u) {
+      return "smmu-bank";
+    }
+  } else {
+    for (i = 1u; i < banks; i++) {
+      uint32_t candidate = banks - i;
+      if (used[candidate] != 0u || candidate < stage2) {
+        continue;
+      }
+      if ((rd (smmu, HES_SMMU_SCTLR (pages, candidate)) & 1u) != 0u) {
+        continue;
+      }
+      bank = candidate;
+      break;
+    }
+    if (bank == 0xffffffffu) {
+      return "smmu-nobank";
+    }
+  }
+
+  sctlr = rd (smmu, HES_SMMU_SCTLR (pages, bank));
+  cbar = rd (smmu, HES_SMMU_CBAR (bank));
+  cba2r = rd (smmu, HES_SMMU_CBA2R (bank));
+  if ((sctlr & 1u) != 0u) {
+    return "smmu-bank";
+  }
+  if (cba2r != 1u) {
+    wr (smmu, HES_SMMU_CBA2R (bank), 1u);
+  }
+  if (((cbar >> 16) & 3u) != 1u) {
+    wr (smmu, HES_SMMU_CBAR (bank), HES_SMMU_BYPASS_CBAR);
+  }
+  if (matches == 0u) {
+    wr (smmu, HES_SMMU_S2CR (slot), bank);
+    wr (smmu, HES_SMMU_SMR (slot), 0x80000000u | HES_USB_SID);
+  }
+  __asm__ volatile ("dsb sy" ::: "memory");
+
+  smmu_slot = slot;
+  smmu_bank = bank;
+  if (rd (smmu, HES_SMMU_SMR (slot)) != (0x80000000u | HES_USB_SID) ||
+      (rd (smmu, HES_SMMU_S2CR (slot)) & 0x300ffu) != bank ||
+      ((rd (smmu, HES_SMMU_CBAR (bank)) >> 16) & 3u) != 1u ||
+      !(rd (smmu, HES_SMMU_CBA2R (bank)) & 1u)) {
+    return "smmu-readback";
+  }
+  smmu_claim_state = matches == 1u ? 2u : 1u;
+  return NULL;
+}
+
+/* ---- hardware bring-up --------------------------------------------------- */
+
+static const char *
+hw_init (void)
+{
+  uint64_t ctr;
+  uint32_t power, id, ctl, width;
+
+  __asm__ volatile ("mrs %0, ctr_el0" : "=r" (ctr));
+  if ((4u << ((ctr >> 16) & 15)) != 64) {
+    return "cache-line";
+  }
+  gcc = ml_io_map (HES_USB_GCC_PHYS, HES_USB_GCC_BYTES);
+  if (gcc == 0) {
+    return "gcc-map";
+  }
+  diag_gcc_bcr = rd (gcc, 0);
+  power = rd (gcc, HES_USB_GDSCR);
+  diag_gcc_gdscr = power;
+  if ((power & 0x80000000u) == 0 || (power & 1u) != 0 ||
+      (rd (gcc, HES_USB_CLK_CORE) & 0x80000000u) != 0) {
+    return "inherited-power";
+  }
+  regs = ml_io_map (HES_USB_DWC_PHYS, HES_USB_DWC_BYTES);
+  smmu = ml_io_map (HES_USB_SMMU_PHYS, HES_USB_SMMU_BYTES);
+  if (regs == 0 || smmu == 0) {
+    return "dwc3-map";
+  }
+  diag_smmu_cr0 = rd (smmu, 0);
+  diag_smmu_id0 = rd (smmu, 0x20);
+  diag_smmu_id1 = rd (smmu, 0x24);
+  qs = ml_io_map (HES_USB_QSCRATCH_PHYS & ~0xfffULL, 0x1000);
+  if (qs == 0) {
+    return "qscratch-map";
+  }
+  qs += HES_USB_QSCRATCH_PHYS & 0xfff;
+
+  id = rd (regs, 0xc120);
+  diag_dwc3_id = id;
+  ctl = rd (regs, 0xc110);
+  width = rd (regs, 0xc140) >> 24;
+  if (((id >> 16) != 0x5533 && (id >> 16) != 0x3331) || ((ctl >> 12) & 3) != 2 ||
+      width < 32 || width > 64) {
+    return "device-role";
+  }
+  dma_phys = ml_static_vtop ((vm_offset_t)dma_buf);
+  if ((dma_phys & 4095u) ||
+      ml_static_vtop ((vm_offset_t)dma_buf + DWC3_DMA_BYTES - 1) != dma_phys + DWC3_DMA_BYTES - 1 ||
+      (width < 64 && dma_phys + DWC3_DMA_BYTES > (1ULL << width))) {
+    return "dma-contiguity";
+  }
+  {
+    const char *m = smmu_claim (dma_phys, DWC3_DMA_BYTES);
+    if (m != NULL) {
+      return m;
+    }
+  }
+  if (dwc3_context_bytes () > sizeof (ctx)) {
+    return "context";
+  }
+  static const struct dwc3_platform io = {
+    NULL, io_rd, io_wr, io_delay, io_sync, io_barrier, io_trace
+  };
+  static const struct dwc3_identity ident = {
+    HES_USB_VID, HES_USB_PID, "Honor WIN Lab", "HES-W00 XNU Debug", "HES-W00-MACOS"
+  };
+  if (dwc3_init (ctx, sizeof (ctx), &io, &ident, dma_buf, dma_phys, DWC3_DMA_BYTES)) {
+    return "dwc3-init";
+  }
+  wr (qs, 0x10, rd (qs, 0x10) | (1u << 20) | (1u << 28));
+  wr (qs, 0x30, rd (qs, 0x30) | (1u << 24));
+  if (dwc3_start (dev ())) {
+    return "dwc3-start";
+  }
+  return NULL;
+}
+
+/* ---- polling engine ------------------------------------------------------ */
+
+static void
+pump (unsigned budget)
+{
+  uint8_t buf[512];
+
+  if (!active || poll_error) {
+    return;
+  }
+  int result = dwc3_poll (dev (), budget);
+  if (result < 0) {
+    poll_error = result;
+    return;
+  }
+  if (dwc3_ready (dev ())) {
+    size_t room = DWC3_TX_BYTES - dwc3_queued (dev ());
+    size_t n = room < sizeof (buf) ? room : sizeof (buf);
+    n = ring_take (buf, n);
+    if (n != 0) {
+      (void)dwc3_queue (dev (), buf, n);
+    }
+  }
+}
+
+static void
+drain (uint64_t us)
+{
+  uint64_t end = ticks () + us * freq / 1000000u;
+
+  while (active && !poll_error && ticks () < end) {
+    struct dwc3_snapshot s;
+    pump (16);
+    if (!dwc3_ready (dev ())) {
+      if (!panic_once) return;
+      spin_us (200);
+      continue;
+    }
+    dwc3_snapshot (dev (), &s);
+    if (!s.queued && !(s.active_endpoints & (1u << 5)) && ring_end == tx_cursor) {
+      return;
+    }
+    spin_us (200);
+  }
+}
+
+void
+hes_usb_cdc_poll (void)
+{
+  if (!capture || !trylock (&dev_lock)) {
+    return;
+  }
+  pump (64);
+  unlock (&dev_lock);
+}
+
+void
+hes_usb_cdc_flush (void)
+{
+  if (!capture) {
+    return;
+  }
+  if (!trylock (&dev_lock)) {
+    return;
+  }
+  drain (200000u);
+  unlock (&dev_lock);
+}
+
+void
+hes_usb_cdc_putc (int c)
+{
+  if (!capture) {
+    return;
+  }
+  ring_put ((uint8_t)c);
+  if (c != '\n' || panic_once) {
+    return;
+  }
+  if (cpu_number () == ml_get_boot_cpu_number () && trylock (&dev_lock)) {
+    pump (16);
+    unlock (&dev_lock);
+  }
+}
+
+void
+hes_usb_cdc_write (const char *s, unsigned long len)
+{
+  unsigned long i;
+
+  if (s == NULL) {
+    return;
+  }
+  for (i = 0; i < len; i++) {
+    hes_usb_cdc_putc ((int)(unsigned char)s[i]);
+  }
+}
+
+/* ---- init ---------------------------------------------------------------- */
+
+static void
+start_console (const char *error)
+{
+  hw_err = error ? error : hw_init ();
+  diag_log ();
+  if (hw_err != NULL) {
+    ring_puts ("HES_USB: unavailable: ");
+    ring_puts (hw_err);
+    ring_puts ("\r\n");
+    return;
+  }
+  __atomic_store_n (&active, 1u, __ATOMIC_RELEASE);
+  ring_puts ("HES_USB: SM8850P DWC3 CDC-ACM 1209:4857 active (polled)\r\n");
+}
+
+void
+hes_usb_cdc_init (void)
+{
+  uint32_t on = 1u;
+
+  if (__atomic_load_n (&capture, __ATOMIC_ACQUIRE) != 0u) {
+    return;
+  }
+  if (PE_parse_boot_argn ("hes-usb-cdc", &on, sizeof (on)) && on == 0u) {
+    return;
+  }
+  __asm__ volatile ("mrs %0, cntfrq_el0" : "=r" (freq));
+  if (freq == 0) {
+    return;
+  }
+  dedicated = (on == 2u);
+  capture = 1u;
+  ring_puts ("HES_USB: early CDC console from arm_init\r\n");
+  start_console (NULL);
+}
+
+static void __attribute__((noreturn))
+poll_worker (void *arg, wait_result_t wr_)
+{
+  (void)arg;
+  (void)wr_;
+  thread_bind (master_processor);
+  thread_block (THREAD_CONTINUE_NULL);
+  thread_running = 1u;
+  uint64_t next_report = 0;
+  uint32_t last_state = ~0u;
+  unsigned reports = 0;
+  char label[96];
+
+  if (dedicated) {
+    snprintf (label, sizeof (label), "USB CDC: %s  power=%x id=%x  trace=%u/%x",
+              hw_err ? hw_err : "init ok", diag_gcc_gdscr, diag_dwc3_id, trace_ev, trace_a);
+    hes_early_console_progress (active ? 1u : 0u, 4u, label);
+    printf ("HES CDC: init=%s power=%x dwc3=%x smmu=%x/%x claim=%u\n",
+            hw_err ? hw_err : "ok", diag_gcc_gdscr, diag_dwc3_id,
+            diag_smmu_id0, diag_smmu_id1, smmu_claim_state);
+  }
+  for (;;) {
+    if (!__atomic_load_n (&capture, __ATOMIC_ACQUIRE) ||
+        !__atomic_load_n (&active, __ATOMIC_ACQUIRE)) {
+      break;
+    }
+    if (trylock (&dev_lock)) {
+      pump (64);
+      if (dedicated && active && (poll_error || ticks () >= next_report)) {
+        struct dwc3_snapshot s;
+        dwc3_snapshot (dev (), &s);
+        uint32_t state = s.configured | (s.dtr << 1) | (s.events ? 4u : 0u);
+        uint32_t ev = trace_ev, a = trace_a, b = trace_b;
+        int error = poll_error;
+        next_report = ticks () + freq / 2u;
+        unlock (&dev_lock);
+        snprintf (label, sizeof (label), "USB CDC: events=%u cfg=%u dtr=%u err=%d sts=%x trace=%u/%x",
+                  s.events, s.configured, s.dtr, error, s.dsts, ev, a);
+        hes_early_console_progress (s.dtr ? 4u : s.configured ? 3u : s.events ? 2u : 1u, 4u, label);
+        if (state != last_state || error || reports < 3u) {
+          last_state = state;
+          reports++;
+          printf ("HES CDC: events=%u cfg=%u dtr=%u dsts=%x err=%d lost=%llu\n",
+                  s.events, s.configured, s.dtr, s.dsts, error,
+                  (unsigned long long)__atomic_load_n (&ring_lost, __ATOMIC_RELAXED));
+        }
+        if (error) {
+          printf ("HES CDC: poll stopped trace=%u a=%x b=%x last=%x\n", ev, a, b, s.last_event);
+          break;
+        }
+      } else {
+        unlock (&dev_lock);
+      }
+    }
+    assert_wait_timeout ((event_t)(uintptr_t)&thread_running, THREAD_UNINT, 1, NSEC_PER_MSEC);
+    thread_block (THREAD_CONTINUE_NULL);
+  }
+  thread_running = 0u;
+  thread_terminate (current_thread ());
+  for (;;) {
+    __asm__ volatile ("wfi");
+  }
+}
+
+void
+hes_usb_cdc_thread_start (void)
+{
+  thread_t t = THREAD_NULL;
+
+  if (!capture || __atomic_exchange_n (&worker_started, 1u, __ATOMIC_ACQ_REL)) {
+    return;
+  }
+  if (kernel_thread_start (poll_worker, NULL, &t) == KERN_SUCCESS) {
+    thread_deallocate (t);
+  } else {
+    __atomic_store_n (&worker_started, 0u, __ATOMIC_RELEASE);
+    ring_puts ("HES_USB: poll thread not started\r\n");
+  }
+}
+
+/* ---- panic drain --------------------------------------------------------- */
+
+void
+hes_usb_cdc_panic (void)
+{
+  static const char begin[] = "\r\nHES PANIC BEGIN\r\n";
+  static const char end[] = "\r\nHES PANIC END\r\n";
+
+  if (!capture || !active || __atomic_exchange_n (&panic_once, 1u, __ATOMIC_ACQ_REL) != 0u) {
+    return;
+  }
+  (void)ml_set_interrupts_enabled (FALSE);
+  for (unsigned i = 0; !trylock (&dev_lock); i++) {
+    if (i >= 1000u) return;
+    spin_us (100);
+  }
+  ring_puts (begin);
+  ring_puts ("CDC lost bytes (low 32 bits): ");
+  ring_hex ((uint32_t)__atomic_load_n (&ring_lost, __ATOMIC_RELAXED));
+  ring_puts (end);
+  drain (8000000u);
+  for (unsigned i = 0; active && !poll_error && i < 500u; i++) {
+    pump (16);
+    spin_us (1000);
+  }
+  unlock (&dev_lock);
+}
+
+/* ---- status -------------------------------------------------------------- */
+
+int
+hes_usb_cdc_ready (void)
+{
+  return __atomic_load_n (&active, __ATOMIC_ACQUIRE) != 0;
+}
+
+const char *
+hes_usb_cdc_error (void)
+{
+  return hw_err;
+}
+
+void
+hes_usb_cdc_quiesce (void)
+{
+  if (!__atomic_load_n (&capture, __ATOMIC_ACQUIRE)) {
+    return;
+  }
+  for (unsigned i = 0; i < 2000u && !trylock (&dev_lock); i++) {
+    spin_us (100);
+  }
+  __atomic_store_n (&active, 0u, __ATOMIC_RELEASE);
+  __atomic_store_n (&capture, 0u, __ATOMIC_RELEASE);
+  if (regs != 0) {
+    wr (regs, 0xc704u, rd (regs, 0xc704u) & ~(1u << 31));
+  }
+  unlock (&dev_lock);
+}

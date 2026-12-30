@@ -106,6 +106,7 @@ struct HesDpuState {
 	bool      live = false;
 	bool      tried = false;
 	bool      dfpsReady = false;
+	uint32_t  flipSync = 0U;
 	uint32_t  faults = 0U;
 	uint32_t  flips = 0U;
 	uint32_t  epoch = 1U;
@@ -769,6 +770,8 @@ baldur_dpu_direct_start(uint64_t panel_pa, uint32_t width, uint32_t height,
 	gDpu.width  = width;
 	gDpu.height = height;
 	gDpu.stride = stride;
+	gDpu.flipSync = 0U;
+	(void)PE_parse_boot_argn("dpu-flip-sync", &gDpu.flipSync, sizeof(gDpu.flipSync));
 
 	if ((!gDpu.mdss.va && !mapMmio(gDpu.mdss, HES_DPU_MDSS_PA, HES_DPU_MDSS_SIZE)) ||
 	    (!gDpu.smmu.va && !mapMmio(gDpu.smmu, HES_DPU_SMMU_PA, HES_DPU_SMMU_SIZE))) {
@@ -983,9 +986,10 @@ baldur_dpu_direct_start(uint64_t panel_pa, uint32_t width, uint32_t height,
 	                 (gDpu.needCtlStart ? 0x100U : 0U) | gDpu.newBank,
 	                 __ATOMIC_RELEASE);
 	snprintf(gDpu.status, sizeof(gDpu.status),
-	         "ACTIVE(cb=%u<-%u,smr=%u,ctl=%d,mask=0x%x,start=%u,hz=%u,meas=%u,ar=%x)",
+	         "ACTIVE(cb=%u<-%u,smr=%u,ctl=%d,mask=0x%x,start=%u,hz=%u,meas=%u,ar=%x,sync=%u)",
 	         gDpu.newBank, gDpu.oldBank, gDpu.smrIdx, gDpu.ctlIdx, gDpu.flushMask,
-	         gDpu.needCtlStart ? 1U : 0U, gDpu.liveHz, gDpu.hwHzAfter, gDpu.autorefReg);
+	         gDpu.needCtlStart ? 1U : 0U, gDpu.liveHz, gDpu.hwHzAfter, gDpu.autorefReg,
+	         gDpu.flipSync ? 1U : 0U);
 	printf("HES DPU: %s\n", gDpu.status);
 	return true;
 }
@@ -1039,7 +1043,13 @@ baldur_dpu_flip(uint32_t iova, uint32_t stride)
 	if (!gDpu.live || baldur_dpu_faulted()) {
 		return false;
 	}
+	if (gDpu.flipSync != 0U) {
+		(void)waitFlushClear(HES_DPU_FLUSH_VIG01, 20);
+	}
 	writePipesAndFlush(iova, stride ? stride : gDpu.stride);
+	if (gDpu.flipSync != 0U) {
+		(void)waitFlushClear(HES_DPU_FLUSH_VIG01, 20);
+	}
 	gDpu.flips++;
 	if (gDpu.flips == 1U || gDpu.flips == 60U) {
 		struct hes_dpu_vsync_snap snap = {};

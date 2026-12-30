@@ -627,10 +627,13 @@ extern "C" void native_legacy_swap_stage(unsigned stage)
     }
 }
 
-/* HesTouch leaves its hardware alone until the desktop has flipped once. */
+/* HesTouch leaves its hardware alone until the desktop has presented once
+ * (covers direct scanout stage 1, private scanout, GOP, and landscape). */
 extern "C" bool hes_display_first_flip_seen(void)
 {
-    return (__atomic_load_n(&gSwapStagesSeen, __ATOMIC_ACQUIRE) & (1u << 1)) != 0u;
+    return ((__atomic_load_n(&gSwapStagesSeen, __ATOMIC_ACQUIRE) & (1u << 1)) != 0u) ||
+           (__atomic_load_n(&gRetirements, __ATOMIC_ACQUIRE) != 0ULL) ||
+           (__atomic_load_n(&gFrames, __ATOMIC_ACQUIRE) != 0ULL);
 }
 
 extern "C" void native_legacy_client_enter(task_t task, uint32_t type)
@@ -676,7 +679,7 @@ extern "C" void native_legacy_pm_observed(unsigned event, IOReturn status, unsig
 extern "C" void native_legacy_frame_observed(unsigned kind, uint64_t count, uint64_t minx,
                                              uint64_t miny, uint64_t maxx, uint64_t maxy)
 {
-    gFrames = gFrames + 1;
+    __atomic_fetch_add(&gFrames, 1ULL, __ATOMIC_RELEASE);
     if (!gFrameLogged) {
         gFrameLogged = true;
         printf("BALDUR GopDisplay: first frame kind=%u count=%llu rect=%llu,%llu-%llu,%llu\n",
@@ -1650,11 +1653,11 @@ extern "C" void baldur_gop_frame_command(const char *arg, void (*emit)(const cha
 
 extern "C" void native_legacy_retirement_observed(IOService *display)
 {
-    gRetirements = gRetirements + 1;
+    const uint64_t retires = __atomic_fetch_add(&gRetirements, 1ULL, __ATOMIC_RELEASE) + 1ULL;
     if (!gRetireLogged) {
         gRetireLogged = true;
         printf("BALDUR GopDisplay: first retirement display=%p retires=%llu\n",
-               (void *)display, (unsigned long long)gRetirements);
+               (void *)display, (unsigned long long)retires);
     }
 }
 

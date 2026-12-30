@@ -416,7 +416,7 @@ def main() -> int:
     ap.add_argument(
         "--default-entry",
         default="xnu",
-        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-land-120"],
+        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120"],
         help="Default menu entry ID",
     )
     ap.add_argument("--out-name", default="hes-chain-m4-kernel.efi", help="Output EFI filename under --out-dir")
@@ -583,6 +583,10 @@ def main() -> int:
             "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "120", "backlight": "1", "vsync": "120",
             "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
         })
+        t3_s2_sync_args = replace_tokens(boot_args, {
+            "dpu-scanout": "2", "dpu-flip-sync": "1", "dpu-vblank": "1", "dpu-hz": "120", "backlight": "1", "vsync": "120",
+            "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
+        })
         t3_land_120_args = replace_tokens(boot_args, {
             "tb-land": "1", "dpu-scanout": "1", "dpu-vblank": "1", "dpu-hz": "120", "backlight": "1", "vsync": "120",
             "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
@@ -652,6 +656,14 @@ def main() -> int:
             'path = "Payloads/kernel.macho"',
             *initrd_line,
             f'args = "{t3_s2_120_args}"',
+            "",
+            "[[entry]]",
+            'id = "xnu-t3-s2-sync"',
+            'title = "Boot macOS 27.3 Touch L3 + DPU 120Hz Direct Sync (Anti-Flicker)"',
+            'type = "xnu"',
+            'path = "Payloads/kernel.macho"',
+            *initrd_line,
+            f'args = "{t3_s2_sync_args}"',
             "",
             "[[entry]]",
             'id = "xnu-t3-land-120"',

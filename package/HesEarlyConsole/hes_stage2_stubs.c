@@ -109,3 +109,63 @@ sheng_sched_has_active_gpu_render(void)
 {
 	return false;
 }
+
+/* Deferred A840 GPU query/startup stubs (Stage 3B.2 uses SoftMetal). */
+void native_baldur_a840_start(void);
+void baldur_a840_try_native_once(void);
+int baldur_a840_ready(void);
+int baldur_a840_accel_ready(void);
+uint32_t baldur_a840_chip_id(void);
+uint32_t baldur_a840_issued(void);
+uint32_t baldur_a840_retired(void);
+uint32_t baldur_a840_prop_reads(void);
+
+void native_baldur_a840_start(void) {}
+void baldur_a840_try_native_once(void) {}
+int baldur_a840_ready(void) { return 0; }
+int baldur_a840_accel_ready(void) { return 0; }
+uint32_t baldur_a840_chip_id(void) { return 0U; }
+uint32_t baldur_a840_issued(void) { return 0U; }
+uint32_t baldur_a840_retired(void) { return 0U; }
+uint32_t baldur_a840_prop_reads(void) { return 0U; }
+
+/* Deferred Stage 4 peripheral startup/helper stubs. */
+void baldur_audio_start(void);
+void baldur_bt_start(void);
+void baldur_camera_start(void);
+void baldur_cdsp_start(void);
+size_t baldur_get_boot_reset_reason(char *buf, size_t cap);
+size_t baldur_get_last_flight(char *buf, size_t cap);
+void baldur_memlat_hint(int up);
+void baldur_platform_ipc_start(void);
+void baldur_touch_start(void);
+void baldur_usb_dp_start(void);
+void baldur_video_start(void);
+int baldur_video_wait_boot_completion(uint32_t timeout_ms);
+void baldur_wifi_start(void);
+
+void baldur_audio_start(void) {}
+void baldur_bt_start(void) {}
+void baldur_camera_start(void) {}
+void baldur_cdsp_start(void) {}
+size_t baldur_get_boot_reset_reason(char *buf, size_t cap)
+{
+	if (buf && cap) {
+		buf[0] = '\0';
+	}
+	return 0;
+}
+size_t baldur_get_last_flight(char *buf, size_t cap)
+{
+	if (buf && cap) {
+		buf[0] = '\0';
+	}
+	return 0;
+}
+void baldur_memlat_hint(int up) { (void)up; }
+void baldur_platform_ipc_start(void) {}
+void baldur_touch_start(void) {}
+void baldur_usb_dp_start(void) {}
+void baldur_video_start(void) {}
+int baldur_video_wait_boot_completion(uint32_t timeout_ms) { (void)timeout_ms; return 0; }
+void baldur_wifi_start(void) {}

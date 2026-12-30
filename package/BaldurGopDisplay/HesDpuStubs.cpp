@@ -17,6 +17,9 @@
 
 #include "../BaldurDpuDisplay/BaldurDpuDisplay.h"
 #include "../BaldurDpuDisplay/BaldurDpuProto.h"
+#include "../BaldurUsbDp/BaldurUsbDp.h"
+
+class IOMemoryDescriptor;
 
 extern "C" {
 
@@ -223,6 +226,170 @@ bool baldur_touch_keyboard_visible(void)
 uint32_t baldur_touch_keyboard_overlay(volatile void *, uint32_t)
 {
 	return 0U;
+}
+
+/* Deferred UFS-DPU, external DP, DPU helper, and A840 display stubs
+ * (required for Mach-O static chained-fixup kernel linking). */
+volatile uint32_t native_ufs_dpu_state = 0U;
+
+uint32_t native_ufs_dpu_map(unsigned, const uint64_t *, unsigned)
+{
+	return 0U;
+}
+
+void baldur_dpu_display_init(void)
+{
+}
+
+bool baldur_dpu_ext_smmu_zc_ready(void)
+{
+	return false;
+}
+
+size_t baldur_dpu_format_layers(char *buf, size_t cap)
+{
+	if (buf && cap) {
+		buf[0] = '\0';
+	}
+	return 0;
+}
+
+uint32_t baldur_dpu_live_hz(void)
+{
+	return 0U;
+}
+
+bool baldur_external_attach(void)
+{
+	return false;
+}
+
+unsigned baldur_dp_desktop_snapshot(struct BaldurDpTiming *, unsigned *, uint8_t *, unsigned *)
+{
+	return 0U;
+}
+
+bool baldur_dp_external_blit(uint32_t, uint32_t,
+                             int (*)(volatile void *, uint64_t, uint64_t, uint32_t, uint32_t, void *),
+                             void *)
+{
+	return false;
+}
+
+bool baldur_dp_external_clean_zc(const void *, unsigned, bool, unsigned *, bool *)
+{
+	return false;
+}
+
+bool baldur_dp_external_flush(const void *, unsigned, unsigned *, bool *)
+{
+	return false;
+}
+
+uint64_t baldur_dp_external_latched_seq(void)
+{
+	return 0ULL;
+}
+
+bool baldur_dp_external_pacing(void)
+{
+	return false;
+}
+
+bool baldur_dp_external_present(const void *, uint64_t, uint32_t, uint32_t, uint32_t)
+{
+	return false;
+}
+
+bool baldur_dp_external_present_zc(void *, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t)
+{
+	return false;
+}
+
+bool baldur_dp_external_scale(const void *, uint64_t, uint32_t, uint32_t, uint32_t,
+                              const uint32_t *, const uint32_t *)
+{
+	return false;
+}
+
+bool baldur_dp_external_slot_ready(void)
+{
+	return false;
+}
+
+uint64_t baldur_dp_external_submit_seq(void)
+{
+	return 0ULL;
+}
+
+int baldur_dp_flush_pinned(const uint32_t *, unsigned, unsigned)
+{
+	return 0;
+}
+
+unsigned baldur_dp_gpu_acquire(uint64_t, uint32_t *)
+{
+	return 0U;
+}
+
+void baldur_dp_gpu_finish(uint64_t, int)
+{
+}
+
+bool baldur_dp_is_ready(void)
+{
+	return false;
+}
+
+void baldur_dp_mirror_blank(void)
+{
+}
+
+void baldur_dp_mirror_offer(const void *, uint64_t, uint32_t, uint32_t, uint32_t)
+{
+}
+
+bool baldur_dp_mirror_wants_frame(void)
+{
+	return false;
+}
+
+IOMemoryDescriptor *baldur_dp_scanout_memory(void)
+{
+	return nullptr;
+}
+
+bool baldur_dp_set_mode(const struct BaldurDpTiming *, bool)
+{
+	return false;
+}
+
+int baldur_a840_drag_sample(uint64_t, uint64_t, uint32_t *, uint64_t *)
+{
+	return -1;
+}
+
+int baldur_a840_frame_fence(const uint32_t *, unsigned, uint32_t *, uint32_t *, uint32_t *)
+{
+	return 0;
+}
+
+bool baldur_a840_frame_fences_enabled(void)
+{
+	return false;
+}
+
+void baldur_a840_kick_display(void)
+{
+}
+
+void baldur_a840_observe_source(uint64_t, uint64_t, uint64_t)
+{
+}
+
+bool baldur_a840_writers_enabled(void)
+{
+	return false;
 }
 
 } // extern "C"

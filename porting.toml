@@ -90,7 +90,7 @@ result = "Live System RAM banks and firmware reservations."
 [[area]]
 id = "storage"
 status = "implemented"
-components = ["SoftwareAES", "AppleKeyStoreState", "VerifiedRoot", "RamBlock"]
+components = []
 paths = ["docs/hardware-evidence.md", "package/HesEarlyConsole/hes_ufs_probe.c", "package/BaldurUfs/**", "package/BaldurSourceStorage/**", "package/BaldurMacos27Services/**", "package/BaldurANE/**", "package/BaldurGopDisplay/**", "package/BaldurSoftMetal/**"]
 inputs = ["UFS 0x1d84000, PHY 0x1d80000, IRQ SPI 265, APPS SMMU SID 0x60; sda has 124637184 sectors of 4096 bytes.", "Stage 3B.1 Attempt #7 hardware-verified XBSTOR XBUSC1B5AAATH3 (rev 0305), WLUN 0xD0 power wake 0x33->0x11, GPT hdr crc=0xbcad7ee8, entries crc=0xe97d4297."]
 configuration = ["Stage 3B.2 Phase A enables verified-root UFS (unixnu sda65), persistent 120 GiB Data tail, SoftwareAES, AppleKeyStoreState, BaldurMacos27Services, and 1440x2304 BaldurGopDisplay/SoftMetal."]

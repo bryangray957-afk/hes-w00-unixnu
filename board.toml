@@ -36,13 +36,9 @@ page_size = 4096
 include = [
   "ArmDTPlatform",
   "ArmCpu",
-  "SoftwareAES",
   "XnuPrelink",
   "DarwinBoot",
   "GopFramebuffer",
-  "AppleKeyStoreState",
-  "VerifiedRoot",
-  "RamBlock",
   "ArmSmmu4K",
 ]
 

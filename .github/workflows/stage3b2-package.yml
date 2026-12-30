@@ -160,7 +160,7 @@ jobs:
         run: |
           set -euo pipefail
           OUT="$GITHUB_WORKSPACE/dist-stage3b2"
-          IPSW_CACHE="out/hes-w00/ipsw/26C5035r"
+          IPSW_CACHE="out/ipsw/26C5035r"
           find "$IPSW_CACHE" -maxdepth 2 -type f | sort
           STATIC=$(ls "$IPSW_CACHE"/*141-22233-021*.trustcache | head -n 1)
           SYSOS=$(ls "$IPSW_CACHE"/*141-22145-021*.trustcache | head -n 1)

@@ -364,6 +364,7 @@ bool baldur_dp_set_mode(const struct BaldurDpTiming *, bool)
 	return false;
 }
 
+#if !defined(XNU_BALDUR_A840) || !XNU_BALDUR_A840
 int baldur_a840_drag_sample(uint64_t, uint64_t, uint32_t *, uint64_t *)
 {
 	return -1;
@@ -391,5 +392,6 @@ bool baldur_a840_writers_enabled(void)
 {
 	return false;
 }
+#endif
 
 } // extern "C"

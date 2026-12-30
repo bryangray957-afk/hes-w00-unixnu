@@ -630,6 +630,7 @@ static int vsyncIrqEnsureStarted(uint32_t mode)
 	const uint32_t initMdssSt = rd(mdssVa, HES_DPU_MDSS_HW_INTR_STATUS);
 	const uint32_t initTearSt = rd(mdssVa, HES_DPU_INTF1_TEAR_INTR_ST);
 	const uint32_t teEn       = rd(mdssVa, HES_DPU_INTF1_BASE + HES_DPU_TEAR_EN);
+	const uint32_t teVsync    = rd(mdssVa, HES_DPU_INTF1_BASE + HES_DPU_TEAR_VSYNC);
 	const uint32_t teInit     = rd(mdssVa, HES_DPU_INTF1_BASE + HES_DPU_TEAR_INIT) & 0xFFFFU;
 	const uint32_t syncH      = rd(mdssVa, HES_DPU_INTF1_BASE + HES_DPU_TEAR_SYNC_HEIGHT) & 0xFFFFU;
 	const uint32_t rdPtrCfg0  = rd(mdssVa, HES_DPU_INTF1_BASE + HES_DPU_TEAR_RD_PTR_IRQ_CFG);
@@ -681,8 +682,8 @@ static int vsyncIrqEnsureStarted(uint32_t mode)
 			return (int)rc;
 		}
 	}
-	printf("HES VSYNC-IRQ: ACTIVE intid=%u mode=%u mask=0x%x mdss=0x%x tear=0x%x te_en=0x%x te_init=%u sync_h=0x%x rd_cfg=%u->%u ar=0x%x\n",
-	       HES_DPU_MDSS_INTID, mode, mask, initMdssSt, initTearSt, teEn, teInit, syncH,
+	printf("HES VSYNC-IRQ: ACTIVE intid=%u mode=%u mask=0x%x mdss=0x%x tear=0x%x te_en=0x%x te_vsync=0x%x te_init=%u sync_h=0x%x rd_cfg=%u->%u ar=0x%x\n",
+	       HES_DPU_MDSS_INTID, mode, mask, initMdssSt, initTearSt, teEn, teVsync, teInit, syncH,
 	       rdPtrCfg0, rdPtrCfg1, arReg);
 	return 0;
 }
@@ -1025,6 +1026,15 @@ baldur_dpu_flip(uint32_t iova, uint32_t stride)
 	}
 	writePipesAndFlush(iova, stride ? stride : gDpu.stride);
 	gDpu.flips++;
+	if (gDpu.flips == 1U || gDpu.flips == 60U) {
+		struct hes_dpu_vsync_snap snap = {};
+		hes_dpu_vsync_stats_to_snap(&gVsyncIrq.stats, &snap);
+		printf("HES DPU: flip#%u iova=0x%x stride=%u vig0=0x%x flush=0x%x irq_cnt=%llu dt_us=%u sp=%u\n",
+		       gDpu.flips, iova, stride ? stride : gDpu.stride,
+		       rd(gDpu.mdss.va, HES_DPU_VIG0_REC0 + HES_DPU_REC_ADDR),
+		       rd(gDpu.mdss.va, gDpu.ctlOff + HES_DPU_CTL_FLUSH),
+		       (unsigned long long)snap.count, snap.dt_last_us, snap.spurious);
+	}
 	return true;
 }
 

@@ -3277,6 +3277,40 @@ native_adreno_fences_detail(uint32_t *submitted, uint32_t *retired, uint32_t *ri
 	return true;
 }
 
+struct baldur_adreno_surface_fence_info {
+	uint32_t global_submitted;
+	uint32_t global_retired;
+	uint32_t ring_done[2];
+	uint32_t surf_target[2];
+	uint32_t recovery_epoch;
+	uint32_t detail_state;
+	uint32_t flags;
+};
+
+bool
+native_adreno_surface_fence(uint64_t first_pa, uint64_t mid_pa, uint64_t last_pa, void *info)
+{
+	(void)first_pa;
+	(void)mid_pa;
+	(void)last_pa;
+	if (!info || !baldur_a840_ready()) {
+		return false;
+	}
+	uint32_t sub = baldur_a840_issued();
+	uint32_t ret = baldur_a840_retired();
+	struct baldur_adreno_surface_fence_info *out = (struct baldur_adreno_surface_fence_info *)info;
+	out->global_submitted = sub;
+	out->global_retired = ret;
+	out->ring_done[0] = ret;
+	out->ring_done[1] = 0u;
+	out->surf_target[0] = 0u;
+	out->surf_target[1] = 0u;
+	out->recovery_epoch = 0u;
+	out->detail_state = 2u;
+	out->flags = 1u; /* conservative global fence fallback */
+	return true;
+}
+
 static bool
 smmu_unmap(struct smmu_ctx *c, uint64_t iova, uint64_t bytes)
 {

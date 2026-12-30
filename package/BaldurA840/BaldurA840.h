@@ -34,6 +34,7 @@ uint32_t baldur_a840_cap_mhz(void);
 /* Fence synchronization hooks for BaldurGopDisplay (M4-CONTRACT.md section 2.3) */
 bool native_adreno_fences(uint32_t *submitted, uint32_t *retired);
 bool native_adreno_fences_detail(uint32_t *submitted, uint32_t *retired, uint32_t *ring_retired);
+bool native_adreno_surface_fence(uint64_t first_pa, uint64_t mid_pa, uint64_t last_pa, void *info);
 
 /* Core bring-up & runtime engine entry points (BaldurA840Core.c) */
 void baldur_a840_pool_reserve(void);

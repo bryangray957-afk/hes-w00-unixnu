@@ -201,6 +201,7 @@ kernel_args = [
   "tu-debug=sysmem",
   "tu-cb=0",
   "tb-nm=0",
+  "gop-fence-irq=0",
   "stderr-log=1",
   "disable-watchdogd=1",
   "ml-timeout-sched-preemption=0",

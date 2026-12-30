@@ -23,6 +23,7 @@ class IOMemoryDescriptor;
 
 extern "C" {
 
+#if !defined(XNU_HES_DPU_DISPLAY) || !XNU_HES_DPU_DISPLAY
 bool baldur_dpu_direct_start(uint64_t, uint32_t, uint32_t, uint32_t, uint32_t)
 {
 	return false;
@@ -212,6 +213,7 @@ bool baldur_dpu_plan_layers(const struct baldur_dpu_layer_req *, unsigned, bool,
 void baldur_backlight_note_frame(void)
 {
 }
+#endif /* !XNU_HES_DPU_DISPLAY */
 
 unsigned baldur_overlay_take_test(void)
 {
@@ -230,6 +232,7 @@ uint32_t baldur_touch_keyboard_overlay(volatile void *, uint32_t)
 
 /* Deferred UFS-DPU, external DP, DPU helper, and A840 display stubs
  * (required for Mach-O static chained-fixup kernel linking). */
+#if !defined(XNU_HES_DPU_DISPLAY) || !XNU_HES_DPU_DISPLAY
 volatile uint32_t native_ufs_dpu_state = 0U;
 
 uint32_t native_ufs_dpu_map(unsigned, const uint64_t *, unsigned)
@@ -240,12 +243,14 @@ uint32_t native_ufs_dpu_map(unsigned, const uint64_t *, unsigned)
 void baldur_dpu_display_init(void)
 {
 }
+#endif /* !XNU_HES_DPU_DISPLAY */
 
 bool baldur_dpu_ext_smmu_zc_ready(void)
 {
 	return false;
 }
 
+#if !defined(XNU_HES_DPU_DISPLAY) || !XNU_HES_DPU_DISPLAY
 size_t baldur_dpu_format_layers(char *buf, size_t cap)
 {
 	if (buf && cap) {
@@ -258,6 +263,7 @@ uint32_t baldur_dpu_live_hz(void)
 {
 	return 0U;
 }
+#endif /* !XNU_HES_DPU_DISPLAY */
 
 bool baldur_external_attach(void)
 {

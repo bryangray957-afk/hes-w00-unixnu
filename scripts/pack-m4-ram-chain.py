@@ -411,7 +411,8 @@ def main() -> int:
     ap.add_argument("--gpuaddon", type=Path, help="Optional NGPUADD2 bundle (Payloads/kernel.macho.gpuaddon)")
     ap.add_argument("--data-ramdisk", type=Path, help="Optional Data seed (Payloads/scratch-data.img)")
     ap.add_argument("--stage4a", action="store_true", help="Emit Stage 4A dual-mode GPU menu (Adreno 840v2 default + SoftMetal fallback)")
-    ap.add_argument("--default-entry", default="xnu", choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft"], help="Default menu entry ID")
+    ap.add_argument("--stage4b", action="store_true", help="Emit Stage 4B DPU 13.0 240Hz menu (portrait zero-copy, landscape, 120Hz safe, GOP fallback)")
+    ap.add_argument("--default-entry", default="xnu", choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop"], help="Default menu entry ID")
     ap.add_argument("--out-name", default="hes-chain-m4-kernel.efi", help="Output EFI filename under --out-dir")
     args = ap.parse_args()
 
@@ -529,7 +530,91 @@ def main() -> int:
         console_tokens.append("hes-early-console=1")
     console_args = " ".join(console_tokens)
     initrd_line = ['initrd = "Payloads/scratch-data.img"'] if args.data_ramdisk else []
-    if args.stage4a:
+    if args.stage4b:
+        def replace_tokens(base_str: str, overrides: dict[str, str]) -> str:
+            out_toks: list[str] = []
+            seen: set[str] = set()
+            for tok in base_str.split():
+                key = tok.split("=", 1)[0]
+                if key in overrides:
+                    if key not in seen:
+                        out_toks.append(f"{key}={overrides[key]}")
+                        seen.add(key)
+                else:
+                    out_toks.append(tok)
+            for key, val in overrides.items():
+                if key not in seen:
+                    out_toks.append(f"{key}={val}")
+            return " ".join(out_toks)
+
+        p240_args = replace_tokens(boot_args, {
+            "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "240", "backlight": "1", "vsync": "240",
+        })
+        land_args = replace_tokens(boot_args, {
+            "tb-land": "1", "dpu-scanout": "1", "dpu-vblank": "1", "dpu-hz": "240", "backlight": "1", "vsync": "240",
+        })
+        p120_args = replace_tokens(boot_args, {
+            "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "120", "backlight": "1", "vsync": "120",
+        })
+        gop_args = replace_tokens(boot_args, {
+            "dpu-scanout": "0", "dpu-vblank": "0", "dpu-hz": "0", "backlight": "0", "vsync": "120",
+        })
+        toml_text = "\n".join([
+            "version = 1",
+            "[boot]",
+            f"timeout = {args.timeout}",
+            f'default = "{args.default_entry}"',
+            "[ui]",
+            'title = "Honor WIN Tablet (HES-W00) macOS 27.3 Stage 4B (DPU 240Hz)"',
+            "[kits]",
+            "autoload = false",
+            "",
+            "[[entry]]",
+            'id = "xnu"',
+            'title = "Boot macOS 27.3 DPU 240Hz + Adreno 840v2 (Portrait Zero-Copy)"',
+            'type = "xnu"',
+            'path = "Payloads/kernel.macho"',
+            *initrd_line,
+            f'args = "{p240_args}"',
+            "",
+            "[[entry]]",
+            'id = "xnu-land"',
+            'title = "Boot macOS 27.3 Landscape 2304x1440 + DPU 240Hz + A840v2"',
+            'type = "xnu"',
+            'path = "Payloads/kernel.macho"',
+            *initrd_line,
+            f'args = "{land_args}"',
+            "",
+            "[[entry]]",
+            'id = "xnu-120"',
+            'title = "Boot macOS 27.3 DPU 120Hz Safe + Adreno 840v2"',
+            'type = "xnu"',
+            'path = "Payloads/kernel.macho"',
+            *initrd_line,
+            f'args = "{p120_args}"',
+            "",
+            "[[entry]]",
+            'id = "xnu-gop"',
+            'title = "Boot macOS 27.3 Stage 4A GOP Baseline Fallback"',
+            'type = "xnu"',
+            'path = "Payloads/kernel.macho"',
+            *initrd_line,
+            f'args = "{gop_args}"',
+            "",
+            "[[entry]]",
+            'id = "reset"',
+            'title = "Restart Device"',
+            'type = "action"',
+            'action = "reset"',
+            "",
+            "[[entry]]",
+            'id = "shutdown"',
+            'title = "Power Off"',
+            'type = "action"',
+            'action = "shutdown"',
+            "",
+        ])
+    elif args.stage4a:
         soft_drop = {
             "baldur-a840=2",
             "gpu-metal=1",

@@ -5,7 +5,7 @@
 // vs external Color ID 200 / Timing IDs 2000+).
 uint32_t tbPanelActive = BALDUR_PANEL_ID_120HZ;
 uint32_t tbPanelPreferred = BALDUR_PANEL_ID_120HZ;
-uint32_t tbPanelModeMask = (1U << 2); /* 120 Hz safe fallback until calibrated */
+uint32_t tbPanelModeMask = (1U << 3); /* 120 Hz safe fallback until calibrated */
 uint32_t tbPanelGeneration = 0U;
 bool tbPanelCensusDone = false;
 bool tbPanelModesReady = false;
@@ -86,9 +86,9 @@ void tbPanelInitModes()
 
     if (dfpsOk) {
         uint32_t mask = BALDUR_PANEL_MODE_ALL_MASK;
-        /* If boot-time 165 Hz attempt already rolled back to 120 Hz, hide 165 Hz
+        /* If boot-time 240 Hz attempt already rolled back, hide 240 Hz
          * from System Settings so CoreDisplay never selects a known-failing mode. */
-        if (rollbacks > 0U && liveHz != 165U) {
+        if (rollbacks > 0U && liveHz != 240U) {
             mask &= ~(1U << 0);
         }
         tbPanelModeMask = mask;
@@ -97,7 +97,7 @@ void tbPanelInitModes()
     } else {
         const uint32_t onlyId = liveId ? liveId : BALDUR_PANEL_ID_120HZ;
         const int onlyIdx = baldur_panel_mode_index_by_id(onlyId);
-        tbPanelModeMask = (onlyIdx >= 0) ? (1U << (unsigned)onlyIdx) : (1U << 2);
+        tbPanelModeMask = (onlyIdx >= 0) ? (1U << (unsigned)onlyIdx) : (1U << 3);
         tbPanelPreferred = onlyId;
         tbPanelActive = onlyId;
     }
@@ -119,7 +119,7 @@ bool tbPanelPublishModes(uint32_t width, uint32_t height)
         }
     }
     if (count == 0U) {
-        tbPanelModeMask = (1U << 2);
+        tbPanelModeMask = (1U << 3);
         tbPanelPreferred = BALDUR_PANEL_ID_120HZ;
         tbPanelActive = BALDUR_PANEL_ID_120HZ;
         count = 1U;

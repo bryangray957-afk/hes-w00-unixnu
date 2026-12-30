@@ -60,6 +60,7 @@ archives = [
   "device:scripts/build-baldur-source-storage.py",
   "device:scripts/build-baldur-a840.py",
   "device:scripts/build-baldur-macos27-services.py",
+  "device:scripts/build-hes-dpu-display.py",
   "device:scripts/build-baldur-gop-display.py",
 ]
 
@@ -189,6 +190,11 @@ kernel_args = [
   "fb-bgra=1",
   "fb-half=2",
   "fb-gpu=1",
+  "dpu-scanout=2",
+  "dpu-vblank=1",
+  "dpu-hz=240",
+  "backlight=1",
+  "vsync=240",
   "gpu-metal=1",
   "gpu-addon=1",
   "baldur-a840=2",

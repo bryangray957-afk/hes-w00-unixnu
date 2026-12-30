@@ -20,13 +20,14 @@ extern "C" {
 
 #define BALDUR_PANEL_COLOR_ID       100U
 #define BALDUR_PANEL_TIMING_ID_BASE 1000U
-#define BALDUR_PANEL_MODE_COUNT     5U
+#define BALDUR_PANEL_MODE_COUNT     6U
 #define BALDUR_PANEL_MODE_ALL_MASK  ((1U << BALDUR_PANEL_MODE_COUNT) - 1U)
-#define BALDUR_PANEL_ID_165HZ       1000U
-#define BALDUR_PANEL_ID_144HZ       1001U
-#define BALDUR_PANEL_ID_120HZ       1002U
-#define BALDUR_PANEL_ID_90HZ        1003U
-#define BALDUR_PANEL_ID_60HZ        1004U
+#define BALDUR_PANEL_ID_240HZ       1000U
+#define BALDUR_PANEL_ID_185HZ       1001U
+#define BALDUR_PANEL_ID_165HZ       1002U
+#define BALDUR_PANEL_ID_120HZ       1003U
+#define BALDUR_PANEL_ID_90HZ        1004U
+#define BALDUR_PANEL_ID_60HZ        1005U
 
 /* Reduced-blanking logical geometry used for IOAV timing elements and EDID. */
 #define BALDUR_PANEL_RB_HBLANK      160U
@@ -44,8 +45,9 @@ struct baldur_panel_mode {
 };
 
 static const struct baldur_panel_mode kBaldurPanelModes[BALDUR_PANEL_MODE_COUNT] = {
+	{ BALDUR_PANEL_ID_240HZ, 240U },
+	{ BALDUR_PANEL_ID_185HZ, 185U },
 	{ BALDUR_PANEL_ID_165HZ, 165U },
-	{ BALDUR_PANEL_ID_144HZ, 144U },
 	{ BALDUR_PANEL_ID_120HZ, 120U },
 	{ BALDUR_PANEL_ID_90HZ,   90U },
 	{ BALDUR_PANEL_ID_60HZ,   60U },
@@ -236,10 +238,10 @@ baldur_panel_build_edid(uint8_t edid[256], uint32_t width, uint32_t height,
 		0, 0, 0, 0xFC, 0, 'U', 'n', 'i', 'X', 'N', 'U', '\n', ' ', ' ', ' ', ' ', ' ', ' '
 	};
 	memcpy(edid + 72, kName, sizeof(kName));
-	/* Range limits descriptor (30-165 Hz, 30-255 kHz, 1200 MHz). */
+	/* Range limits descriptor (30-240 Hz, 30-255 kHz, 1200 MHz). */
 	uint8_t *rl = edid + 90;
 	rl[3] = 0xFD;
-	rl[5] = 30U; rl[6] = 165U; rl[7] = 30U; rl[8] = 255U; rl[9] = 120U;
+	rl[5] = 30U; rl[6] = 240U; rl[7] = 30U; rl[8] = 255U; rl[9] = 120U;
 	rl[11] = 0x0A;
 	for (unsigned i = 12U; i < 18U; ++i) {
 		rl[i] = 0x20U;
@@ -257,7 +259,7 @@ baldur_panel_build_edid(uint8_t edid[256], uint32_t width, uint32_t height,
 	x[5] = 0x29U; x[6] = 0x00U; x[7] = 16U;
 	memcpy(x + 8, container_uuid, 16U);
 
-	/* Pack up to 4 Type VII timings (> 60 Hz: 165, 144, 120, 90 Hz) in one 0x22 block. */
+	/* Pack up to 4 Type VII timings (> 60 Hz: 240, 185, 165, 120 Hz) in one 0x22 block. */
 	uint32_t hiHz[4] = {};
 	unsigned hiCount = 0U;
 	for (unsigned i = 0U; i < BALDUR_PANEL_MODE_COUNT && hiCount < 4U; ++i) {

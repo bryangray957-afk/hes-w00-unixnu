@@ -24,7 +24,6 @@
 #include <libkern/c++/OSSymbol.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
 
 #include "HesDpuProto.h"

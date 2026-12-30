@@ -2,10 +2,13 @@
 /*
  * Honor WIN Tablet (HES-W00 / SM8850P) 100% Read-Only UFS 4.x & GPT Probe.
  *
- * Strictly read-only:
+ * Strictly read-only on all user LUs:
  *   - NEVER writes GCC clock registers.
  *   - NEVER touches USB SID 0x40 or any foreign SMMU context bank.
- *   - ONLY issues SCSI TEST UNIT READY (0x00), INQUIRY (0x12),
+ *   - Well-known UFS Device LU 0xD0 receives ONLY one power-state
+ *     START STOP UNIT (0x1B, PC=1 ACTIVE, zero data) to wake the device
+ *     from UEFI UFS-PowerDown (matching UniXNU-baldur NativeUfs.cpp).
+ *   - LUN 0 ONLY receives SCSI TEST UNIT READY (0x00), INQUIRY (0x12),
  *     READ CAPACITY(10) (0x25), and READ(10) (0x28) with device-to-host DMA.
  *   - NO write opcodes and NO host-to-device data direction exist in this file.
  *   - Never panics on failure; logs HES_UFS lines cleanly and stops UTRL.
@@ -132,6 +135,15 @@ wait_reg_mask (uintptr_t hc, uint32_t off, uint32_t mask, uint32_t want, uint32_
     __asm__ volatile ("yield");
   }
   return (mmio_rd (hc, off) & mask) == want;
+}
+
+static void
+ufs_delay_ms (uint32_t ms)
+{
+  uint64_t end = ufs_ticks () + ((uint64_t)ms * ufs_freq) / 1000ULL;
+  while (ufs_ticks () < end) {
+    __asm__ volatile ("yield");
+  }
 }
 
 static uint32_t
@@ -359,10 +371,84 @@ ufs_uic_cmd (uintptr_t hc, uint32_t cmd, uint32_t arg1, uint32_t *out_arg3)
   return res == 0U && (mmio_rd (hc, UFS_REG_IS) & (UFS_FATAL_IS | 4U)) == 0U;
 }
 
-/* Issue one strictly read-only SCSI command on LUN 0 (slot 0). */
+/* Issue a read-only UFS QUERY REQUEST (READ ATTRIBUTE, opcode 0x03) on slot 0. */
 static int
-ufs_ro_scsi (uintptr_t hc, uint64_t dma_pa, const uint8_t cdb[16],
-             uint32_t data_bytes, uint8_t *out_scsi_status, uint32_t *out_ocs)
+ufs_query_read_attr (uintptr_t hc, uint64_t dma_pa, uint8_t idn,
+                     uint32_t *out_val, uint8_t *out_resp, uint32_t *out_ocs)
+{
+  uint8_t *utrd = ufs_dma;
+  uint8_t *ucd = ufs_dma + UFS_UCD_OFF;
+  uint8_t *rsp = ucd + UFS_RSP_OFF;
+  uint64_t ucd_pa = dma_pa + UFS_UCD_OFF;
+
+  if (out_val != NULL) {
+    *out_val = 0U;
+  }
+  if (out_resp != NULL) {
+    *out_resp = 0xFFU;
+  }
+  if (out_ocs != NULL) {
+    *out_ocs = 0xFFU;
+  }
+  if ((mmio_rd (hc, UFS_REG_UTRLDBR) & 1U) != 0U) {
+    return -3;
+  }
+
+  memset (utrd, 0, 32U);
+  memset (ucd, 0, 2048U);
+
+  volatile uint32_t *uw = (volatile uint32_t *)utrd;
+  uw[0] = 0x10000000U;
+  uw[2] = 0x0FU;
+  uw[4] = (uint32_t)ucd_pa;
+  uw[5] = (uint32_t)(ucd_pa >> 32);
+  uw[6] = (512U >> 2) | ((UFS_RSP_OFF >> 2) << 16);
+  uw[7] = (UFS_PRDT_OFF >> 2) << 16;
+
+  ucd[0] = 0x16U; /* QUERY REQUEST */
+  ucd[3] = ufs_tag++;
+  if (ufs_tag == 0U) {
+    ufs_tag = 1U;
+  }
+  ucd[5] = 0x01U; /* Standard Read Request */
+  ucd[12] = 0x03U; /* READ ATTRIBUTE */
+  ucd[13] = idn;
+
+  cache_civac (utrd, 32U);
+  cache_civac (ucd, UFS_PRDT_OFF + 16U);
+  mmio_wr (hc, UFS_REG_IS, 0xFFFFFFFFU);
+  mmio_wr (hc, UFS_REG_UTRLDBR, 1U);
+
+  if (!wait_reg_mask (hc, UFS_REG_UTRLDBR, 1U, 0U, 2000U)) {
+    return -4;
+  }
+  cache_civac (utrd, 32U);
+  cache_civac (rsp, 512U);
+
+  uint32_t ocs = uw[2] & 0xFFU;
+  if (out_ocs != NULL) {
+    *out_ocs = ocs;
+  }
+  if (out_resp != NULL) {
+    *out_resp = rsp[6];
+  }
+  if (out_val != NULL) {
+    *out_val = be32 (rsp + 20U);
+  }
+  if (ocs != 0U) {
+    return -5;
+  }
+  if ((rsp[0] & 0x3FU) != 0x36U || rsp[6] != 0U) {
+    return -6;
+  }
+  return 0;
+}
+
+/* Issue one strictly read-only SCSI command (slot 0); WLUN 0xD0 allows only power wake SSU. */
+static int
+ufs_ro_scsi (uintptr_t hc, uint64_t dma_pa, uint8_t lun, const uint8_t cdb[16],
+             uint32_t data_bytes, uint8_t *out_resp, uint8_t *out_scsi_status,
+             uint32_t *out_ocs, uint32_t *out_sense)
 {
   uint8_t *utrd = ufs_dma;
   uint8_t *ucd = ufs_dma + UFS_UCD_OFF;
@@ -374,8 +460,17 @@ ufs_ro_scsi (uintptr_t hc, uint64_t dma_pa, const uint8_t cdb[16],
   uint64_t data_pa = dma_pa + UFS_DATA_OFF;
   uint8_t op = cdb[0];
 
-  /* Hard compile/runtime guard: only read-only SCSI opcodes allowed. */
-  if (op != 0x00U && op != 0x12U && op != 0x25U && op != 0x28U) {
+  /* Hard runtime guard: no user writes; WLUN 0xD0 allows only ACTIVE wake SSU. */
+  if (lun == 0xD0U) {
+    if (op != 0x1BU || cdb[1] != 0U || cdb[2] != 0U || cdb[3] != 0U ||
+        cdb[4] != 0x10U || cdb[5] != 0U || data_bytes != 0U) {
+      return -1;
+    }
+  } else if (lun == 0x00U) {
+    if (op != 0x00U && op != 0x12U && op != 0x25U && op != 0x28U) {
+      return -1;
+    }
+  } else {
     return -1;
   }
   if (data_bytes > (UFS_DMA_BYTES - UFS_DATA_OFF) || (data_bytes & 3U) != 0U) {
@@ -401,7 +496,7 @@ ufs_ro_scsi (uintptr_t hc, uint64_t dma_pa, const uint8_t cdb[16],
 
   ucd[0] = 0x01U; /* COMMAND UPIU */
   ucd[1] = data_bytes ? 0x40U : 0x00U; /* bit 6 = Read from device */
-  ucd[2] = 0x00U; /* LUN 0 */
+  ucd[2] = lun;
   ucd[3] = ufs_tag++;
   if (ufs_tag == 0U) {
     ufs_tag = 1U;
@@ -425,7 +520,7 @@ ufs_ro_scsi (uintptr_t hc, uint64_t dma_pa, const uint8_t cdb[16],
   if (data_bytes > 0U) {
     cache_civac (data, data_bytes);
   }
-  mmio_wr (hc, UFS_REG_IS, 1U);
+  mmio_wr (hc, UFS_REG_IS, 0xFFFFFFFFU);
   mmio_wr (hc, UFS_REG_UTRLDBR, 1U);
 
   if (!wait_reg_mask (hc, UFS_REG_UTRLDBR, 1U, 0U, 2000U)) {
@@ -441,14 +536,25 @@ ufs_ro_scsi (uintptr_t hc, uint64_t dma_pa, const uint8_t cdb[16],
   if (out_ocs != NULL) {
     *out_ocs = ocs;
   }
+  if (out_resp != NULL) {
+    *out_resp = rsp[6];
+  }
   if (out_scsi_status != NULL) {
     *out_scsi_status = rsp[7];
+  }
+  if (out_sense != NULL) {
+    *out_sense = ((uint32_t)(rsp[36] & 0xFU) << 16) |
+                 ((uint32_t)rsp[46] << 8) |
+                 (uint32_t)rsp[47];
   }
   if (ocs != 0U) {
     return -5;
   }
   if ((rsp[0] & 0x3FU) != 0x21U || rsp[6] != 0U) {
     return -6;
+  }
+  if (rsp[7] != 0U) {
+    return -7;
   }
   return 0;
 }
@@ -602,15 +708,31 @@ hes_ufs_ro_probe (void)
   }
 
   uint8_t *data = ufs_dma + UFS_DATA_OFF;
+  uint8_t resp = 0xFFU;
   uint8_t scsi_st = 0xFFU;
   uint32_t ocs = 0xFFU;
+  uint32_t sense = 0U;
   int rc;
+
+  /* 0. Query bCurrentPowerMode (0x02) and wake UFS Device WLUN 0xD0 from UFS-PowerDown */
+  uint32_t pwr_before = 0U, pwr_after = 0U, q_ocs = 0xFFU;
+  uint8_t q_resp = 0xFFU;
+  (void)ufs_query_read_attr (hc, dma_pa, 0x02U, &pwr_before, &q_resp, &q_ocs);
+  uint8_t cdb_ssu[16] = { 0x1BU, 0U, 0U, 0U, 0x10U, 0U };
+  rc = ufs_ro_scsi (hc, dma_pa, 0xD0U, cdb_ssu, 0U, &resp, &scsi_st, &ocs, &sense);
+  ufs_delay_ms (50U);
+  uint32_t q2_ocs = 0xFFU;
+  uint8_t q2_resp = 0xFFU;
+  (void)ufs_query_read_attr (hc, dma_pa, 0x02U, &pwr_after, &q2_resp, &q2_ocs);
+  printf ("HES_UFS: power before=0x%02x (qocs=0x%x qresp=0x%02x) ssu rc=%d ocs=0x%x resp=0x%02x scsi=0x%02x sense=0x%06x after=0x%02x\n",
+          pwr_before, q_ocs, q_resp, rc, ocs, resp, scsi_st, sense, pwr_after);
 
   /* 1. TEST UNIT READY (up to 3 tries for initial Unit Attention) */
   uint8_t cdb_tur[16] = { 0x00U };
   for (unsigned t = 0; t < 3U; t++) {
-    rc = ufs_ro_scsi (hc, dma_pa, cdb_tur, 0U, &scsi_st, &ocs);
-    printf ("HES_UFS: TUR[%u] rc=%d ocs=0x%x scsi=0x%x\n", t, rc, ocs, scsi_st);
+    rc = ufs_ro_scsi (hc, dma_pa, 0x00U, cdb_tur, 0U, &resp, &scsi_st, &ocs, &sense);
+    printf ("HES_UFS: TUR[%u] rc=%d ocs=0x%x resp=0x%02x scsi=0x%02x sense=0x%06x\n",
+            t, rc, ocs, resp, scsi_st, sense);
     if (rc == 0 && scsi_st == 0U) {
       break;
     }
@@ -618,7 +740,7 @@ hes_ufs_ro_probe (void)
 
   /* 2. INQUIRY (36 bytes) */
   uint8_t cdb_inq[16] = { 0x12U, 0U, 0U, 0U, 36U, 0U };
-  rc = ufs_ro_scsi (hc, dma_pa, cdb_inq, 36U, &scsi_st, &ocs);
+  rc = ufs_ro_scsi (hc, dma_pa, 0x00U, cdb_inq, 36U, &resp, &scsi_st, &ocs, &sense);
   if (rc == 0 && scsi_st == 0U) {
     char vendor[12], prod[20], rev[8];
     copy_ascii_trim (vendor, sizeof (vendor), data + 8U, 8U);
@@ -626,15 +748,17 @@ hes_ufs_ro_probe (void)
     copy_ascii_trim (rev, sizeof (rev), data + 32U, 4U);
     printf ("HES_UFS: INQUIRY vendor='%s' product='%s' rev='%s'\n", vendor, prod, rev);
   } else {
-    printf ("HES_UFS: INQUIRY failed rc=%d ocs=0x%x scsi=0x%x\n", rc, ocs, scsi_st);
+    printf ("HES_UFS: INQUIRY failed rc=%d ocs=0x%x resp=0x%02x scsi=0x%02x sense=0x%06x\n",
+            rc, ocs, resp, scsi_st, sense);
     goto stop_utrl;
   }
 
   /* 3. READ CAPACITY(10) (8 bytes) */
   uint8_t cdb_cap[16] = { 0x25U };
-  rc = ufs_ro_scsi (hc, dma_pa, cdb_cap, 8U, &scsi_st, &ocs);
+  rc = ufs_ro_scsi (hc, dma_pa, 0x00U, cdb_cap, 8U, &resp, &scsi_st, &ocs, &sense);
   if (rc != 0 || scsi_st != 0U) {
-    printf ("HES_UFS: READ_CAPACITY10 failed rc=%d ocs=0x%x scsi=0x%x\n", rc, ocs, scsi_st);
+    printf ("HES_UFS: READ_CAPACITY10 failed rc=%d ocs=0x%x resp=0x%02x scsi=0x%02x sense=0x%06x\n",
+            rc, ocs, resp, scsi_st, sense);
     goto stop_utrl;
   }
   uint32_t last_lba = be32 (data);
@@ -649,9 +773,10 @@ hes_ufs_ro_probe (void)
 
   /* 4. READ(10) GPT Header at LBA 1 (1 sector = 4096 B) */
   uint8_t cdb_gpt[16] = { 0x28U, 0U, 0U, 0U, 0U, 1U, 0U, 0U, 1U, 0U };
-  rc = ufs_ro_scsi (hc, dma_pa, cdb_gpt, UFS_SECTOR_BYTES, &scsi_st, &ocs);
+  rc = ufs_ro_scsi (hc, dma_pa, 0x00U, cdb_gpt, UFS_SECTOR_BYTES, &resp, &scsi_st, &ocs, &sense);
   if (rc != 0 || scsi_st != 0U) {
-    printf ("HES_UFS: READ GPT hdr failed rc=%d ocs=0x%x scsi=0x%x\n", rc, ocs, scsi_st);
+    printf ("HES_UFS: READ GPT hdr failed rc=%d ocs=0x%x resp=0x%02x scsi=0x%02x sense=0x%06x\n",
+            rc, ocs, resp, scsi_st, sense);
     goto stop_utrl;
   }
   if (memcmp (data, "EFI PART", 8U) != 0) {
@@ -685,7 +810,7 @@ hes_ufs_ro_probe (void)
       (uint8_t)(ent_lba >> 8), (uint8_t)ent_lba,
       0U, 0U, (uint8_t)tbl_secs, 0U
     };
-    rc = ufs_ro_scsi (hc, dma_pa, cdb_ent, tbl_secs * UFS_SECTOR_BYTES, &scsi_st, &ocs);
+    rc = ufs_ro_scsi (hc, dma_pa, 0x00U, cdb_ent, tbl_secs * UFS_SECTOR_BYTES, &resp, &scsi_st, &ocs, &sense);
     if (rc == 0 && scsi_st == 0U) {
       uint32_t ent_crc_calc = gpt_crc32 (data, tbl_bytes, false);
       uint32_t used = 0U;
@@ -726,7 +851,8 @@ hes_ufs_ro_probe (void)
       }
       printf ("HES_UFS: GPT used=%u/%u\n", used, num_ent);
     } else {
-      printf ("HES_UFS: READ GPT entries failed rc=%d ocs=0x%x scsi=0x%x\n", rc, ocs, scsi_st);
+      printf ("HES_UFS: READ GPT entries failed rc=%d ocs=0x%x resp=0x%02x scsi=0x%02x sense=0x%06x\n",
+              rc, ocs, resp, scsi_st, sense);
     }
   } else {
     printf ("HES_UFS: skipping entries read (num=%u sz=%u secs=%u)\n", num_ent, ent_sz, tbl_secs);

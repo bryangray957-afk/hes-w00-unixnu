@@ -332,6 +332,7 @@ jobs:
                   is_bin = p.parent.name == "MacOS" or p.suffix == ".dylib"
                   mode = 0o755 if is_bin else 0o644
                   files.append((prefix + p.relative_to(bundle).as_posix(), mode, p.read_bytes()))
+          files.append(("GPUBundles/NativeAdrenoMetal.publish", 0o644, b"1\n"))
 
           job = {"Label": "org.unixnu.ShaderCache.register", "RunAtLoad": False, "ProgramArguments": ["/usr/bin/true"]}
           files.append(("Library/LaunchAgents/org.unixnu.ShaderCache.register.plist", 0o644, plistlib.dumps(job, fmt=plistlib.FMT_XML)))

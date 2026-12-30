@@ -9,7 +9,7 @@ schema_version = 1
 name = "hes-w00"
 soc = "SM8850P"
 os_profile = "macos-27.3-26C5035r"
-summary = "Honor WIN Tablet (HES-W00, SM8850P, 16 GB + 512 GB). Stage 1.5B (Phase 1 UEFI), Phase 2 Smoke (HesPayloadDxe), and Stage 2B (Milestone 4 macOS 27.3 XNU 12377 bare-metal boot reaching Waiting on IOMedia with zero panics and zero partition writes) are all hardware-verified via KernelBL RAM chainloading. Stage 3A.1 adds 8-core Oryon SMP boot-args and DWC3 USB-C CDC-ACM early serial console."
+summary = "Honor WIN Tablet (HES-W00, SM8850P, 16 GB + 512 GB). Stage 1.5B (Phase 1 UEFI), Phase 2 Smoke, Stage 2B (XNU 12377), Stage 3A (8-core Oryon SMP + DWC3 USB CDC-ACM), Stage 3B.2 (dual-boot verified-root UFS unixnu sda65 + persistent 120 GiB Data + GOP macOS 27.3 desktop), and Stage 4A (Adreno 840v2 hardware GPU Metal desktop via BaldurA840 + NativeAdrenoMetal + Turnip A840v2) are all hardware-verified on live HES-W00."
 
 [[area]]
 id = "configuration"
@@ -19,7 +19,7 @@ paths = ["board.toml", "feeds.toml", "configs/**", "soc/**", "upstream.rev", ".g
 inputs = ["Live soc_id 661 revision 2.0 (CANOEP), board-id 8040.", "Sibling repositories iceland, baldur and wuji."]
 configuration = ["Format 2 board.toml with macos-27.3-26C5035r as the only profile.", "hes-w00_macos_defconfig keeps storage and GPU off."]
 procedure = ["List unresolved values with python3 scripts/make-hes-w00-adt.py."]
-findings = ["Self-contained soc/sm8850 copied from baldur so local and GitHub Actions cloud builds resolve identically.", "Stage 1.5B live verification backfilled framebuffer_base/stride/format in board.toml; only hardware.pmic_id and hardware.boot.load_base remain TODO.", "Stage 2B (m4-kernel #10, commit 4451acb) passed hardware RAM boot with window-auto=0 and raw Mach-O inside UNXNFAT1."]
+findings = ["Self-contained soc/sm8850 copied from baldur so local and GitHub Actions cloud builds resolve identically.", "Stage 1.5B live verification backfilled framebuffer_base/stride/format in board.toml; only hardware.pmic_id and hardware.boot.load_base remain TODO.", "Stage 2B (m4-kernel #10, commit 4451acb) passed hardware RAM boot with window-auto=0 and raw Mach-O inside UNXNFAT1.", "Stage 4A Boot #3 hardware verification added tb-nm=0 to board.toml kernel_args (selecting NativeAdrenoMetal m2v) and GPUBundles/NativeAdrenoMetal.publish (mode 0644, content 1\\n) to stage4a-a840.yml NGPUADD2 packing."]
 completion = ["No TODO marker remains and the unixnu driver resolves the board."]
 limits = ["ABL boot_a load_base remains TODO_FIRST_UEFI (not required for KernelBL RAM chainloading); hardware.pmic_id remains TODO_LIVE_ADB."]
 next_action = ["Enable 8-core Oryon SMP and hes-usb-cdc=2 in board.toml/defconfig for Stage 3A.1 (zero UFS writes, no IPSW required)."]
@@ -144,16 +144,16 @@ result = "Stage 1.5B button confirmation and live SPI/I2C peripheral inventory."
 
 [[area]]
 id = "gpu"
-status = "implemented"
+status = "device-verified"
 components = []
 paths = ["docs/hardware-evidence.md", "package/BaldurA840/**", "patches/adreno-metal/**"]
 inputs = ["Adreno840v2 at 0x3d00000, GMU 0x3d37000, SMMU 0x3da0000; chipid 0x44050a01; kgsl_3d0_irq SPI 300; zap 0x9959a000+0x2000; cmd-db 0x81c60000; tsens5 0xc22e000; gen80200 firmware."]
-configuration = ["Stage 4A ports BaldurArmCpu (armcpu_spi_attach/mask), BaldurA840 (libBaldurA840.a), and NativeAdrenoMetal (Turnip A840v2 + metal2vulkan) with baldur-a840=2 gpu-metal=1 fb-gpu=1 fb-half=2 tu-debug=sysmem tu-cb=0; SoftMetal fallback retained."]
-procedure = ["Build kernel and unsigned NativeAdrenoMetal/NativeSoftMetal addon via .github/workflows/stage4a-a840.yml on macos-26; inject locally extracted HES-W00 gen80200_* firmware via scripts/inject-baldur-firmware.py; rebuild owner trustcache and pack hes-chain-stage4a-a840.efi."]
-findings = ["Live HES-W00 FDT matches BaldurA840 hardware addresses, SMMU SID/ACTLR, OPP tables, DDR bus table, cmd-db, zap region, and TSENS5 bit-for-bit."]
+configuration = ["Stage 4A ports BaldurArmCpu (armcpu_spi_attach/mask), BaldurA840 (libBaldurA840.a), and NativeAdrenoMetal (Turnip A840v2 + metal2vulkan) with baldur-a840=2 gpu-metal=1 gpu-addon=1 fb-gpu=1 fb-half=2 tu-debug=sysmem tu-cb=0 tb-nm=0 and GPUBundles/NativeAdrenoMetal.publish (mode 0644, 1\\n); SoftMetal fallback retained."]
+procedure = ["Build kernel and unsigned NativeAdrenoMetal/NativeSoftMetal addon via .github/workflows/stage4a-a840.yml on macos-26; inject locally extracted HES-W00 gen80200_* firmware via scripts/inject-baldur-firmware.py; rebuild owner trustcache and pack hes-chain-stage4a-a840-pub.efi."]
+findings = ["Live HES-W00 FDT matches BaldurA840 hardware addresses, SMMU SID/ACTLR, OPP tables, DDR bus table, cmd-db, zap region, and TSENS5 bit-for-bit.", "Stage 4A Boot #3 (hes-chain-stage4a-a840-pub.efi, tb-nm=0 + GPUBundles/NativeAdrenoMetal.publish) hardware-verified full Adreno 840v2 bring-up: GMU FW 0x50030027 booted, HFI READY, ZAP PAS 13 -> 0, SMMU streams 0/5 verified, CP/SQE active, DCVS scaling 222..826 MHz (0 failed).", "All 15/15 AGXAccelerator client windows served live macOS 27.3 processes (WindowServer, loginwindow, MenuBarAgent, Finder, ControlCenter, NotificationCenter, TextInputMenuAgent, CursorUIViewService, Siri AI, WallpaperAerialsExtension, com.apple.dock.extra, VTDecoderXPCService, avconferenced, iconservicesagent, Diagnostics Reporter) with zero GPU/SMMU faults and live GOP desktop swaps/retirements visually confirmed on the 1440x2304 OLED panel."]
 completion = ["Submissions complete and Metal renders a known image."]
-limits = ["The signed zap firmware stays strictly local and out of git. Stage 4A kernel and Metal bundle are not yet hardware-verified on HES-W00."]
-next_action = ["Run stage4a-a840.yml cloud build, inject local gen80200_* firmware, and boot-test hes-chain-stage4a-a840.efi via KernelBL with USB CDC capture."]
+limits = ["The signed zap firmware stays strictly local and out of git.", "BaldurA840 currently provides 15 concurrent GPU client windows (late background daemons WallpaperLegacyExtension and mediaanalysisd were refused after all 15 slots were taken).", "BaldurNativeMetal V2 upgrade (removing tb-nm=0) and post-desktop diagnostics optimization remain future work."]
+next_action = ["Proceed to Stage 4B peripheral bring-up (USB-C Host BaldurUsbDp, WCN7850 Wi-Fi/BT, native DPU 120Hz/rotation/backlight, or THESCI1500 touch) and optionally expand GPU client window count."]
 [[area.evidence]]
 kind = "source"
 reference = "docs/hardware-evidence.md"
@@ -162,6 +162,12 @@ result = "GPU model and firmware set from the live system."
 kind = "source"
 reference = "package/BaldurA840/BaldurA840Core.c"
 result = "SM8850P Adreno 840v2 kernel driver ported from UniXNU-baldur (registers verified against live HES-W00 FDT)."
+[[area.evidence]]
+kind = "device"
+reference = "docs/hardware-evidence.md"
+result = "Stage 4A Boot #3: real Adreno 840v2 hardware GPU Metal macOS 27.3 desktop visually confirmed on 1440x2304 OLED (GMU 0x50030027, ZAP PAS 13, 15/15 GPU clients, DCVS 222..826 MHz, zero GPU/SMMU faults)."
+command = "efi -cs /tmp/hes-chain-stage4a-a840-pub.efi (KernelBL RAM-only boot with tb-nm=0 and GPUBundles/NativeAdrenoMetal.publish)"
+revision = "a0bef6cf9c8aefee7a67b8f2f66bf0e7f4e57e02"
 
 [[area]]
 id = "network"

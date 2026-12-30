@@ -181,10 +181,10 @@ jobs:
           APPOS=$(ls "$IPSW_CACHE"/*141-22106-021*.trustcache | head -n 1)
           python3 scripts/bundle-ipsw-trust.py "$OUT/ipsw.trustcache" "$STATIC" "$SYSOS" "$APPOS"
           METAL_BIN="$GITHUB_WORKSPACE/stage-softmetal/NativeSoftMetal.bundle/Contents/MacOS/NativeSoftMetal"
-          CDHASH=$(codesign -dvv "$METAL_BIN" 2>&1 | awk -F= '/^CDHash=/{print $2; exit}')
+          CDHASH=$(codesign --display --verbose=4 "$METAL_BIN" 2>&1 | awk -F= '/^CDHash=/{print $2; exit}')
           if ! [[ "$CDHASH" =~ ^[0-9a-fA-F]{40}$ ]]; then
             echo "ERROR: failed to extract 40-hex CDHash from $METAL_BIN (got '$CDHASH')" >&2
-            codesign -dvv "$METAL_BIN" 2>&1 || true
+            codesign --display --verbose=4 "$METAL_BIN" 2>&1 || true
             exit 1
           fi
           echo "NativeSoftMetal CDHash=$CDHASH"
@@ -222,6 +222,8 @@ jobs:
           OS_DMG="$(cat /tmp/hes-os-dmg.path)"
           rm -f /tmp/hes-os-dmg.path
           test -f "$OS_DMG" || { echo "ERROR: OS_DMG missing: '$OS_DMG'" >&2; exit 1; }
+          rm -f "${OS_DMG}.aea"
+          df -h .
           echo "OS_DMG=$OS_DMG"
           PW="${UNIXNU_LAB_PASSWORD:-password}"
           if [ -z "${UNIXNU_LAB_PASSWORD:-}" ]; then

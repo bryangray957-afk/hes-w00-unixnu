@@ -17,7 +17,7 @@ CONFIG_XNU_NATIVE_PAN=y
 CONFIG_XNU_ARM64_16K_PAGES=n
 CONFIG_XNU_NATIVE_CS_HASH_CACHE=n
 CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/hes-early-console/libHesEarlyConsole.a -Wl,-force_load,{tree}/build/hes-usb-cdc/libHesUsbCdc.a -Wl,-force_load,{tree}/build/baldur-source-storage/libBaldurSourceStorage.a -Wl,-force_load,{tree}/build/baldur-macos27-services/libBaldurMacos27Services.a -Wl,-force_load,{tree}/build/native-legacy-display/libNativeLegacyDisplay.late.a"
-CONFIG_XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -DXNU_HES_EARLY_CONSOLE=1 -DXNU_HES_USB_CDC=1 -DXNU_HES_UFS_PROBE=1 -DHES_W00_VM16K=1 -DXNU_BALDUR_SOURCE_STORAGE=1 -DXNU_BALDUR_OWNER_AUTH_OPEN=1 -DXNU_BALDUR_MACOS27_SERVICES=1"
+CONFIG_XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -DXNU_HES_EARLY_CONSOLE=1 -DXNU_HES_USB_CDC=1 -DXNU_HES_UFS_PROBE=1 -DHES_W00_VM16K=1 -DXNU_BALDUR_SOURCE_STORAGE=1 -DXNU_BALDUR_OWNER_AUTH_OPEN=1 -DXNU_BALDUR_MACOS27_SERVICES=1 -DXNU_HES_GOP_DISPLAY=1"
 
 # --- Storage: Stage 3B.2 verified-root UFS + persistent Data (only unixnu sda65) ------------
 CONFIG_XNU_NATIVE_UFS=n

@@ -26,8 +26,33 @@ volatile uint32_t native_external_display_active = 0U;
 #if !defined(XNU_BALDUR_SOURCE_STORAGE) && !defined(XNU_BALDUR_MACOS27_SERVICES)
 volatile int native_gpu_addon_stage = 0;
 #endif
+#if !defined(XNU_HES_GOP_DISPLAY) || !XNU_HES_GOP_DISPLAY
 volatile uint32_t native_legacy_panel_off = 0U;
+#endif
 volatile uint32_t sheng_system_sleeping = 0U;
+
+/* Stage 3B.2 GPU bundle protection and ANE scratch hook defaults. */
+volatile int native_gpu_bundle_protected = 0;
+volatile int native_gpu_bundle_protect_error = 0;
+void *baldur_ane_scratch_call = NULL;
+void *baldur_ane_scratch_drop = NULL;
+
+void wuji_wifi_board_mac(uint8_t out[6]);
+
+void
+wuji_wifi_board_mac(uint8_t out[6])
+{
+	if (!out) {
+		return;
+	}
+	/* Deterministic locally-administered HES-W00 MAC for en0 before Wi-Fi bring-up. */
+	out[0] = 0x02U;
+	out[1] = 0x48U;
+	out[2] = 0x45U;
+	out[3] = 0x53U;
+	out[4] = 0x88U;
+	out[5] = 0x50U;
+}
 
 /* Verified-root state flags (provided by BaldurSourceStorage when enabled; NODEV == -1). */
 #if !defined(XNU_BALDUR_SOURCE_STORAGE) || !XNU_BALDUR_SOURCE_STORAGE
@@ -65,8 +90,8 @@ baldur_usb_cdc_error(void)
 }
 
 /* Optional exit trace and GPU render activity callbacks. */
+#if !defined(XNU_BALDUR_MACOS27_SERVICES) || !XNU_BALDUR_MACOS27_SERVICES
 void native_exit_trace(int pid, const char *name, int status);
-bool sheng_sched_has_active_gpu_render(void);
 
 void
 native_exit_trace(int pid, const char *name, int status)
@@ -75,6 +100,9 @@ native_exit_trace(int pid, const char *name, int status)
 	(void)name;
 	(void)status;
 }
+#endif
+
+bool sheng_sched_has_active_gpu_render(void);
 
 bool
 sheng_sched_has_active_gpu_render(void)

@@ -2175,7 +2175,7 @@ def main():
     # M3 runs NativeSoftGpu + NativeSoftMetal only: there is no Adreno hardware
     # driver archive for the SM8850P, so no Adreno macro is defined and
     # GopDisplaySupport.cpp owns the fallback fence/trace stubs.
-    for source in (device / 'package/BaldurGopDisplay/GopDisplayStart.cpp', device / 'package/BaldurGopDisplay/GopDisplaySupport.cpp', device / 'package/BaldurGopDisplay/GopDisplayProbe.cpp', output / 'GopDisplayTraits.cpp'):
+    for source in (device / 'package/BaldurGopDisplay/GopDisplayStart.cpp', device / 'package/BaldurGopDisplay/GopDisplaySupport.cpp', device / 'package/BaldurGopDisplay/GopDisplayProbe.cpp', device / 'package/BaldurGopDisplay/HesDpuStubs.cpp', output / 'GopDisplayTraits.cpp'):
         obj = output / (source.stem + '.o')
         # Let clang specialize fixed-size tile copies and comparisons.
         # build_compile_cmd keeps the kernel's general-register-only ABI.

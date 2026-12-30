@@ -63,7 +63,7 @@ jobs:
           print('YAML checks passed')
           PY
 
-      - name: host-test display and touch protocol code
+      - name: host-test display, touch, and stage4c2 protocol code
         working-directory: device
         run: |
           set -euo pipefail
@@ -74,3 +74,17 @@ jobs:
           gcc $flags tests/test_hes_touch_proto.c package/HesTouch/HesTouchProto.c \
             package/HesTouch/HesTouchTrack.c -o /tmp/test_hes_touch_proto
           /tmp/test_hes_touch_proto
+          gcc $flags -Ipackage/HesWireless tests/test_hes_wcn7850_proto.c \
+            package/HesWireless/HesWcn7850Proto.c -o /tmp/test_hes_wcn7850_proto
+          /tmp/test_hes_wcn7850_proto
+          gcc $flags -Ipackage/HesUsbHost tests/test_hes_usb_host_proto.c \
+            package/HesUsbHost/HesUsbHostProto.c -o /tmp/test_hes_usb_host_proto
+          /tmp/test_hes_usb_host_proto
+          gcc $flags -Ipackage/HesAudioHaptics tests/test_hes_audio_haptics_proto.c \
+            package/HesAudioHaptics/HesAw8693xProto.c package/HesAudioHaptics/HesFs192xProbe.c \
+            -o /tmp/test_hes_audio_haptics_proto
+          /tmp/test_hes_audio_haptics_proto
+          gcc $flags -Ipackage/HesPower tests/test_hes_power_proto.c \
+            package/HesPower/HesPowerProto.c package/HesPower/HesFanProto.c \
+            -o /tmp/test_hes_power_proto
+          /tmp/test_hes_power_proto

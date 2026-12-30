@@ -1,0 +1,371 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "HesFanProto.h"
+#include "HesPowerProto.h"
+
+static void test_wire(void)
+{
+	/* Hand-written little-endian fixtures. Offsets differ in the two directions. */
+	const uint8_t request[24] = {
+		0x0a, 0x80, 0, 0,  1, 0, 0, 0,  0x30, 0, 0, 0,
+		0, 0, 0, 0,        9, 0, 0, 0,  0, 0, 0, 0
+	};
+	const uint8_t reply[24] = {
+		0x0a, 0x80, 0, 0,  1, 0, 0, 0,              0x30, 0, 0, 0,
+		9, 0, 0, 0,        0x18, 0xfc, 0xff, 0xff,  0, 0, 0, 0
+	};
+	uint8_t storage[26];
+	uint8_t *p = storage + 1;
+	struct hes_power_poll poll = {0};
+	enum hes_power_field field;
+	uint32_t opcode;
+	memset(storage, 0x55, sizeof(storage));
+	assert(hes_power_encode_header(p, 12, 0x30));
+	assert(!memcmp(p, request, 12) && p[12] == 0x55);
+	assert(hes_power_decode_header(p, 12, &opcode) && opcode == 0x30);
+	assert(!hes_power_encode_header(p, 12, 0x31));
+	assert(!hes_power_encode_header(p, 12, 0x33));
+	assert(!hes_power_encode_header(NULL, 12, 0x30));
+	assert(!hes_power_decode_header(p, 12, NULL));
+	assert(!hes_power_decode_header(NULL, 12, &opcode));
+	for (size_t i = 0; i < 24; ++i) {
+		if (i < 12) {
+			assert(!hes_power_encode_header(p, i, 0x30));
+			assert(!hes_power_decode_header(p, i, &opcode));
+		}
+		assert(!hes_power_encode_request(p, i, HES_BAT_CURRENT));
+		assert(!hes_power_encode_response(p, i, HES_BAT_CURRENT, -1000, 0));
+		assert(!hes_power_decode_request(request, i, &field));
+		assert(!hes_power_decode_response(reply, i, HES_BAT_CURRENT, &poll));
+	}
+	assert(p[12] == 0x55);
+	assert(hes_power_encode_request(p, 24, HES_BAT_CURRENT));
+	assert(!memcmp(p, request, 24));
+	assert(!hes_power_decode_request(p, 25, &field));
+	assert(!hes_power_decode_request(p, 24, NULL));
+	assert(!hes_power_decode_request(NULL, 24, &field));
+	for (size_t i = 0; i < 24; ++i) {
+		p[i] ^= 0x80;
+		assert(!hes_power_decode_request(p, 24, &field));
+		p[i] ^= 0x80;
+	}
+	assert(hes_power_encode_response(p, 24, HES_BAT_CURRENT, -1000, 0));
+	assert(!memcmp(p, reply, 24));
+	assert(storage[0] == 0x55 && storage[25] == 0x55);
+	assert(!hes_power_decode_response(p, 25, HES_BAT_CURRENT, &poll));
+	assert(!hes_power_decode_response(p, 24, HES_BAT_CURRENT, NULL));
+	assert(!hes_power_decode_response(NULL, 24, HES_BAT_CURRENT, &poll));
+	for (size_t i = 0; i < 24; ++i) {
+		if (i >= 16 && i < 20)
+			continue;
+		assert(hes_power_decode_response(p, 24, HES_BAT_CURRENT, &poll));
+		assert(poll.raw[HES_BAT_CURRENT] == -1000 && poll.valid != 0);
+		p[i] ^= 0x80;
+		assert(!hes_power_decode_response(p, 24, HES_BAT_CURRENT, &poll));
+		assert(!poll.valid);
+		p[i] ^= 0x80;
+	}
+	assert(!hes_power_encode_request(p, 24, HES_POWER_FIELDS));
+	assert(!hes_power_encode_request(p, 24, (enum hes_power_field)-1));
+	assert(!hes_power_encode_response(p, 24, HES_POWER_FIELDS, 0, 0));
+	assert(!hes_power_decode_response(p, 24, HES_POWER_FIELDS, &poll));
+	assert(!hes_power_decode_response(p, 24, (enum hes_power_field)-1, &poll));
+
+	const uint8_t ids[] = {0, 2, 4, 7, 9, 12, 0, 1, 3};
+	assert(sizeof(ids) == HES_POWER_FIELDS);
+	for (unsigned i = 0; i < HES_POWER_FIELDS; ++i) {
+		const enum hes_power_field f = (enum hes_power_field)i;
+		assert(hes_power_encode_request(p, 24, f));
+		assert(p[8] == (i < 6 ? 0x30 : 0x32) && p[16] == ids[i]);
+		assert(hes_power_decode_request(p, 24, &field) && field == f);
+		assert(hes_power_encode_response(p, 24, f, INT32_MIN, 0));
+		assert(p[12] == ids[i]);
+		for (unsigned j = 0; j < HES_POWER_FIELDS; ++j)
+			assert(hes_power_decode_response(p, 24, (enum hes_power_field)j, &poll) == (i == j));
+		assert(poll.raw[f] == INT32_MIN);
+		assert(hes_power_encode_response(p, 24, f, 12, 1));
+		assert(!hes_power_decode_response(p, 24, f, &poll));
+		assert(!poll.valid);
+	}
+}
+
+static void feed(struct hes_power_poll *poll, enum hes_power_field f, int32_t value)
+{
+	uint8_t buf[24];
+	assert(hes_power_encode_response(buf, sizeof(buf), f, value, 0));
+	assert(hes_power_decode_response(buf, sizeof(buf), f, poll));
+}
+
+static void test_power(void)
+{
+	struct hes_power_poll poll = {0};
+	struct hes_battery_format fmt = {100, 100, HES_NEGATIVE_CHARGES};
+	struct hes_battery bat = {0};
+	struct hes_usb_input usb;
+	assert(!hes_power_read_battery(&poll, &fmt, &bat));
+	assert(!hes_power_read_usb(&poll, &usb));
+	feed(&poll, HES_BAT_STATUS, HES_BAT_DISCHARGING);
+	feed(&poll, HES_BAT_PRESENT, 1);
+	feed(&poll, HES_BAT_VOLTAGE, 4407999);
+	feed(&poll, HES_BAT_CURRENT, 845123);
+	feed(&poll, HES_BAT_TEMP, -239);
+	assert(!hes_power_read_battery(&poll, &fmt, &bat)); /* no invented capacity */
+	feed(&poll, HES_BAT_CAPACITY, 7312);
+	assert(hes_power_read_battery(&poll, &fmt, &bat));
+	assert(bat.percent == 73 && bat.voltage_mv == 4407 && bat.temp_deci_c == -23);
+	assert(bat.net_ma == -845 && bat.status == HES_BAT_DISCHARGING);
+
+	/* A live USB input can coexist with a battery deficit. */
+	feed(&poll, HES_USB_ONLINE, 1);
+	feed(&poll, HES_USB_VOLTAGE, 4804000);
+	feed(&poll, HES_USB_CURRENT, 494000);
+	assert(hes_power_read_usb(&poll, &usb));
+	assert(usb.online && usb.voltage_mv == 4804 && usb.input_ma == 494);
+	assert(hes_power_read_battery(&poll, &fmt, &bat) && bat.net_ma == -845);
+	for (unsigned i = 0; i < HES_POWER_FIELDS; ++i) {
+		struct hes_power_poll partial = poll;
+		partial.valid &= ~(1U << i);
+		assert(hes_power_read_battery(&partial, &fmt, &bat) == (i >= HES_USB_ONLINE));
+		assert(hes_power_read_usb(&partial, &usb) == (i < HES_USB_ONLINE));
+	}
+	const struct { enum hes_power_field field; int32_t value; } bad[] = {
+		{HES_BAT_STATUS, 0}, {HES_BAT_STATUS, 5}, {HES_BAT_PRESENT, 0},
+		{HES_BAT_CAPACITY, -1}, {HES_BAT_CAPACITY, 10001},
+		{HES_BAT_VOLTAGE, 1999999}, {HES_BAT_VOLTAGE, 6000001},
+		{HES_BAT_TEMP, -5001}, {HES_BAT_TEMP, 12001},
+		{HES_BAT_CURRENT, INT32_MIN}, {HES_BAT_CURRENT, INT32_MAX},
+		{HES_BAT_CURRENT, -1}, /* polarity conflict even below 1 mA */
+		{HES_USB_CURRENT, -1}, {HES_USB_CURRENT, INT32_MAX},
+		{HES_USB_VOLTAGE, -1}, {HES_USB_VOLTAGE, 0}, {HES_USB_VOLTAGE, INT32_MAX},
+		{HES_USB_ONLINE, 2}, {HES_USB_ONLINE, 0}
+	};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+		struct hes_power_poll corrupt = poll;
+		feed(&corrupt, bad[i].field, bad[i].value);
+		const bool usb_bad = bad[i].field >= HES_USB_ONLINE;
+		assert(hes_power_read_battery(&corrupt, &fmt, &bat) == usb_bad);
+		assert(hes_power_read_usb(&corrupt, &usb) == !usb_bad);
+	}
+
+	feed(&poll, HES_BAT_STATUS, HES_BAT_CHARGING);
+	assert(!hes_power_read_battery(&poll, &fmt, &bat));
+	feed(&poll, HES_BAT_CURRENT, -1200000);
+	feed(&poll, HES_USB_CURRENT, 0);
+	assert(hes_power_read_battery(&poll, &fmt, &bat) && bat.net_ma == 1200);
+	assert(hes_power_read_usb(&poll, &usb) && usb.online && usb.input_ma == 0);
+	feed(&poll, HES_USB_ONLINE, 0);
+	feed(&poll, HES_USB_VOLTAGE, 0);
+	assert(hes_power_read_usb(&poll, &usb) && !usb.online);
+	fmt.polarity = HES_CURRENT_UNVERIFIED;
+	assert(!hes_power_read_battery(&poll, &fmt, &bat));
+	fmt.polarity = HES_POSITIVE_CHARGES;
+	assert(!hes_power_read_battery(&poll, &fmt, &bat));
+	feed(&poll, HES_BAT_CURRENT, 2000000);
+	assert(hes_power_read_battery(&poll, &fmt, &bat) && bat.net_ma == 2000);
+	feed(&poll, HES_BAT_STATUS, HES_BAT_NOT_CHARGING);
+	assert(!hes_power_read_battery(&poll, &fmt, &bat));
+	feed(&poll, HES_BAT_CURRENT, 0);
+	feed(&poll, HES_BAT_CAPACITY, 0);
+	assert(hes_power_read_battery(&poll, &fmt, &bat) && bat.percent == 0 && bat.net_ma == 0);
+	feed(&poll, HES_BAT_STATUS, HES_BAT_FULL);
+	feed(&poll, HES_BAT_CAPACITY, 10000);
+	assert(hes_power_read_battery(&poll, &fmt, &bat) && bat.percent == 100);
+	fmt.units_per_percent = 1;
+	assert(!hes_power_read_battery(&poll, &fmt, &bat));
+	feed(&poll, HES_BAT_CAPACITY, 100);
+	feed(&poll, HES_BAT_TEMP, 245);
+	fmt.units_per_c = 10;
+	assert(hes_power_read_battery(&poll, &fmt, &bat));
+	assert(bat.percent == 100 && bat.status == HES_BAT_FULL && bat.temp_deci_c == 245);
+	fmt.units_per_c = 0;
+	assert(!hes_power_read_battery(&poll, &fmt, &bat));
+	fmt.units_per_c = 10;
+	fmt.units_per_percent = 0;
+	assert(!hes_power_read_battery(&poll, &fmt, &bat));
+	assert(!hes_power_read_battery(NULL, &fmt, &bat));
+	assert(!hes_power_read_battery(&poll, NULL, &bat));
+	assert(!hes_power_read_battery(&poll, &fmt, NULL));
+	assert(!hes_power_read_usb(NULL, &usb) && !hes_power_read_usb(&poll, NULL));
+}
+
+static void test_tsens(void)
+{
+	const uint32_t counts[] = {5, 12, 7, 4, 8, 12, 7};
+	uint32_t address, sweep[HES_TSENS_SENSOR_COUNT];
+	size_t total = 0;
+	for (uint32_t b = 0; b < HES_TSENS_BANK_COUNT; ++b) {
+		assert(hes_tsens_banks[b].srot_base == 0x0c222000U + 4096U * b);
+		for (uint32_t s = 0; s < counts[b]; ++s) {
+			assert(hes_tsens_status_address(b, s, &address));
+			assert(address == 0x0c2290a0U + 4096U * b + 4U * s);
+			assert(total < HES_TSENS_SENSOR_COUNT);
+			sweep[total++] = (1U << 21) | 250U;
+		}
+		assert(!hes_tsens_status_address(b, counts[b], &address));
+	}
+	assert(total == 55 && total == HES_TSENS_SENSOR_COUNT);
+	assert(!hes_tsens_status_address(7, 0, &address));
+	assert(!hes_tsens_status_address(0, UINT32_MAX, &address));
+	assert(!hes_tsens_status_address(0, 0, NULL));
+
+	int32_t mc;
+	for (int32_t deci = -2048; deci < 2048; ++deci) {
+		const uint32_t raw = (uint32_t)deci & 4095U;
+		const bool plausible = deci >= -400 && deci <= 1500;
+		assert(hes_tsens_code_to_mc(raw, &mc) == plausible);
+		assert(mc == (plausible ? deci * 100 : INT32_MIN));
+		assert(hes_tsens_status_to_mc((1U << 21) | raw, &mc) == plausible);
+		assert(mc == (plausible ? deci * 100 : INT32_MIN));
+		assert(!hes_tsens_status_to_mc(raw, &mc) && mc == INT32_MIN);
+	}
+	assert(!hes_tsens_code_to_mc(4096, &mc));
+	assert(!hes_tsens_code_to_mc(0, NULL));
+	assert(!hes_tsens_status_to_mc(UINT32_MAX, &mc));
+	assert(!hes_tsens_status_to_mc(HES_TSENS_VALID | HES_TSENS_MIN_STATUS, &mc));
+	assert(!hes_tsens_status_to_mc(HES_TSENS_VALID | HES_TSENS_CRITICAL_STATUS, &mc));
+	assert(!hes_tsens_status_to_mc(HES_TSENS_VALID | HES_TSENS_MAX_STATUS, &mc));
+	assert(!hes_tsens_status_to_mc(0, NULL));
+	assert(!hes_tsens_hottest_mc(NULL, total, &mc));
+	assert(!hes_tsens_hottest_mc(sweep, total - 1, &mc));
+	assert(!hes_tsens_hottest_mc(sweep, total + 1, &mc));
+	assert(!hes_tsens_hottest_mc(sweep, total, NULL));
+	for (size_t i = 0; i < total; ++i) {
+		sweep[i] = HES_TSENS_VALID | 833U;
+		assert(hes_tsens_hottest_mc(sweep, total, &mc) && mc == 83300);
+		sweep[i] = 0;
+		assert(!hes_tsens_hottest_mc(sweep, total, &mc) && mc == INT32_MIN);
+		sweep[i] = HES_TSENS_VALID | 250U;
+	}
+}
+
+/* Synthetic feedback. Three pulses per revolution is a test input only. */
+static const struct hes_fan_tach spinning = { 350, 1000, 3, 2000 };
+
+static uint32_t step(struct hes_fan_state *state, int32_t mc)
+{
+	const struct hes_fan_thermal sample = { HES_FAN_SENSOR_OK, mc, 2000 };
+	const uint32_t duty = hes_fan_step(state, 2000, &sample, &spinning);
+	assert(duty == state->duty_pct);
+	assert(!duty || (duty >= HES_FAN_PWM_MIN_PCT && duty <= HES_FAN_PWM_MAX_PCT));
+	return duty;
+}
+
+static void test_curve(void)
+{
+	assert(hes_fan_clamp_pwm(INT32_MIN) == 20);
+	assert(hes_fan_clamp_pwm(0) == 20 && hes_fan_clamp_pwm(19) == 20);
+	assert(hes_fan_clamp_pwm(20) == 20 && hes_fan_clamp_pwm(71) == 71);
+	assert(hes_fan_clamp_pwm(100) == 100 && hes_fan_clamp_pwm(INT32_MAX) == 100);
+	struct hes_fan_state state = {0};
+	assert(step(&state, 44999) == 0 && state.tach_status == HES_FAN_TACH_IDLE);
+	assert(step(&state, 45000) == 20);
+	assert(step(&state, 44999) == 20 && state.tach_status == HES_FAN_TACH_OK);
+	assert(step(&state, 60000) == 60);
+	assert(step(&state, 75000) == 100);
+	assert(step(&state, 40001) == 20);
+	assert(step(&state, 40000) == 0);
+	assert(step(&state, 43000) == 0);
+
+	/* Check every millidegree on both sides of the hysteresis latch. */
+	uint32_t previous = 0;
+	for (int32_t mc = HES_TSENS_MIN_MC; mc <= HES_TSENS_MAX_MC; ++mc) {
+		const uint32_t duty = step(&state, mc);
+		assert(!state.thermal_fault && duty >= previous);
+		assert((duty != 0) == (mc >= HES_FAN_ON_MC));
+		if (mc >= HES_FAN_FULL_MC)
+			assert(duty == 100);
+		previous = duty;
+	}
+	for (int32_t mc = HES_TSENS_MAX_MC; mc >= HES_TSENS_MIN_MC; --mc) {
+		const uint32_t duty = step(&state, mc);
+		assert(!state.thermal_fault && duty <= previous);
+		assert((duty != 0) == (mc > HES_FAN_OFF_MC));
+		previous = duty;
+	}
+}
+
+static void test_thermal_faults(void)
+{
+	const struct hes_fan_thermal faults[] = {
+		{0}, {HES_FAN_SENSOR_ERROR, 20000, 2000},
+		{HES_FAN_SENSOR_INVALID, 20000, 2000},
+		{HES_FAN_SENSOR_OK, INT32_MIN, 2000}, {HES_FAN_SENSOR_OK, INT32_MAX, 2000},
+		{HES_FAN_SENSOR_OK, -40001, 2000}, {HES_FAN_SENSOR_OK, 150001, 2000},
+		{HES_FAN_SENSOR_OK, 20000, 1000}, {HES_FAN_SENSOR_OK, 20000, 2001},
+		{HES_FAN_SENSOR_OK, 20000, UINT64_MAX}
+	};
+	assert(hes_fan_step(NULL, 0, NULL, NULL) == 100);
+	struct hes_fan_state state = {0};
+	assert(hes_fan_step(&state, 2000, NULL, NULL) == 100 && state.thermal_fault);
+	for (size_t i = 0; i < sizeof(faults) / sizeof(faults[0]); ++i) {
+		for (unsigned running = 0; running < 2; ++running) {
+			state = (struct hes_fan_state){0};
+			if (running)
+				assert(step(&state, 85000) == 100);
+			assert(hes_fan_step(&state, 2000, &faults[i], &spinning) == 100);
+			assert(state.thermal_fault);
+			assert(step(&state, 41000) == 20 && !state.thermal_fault);
+			assert(step(&state, 39000) == 0);
+		}
+	}
+	const struct hes_fan_thermal old = { HES_FAN_SENSOR_OK, 20000, 1001 };
+	assert(hes_fan_step(&state, 2000, &old, NULL) == 0);
+	assert(hes_fan_step(&state, 2001, &old, NULL) == 100 && state.thermal_fault);
+	assert(hes_fan_step(&state, UINT64_MAX, &old, NULL) == 100 && state.thermal_fault);
+}
+
+static void test_tach(void)
+{
+	uint32_t rpm;
+	assert(!hes_fan_rpm(1, 0, 2, &rpm) && !hes_fan_rpm(1, 1, 0, &rpm));
+	assert(!hes_fan_rpm(1, 1, 1, NULL));
+	assert(hes_fan_rpm(0, 100, 2, &rpm) && rpm == 0);
+	assert(hes_fan_rpm(100, 250, 2, &rpm) && rpm == 12000);
+	assert(!hes_fan_rpm(UINT32_MAX, 1, 1, &rpm));
+	assert(hes_fan_rpm(UINT32_MAX, 60000, 1, &rpm) && rpm == UINT32_MAX);
+	assert(hes_fan_rpm(UINT32_MAX, UINT32_MAX, UINT32_MAX, &rpm) && rpm == 0);
+
+	struct hes_fan_state state = {0};
+	const struct hes_fan_thermal cold = { HES_FAN_SENSOR_OK, 20000, 2000 };
+	assert(step(&state, 50000) > 0);
+	assert(hes_fan_step(&state, 2000, &cold, NULL) == 100);
+	assert(state.tach_status == HES_FAN_TACH_FAULT && !state.thermal_fault);
+	const struct hes_fan_tach bad[] = {
+		{1, 0, 2, 2000}, {1, 500, 0, 2000}, {UINT32_MAX, 1, 1, 2000},
+		{1001, 1000, 3, 2000}, {350, 1000, 3, 1000}, {350, 1000, 3, 2001},
+		{350, 1001, 3, 2000}
+	};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+		assert(hes_fan_step(&state, 2000, &cold, &bad[i]) == 100);
+		assert(state.tach_status == HES_FAN_TACH_FAULT);
+	}
+	struct hes_fan_tach tach = spinning;
+	tach.pulses = 0;
+	assert(hes_fan_step(&state, 2000, &cold, &tach) == 100);
+	assert(state.tach_status == HES_FAN_TACH_STALL && state.rpm == 0);
+	tach.pulses = 264;
+	assert(hes_fan_step(&state, 2000, &cold, &tach) == 100);
+	assert(state.tach_status == HES_FAN_TACH_STALL && state.rpm == 5280);
+	tach.pulses = 265;
+	assert(hes_fan_step(&state, 2000, &cold, &tach) == 0);
+	assert(state.tach_status == HES_FAN_TACH_OK && state.rpm == 5300);
+	assert(step(&state, 90000) == 100);
+	tach.pulses = 1000;
+	assert(hes_fan_step(&state, 2000, &cold, &tach) == 0);
+	assert(state.tach_status == HES_FAN_TACH_OK && state.rpm == 20000);
+}
+
+int main(void)
+{
+	test_wire();
+	test_power();
+	test_tsens();
+	test_curve();
+	test_thermal_faults();
+	test_tach();
+	puts("HES-W00 power, TSENS and fan tests passed");
+	return 0;
+}

@@ -85,6 +85,34 @@ jobs:
           DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
           DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
 
+      - name: compat - drop -Wno-unnecessary-virtual-specifier on older Xcode
+        run: |
+          set -euo pipefail
+          if xcrun clang++ -x c++ -fsyntax-only -Werror -Wno-unnecessary-virtual-specifier - </dev/null 2>/dev/null; then
+            echo "Clang accepts -Wno-unnecessary-virtual-specifier; no patch needed."
+            exit 0
+          fi
+          echo "Clang rejects -Wno-unnecessary-virtual-specifier; replacing with -Wno-unknown-warning-option."
+          python3 - <<'PY'
+          from pathlib import Path
+          targets = [
+              Path("UniXNU/scripts/build-arm-driver.py"),
+              Path("UniXNU/scripts/build-xnu-4k-baseline.sh"),
+              Path("device/configs/hes-w00_macos_defconfig"),
+              Path("device/scripts/baldur_archive_util.py"),
+              Path("device/scripts/build-baldur-armcpu.py"),
+              Path("device/scripts/build-hes-early-console.py"),
+              Path("device/scripts/build-hes-usb-cdc.py"),
+          ]
+          for p in targets:
+              if not p.is_file():
+                  continue
+              text = p.read_text(encoding="utf-8")
+              if "-Wno-unnecessary-virtual-specifier" in text:
+                  p.write_text(text.replace("-Wno-unnecessary-virtual-specifier", "-Wno-unknown-warning-option"), encoding="utf-8")
+                  print(f"patched {p}")
+          PY
+
       - name: install build tools
         run: |
           brew install dtc mtools cmake ninja bison unifdef zstd pkgconf xz age blacktop/tap/ipsw llvm lld openssl@3

@@ -106,20 +106,26 @@ result = "Live disk size agrees with the GPT backup LBA and Stage 3B.1 Attempt #
 
 [[area]]
 id = "display"
-status = "implemented"
+status = "device-verified"
 components = ["GopFramebuffer"]
 paths = ["docs/hardware-evidence.md", "dts/**", "firmware/Platforms/Honor/hes-w00Pkg/hes-w00.dsc", "package/HesEarlyConsole/**", "package/HesDpuDisplay/**", "package/BaldurGopDisplay/**", "tests/**"]
-inputs = ["1440x2304 command-mode OLED, 60/90/120/165/185/240 Hz (shared DSI clock 1,723,850,000 Hz, DSC 1.2); splash window 0xfc800000 + 0x2b00000.", "Live DPU 13.0 probe: VIG0/VIG1 SRC0_ADDR=0xfc800000, SRC_SIZE=0x090002d0 (720x2304 each), SRC_YSTRIDE0=0x1680 (5760 B), CTL0=0x2,0x30000, INTF1 TEAR_EN=0x9 TEAR_AUTOREF=0x80000002."]
-configuration = ["Stage 4B adds libHesDpuDisplay.a (dpu-scanout=2 dpu-vblank=1 dpu-hz=240 backlight=1 vsync=240), exact dtbo[1] DCS timing-switch tables for 60/90/120/165/185/240 Hz, INTF1_TEAR_INTR RD_PTR VBlank IRQ (GIC SPI 83 / INTID 115), 14-bit inverted DBV DCS 0x51 AppleARMBacklight (0x0008..0x3FFF, 2..460 nits), and --stage4b landscape entry (tb-land=1 dpu-scanout=1)."]
+inputs = ["1440x2304 command-mode OLED, 60/90/120/165/185/240 Hz (shared DSI clock 1,723,850,000 Hz, DSC 1.2); splash window 0xfc800000 + 0x2b00000.", "Live DPU 13.0 probe: VIG0/VIG1 SRC0_ADDR=0xfc800000, SRC_SIZE=0x090002d0 (720x2304 each), SRC_YSTRIDE0=0x1680 (5760 B), CTL0=0x2,0x30000, INTF1 TEAR_EN=0x9 TEAR_VSYNC=0x180080 TEAR_AUTOREF=0x80000002."]
+configuration = ["Stage 4B adds libHesDpuDisplay.a (dpu-scanout=2 dpu-vblank=1 dpu-hz=240 backlight=1 vsync=240 gop-fence-irq=0), strong native_adreno_surface_fence() in BaldurA840Core.c, exact dtbo[1] DCS timing-switch tables for 60/90/120/165/185/240 Hz, INTF1_TEAR_INTR RD_PTR VBlank IRQ (GIC SPI 83 / INTID 115), 14-bit inverted DBV DCS 0x51 AppleARMBacklight (0x0008..0x3FFF, 2..460 nits), and --stage4b landscape entry (tb-land=1 dpu-scanout=1)."]
 procedure = ["Host-test HesDpuProto.c and BaldurPanelModeData.h with clang ASan+UBSan via tests/test_hes_dpu_proto.c, build kernel via stage4a-a840.yml (build_addon=false), and pack --stage4b RAM-only EFI reusing Stage 4A addon and trustcache."]
-findings = ["Stage 1.5B live verification proved INTF1 TE auto-refresh updates the framebuffer automatically when the menu cursor moves, with no manual CTL_START kick required in UEFI.", "Stage 2B (m4-kernel #10) hardware-verified HesEarlyConsole (0xFC800000 WC, 1440x2304) and Stage 4A Boot #3 verified live GOP desktop presentation at 1440x2304.", "Stage 4B extracts exact qcom,mdss_dsi_260_494_8p4_dphy_cmd_ver_002 timing-switch DCS sequences and 14-bit DCS 0x51 backlight parameters from live dtbo_1_match.dtb; all 6 modes share DSI clock 1.72385 GHz. Host ASan+UBSan tests cover DCS tables, BL curve, SMMU 66-page L1[1]/L1[2]/L1[3] mapping, VBlank storm guard, and 240Hz EDID 1.4 + DisplayID 2.0 checksums."]
+findings = ["Stage 1.5B live verification proved INTF1 TE auto-refresh updates the framebuffer automatically when the menu cursor moves, with no manual CTL_START kick required in UEFI.", "Stage 2B (m4-kernel #10) hardware-verified HesEarlyConsole (0xFC800000 WC, 1440x2304) and Stage 4A Boot #3 verified live GOP desktop presentation at 1440x2304.", "Stage 4B Boot #1 proved all DPU/IRQ/BL hardware blocks arm cleanly on first try and pinpointed a direct-scanout fence deadlock in the weak native_adreno_surface_fence() stub (fixed in commit d287a9b).", "Stage 4B Boot #2 (hes-chain-stage4b-dpu240-v2.efi, commit d287a9b) visually verified full-color macOS 27.3 desktop on the 1440x2304 OLED via pure hardware zero-copy DPU 13.0 scanout (direct=1 gpu8=0 cpu8=0, CB79<-2 smr=2 ctl=0, flip#1..60+ stride=5888), INTID 115 VBlank IRQ (sp=0, storm=0), 14-bit DCS 0x51 backlight registration, and live DCS 120Hz switch (measured=120Hz), with zero SMMU faults, zero CommandWake timeouts, and zero WindowServer crashes."]
 completion = ["A test frame appears with correct geometry and colours and keeps updating."]
-limits = ["Raw DPU SRC_FORMAT=0x0 enum mapping is not yet cross-checked; Stage 4B DPU zero-copy, 240Hz DCS switch, command-mode VBlank IRQ, 14-bit backlight, and landscape mode are not yet hardware-verified on live HES-W00."]
-next_action = ["Build Stage 4B kernel on macos-26 (stage4a-a840.yml, build_addon=false), pack hes-chain-stage4b-dpu240.efi, and hardware-verify 240Hz DPU scanout, VBlank IRQ, backlight, and landscape mode via KernelBL."]
+limits = ["240Hz DCS mode currently measures 115Hz under UEFI boot TEAR_VSYNC=0x180080 (120Hz measures exact 120Hz); 165/185/240Hz native cadence tuning and xnu-land (2304x1440 landscape) live verification remain pending.", "Raw DPU SRC_FORMAT=0x0 enum mapping and physical backlight dimming slider / sleep-wake cycles remain to be checked interactively."]
+next_action = ["Tune 165/240Hz TE cadence (using refs/hes-ref findings) and live-test xnu-land landscape, then advance to Stage 4C.1 THESCI1500 touch and Stage 4C.2 WCN7850 Wi-Fi/BT/audio."]
 [[area.evidence]]
 kind = "source"
 reference = "docs/hardware-evidence.md"
 result = "Live DPU 13.0 readout and Stage 1.5B SimpleFbDxe + TE auto-refresh confirmation."
+[[area.evidence]]
+kind = "device"
+reference = "docs/hardware-evidence.md"
+result = "Stage 4B Boot #2: zero-copy DPU 13.0 direct scanout (direct=1 gpu8=0 cpu8=0, CB79<-2 smr=2 ctl=0, flip#1..60+ stride=5888), GICv3 INTID 115 VBlank IRQ (sp=0 storm=0), 14-bit DCS 0x51 backlight, live 120Hz DCS switch (measured=120Hz), zero SMMU faults / CommandWake timeouts / WindowServer crashes; crisp macOS 27.3 desktop visually confirmed on 1440x2304 OLED."
+command = "efi -cs /tmp/hes-chain-stage4b-dpu240-v2.efi"
+revision = "d287a9b16f51b1983fd732097d1a6f07efea2d82"
 
 [[area]]
 id = "input"

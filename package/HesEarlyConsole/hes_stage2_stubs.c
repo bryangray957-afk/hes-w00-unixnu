@@ -201,6 +201,7 @@ uint64_t baldur_dp_latches(uint64_t *underruns);
 int baldur_dpu_ext_smmu_set(int mode);
 int baldur_dpu_ext_smmu_get(void);
 size_t baldur_dpu_ext_smmu_format(char *buf, size_t cap);
+#if !defined(XNU_HES_DPU_DISPLAY) || !XNU_HES_DPU_DISPLAY
 int baldur_dpu_layers_enable_set(int enable);
 size_t baldur_dpu_format_timing(char *buf, size_t cap);
 size_t baldur_dpu_format_standby_audit(char *buf, size_t cap);
@@ -209,6 +210,7 @@ int baldur_dpu_standby_mode_set(int mode);
 size_t baldur_dpu_format_dfps_status(char *buf, size_t cap);
 uint32_t baldur_dpu_refresh_get(void);
 int baldur_dpu_refresh_set(uint32_t target_hz);
+#endif /* !XNU_HES_DPU_DISPLAY */
 size_t baldur_touch_format_status(char *buf, size_t cap);
 int baldur_touch_get_sense_mode(void);
 int baldur_touch_set_sense_mode(int mode);
@@ -270,6 +272,7 @@ size_t baldur_dpu_ext_smmu_format(char *buf, size_t cap)
 	if (buf && cap) { buf[0] = '\0'; }
 	return 0;
 }
+#if !defined(XNU_HES_DPU_DISPLAY) || !XNU_HES_DPU_DISPLAY
 int baldur_dpu_layers_enable_set(int enable) { (void)enable; return -1; }
 size_t baldur_dpu_format_timing(char *buf, size_t cap)
 {
@@ -290,6 +293,7 @@ size_t baldur_dpu_format_dfps_status(char *buf, size_t cap)
 }
 uint32_t baldur_dpu_refresh_get(void) { return 0U; }
 int baldur_dpu_refresh_set(uint32_t target_hz) { (void)target_hz; return -1; }
+#endif /* !XNU_HES_DPU_DISPLAY */
 size_t baldur_touch_format_status(char *buf, size_t cap)
 {
 	if (buf && cap) { buf[0] = '\0'; }

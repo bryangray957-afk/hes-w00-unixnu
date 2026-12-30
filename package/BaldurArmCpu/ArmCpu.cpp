@@ -42,7 +42,7 @@
 #include <sys/errno.h>
 #include "ArmCpuSleep.h"
 #include "BaldurGunyahProbe.h"
-#include "../BaldurPlatformIpc/BaldurPlatformIpc.h"
+extern "C" volatile uint32_t baldur_screen_state;
 
 // Exact private entry from Darwin 23 arm/rtclock.h. Its full data header is
 // not exported to IOKit; the IRQ path calls the real kernel implementation.

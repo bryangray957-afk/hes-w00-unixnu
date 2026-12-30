@@ -20,6 +20,10 @@ on:
         description: "If repo is PRIVATE, upload Stage 4A artifacts directly"
         type: boolean
         default: true
+      build_addon:
+        description: "Also build NativeAdrenoMetal/Turnip addon (disable when only rebuilding kernel)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -186,6 +190,7 @@ jobs:
             UniXNU/out/hes-w00/**/build/*/*.log
 
   build-adreno-metal-addon:
+    if: ${{ inputs.build_addon }}
     runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 180
     env:

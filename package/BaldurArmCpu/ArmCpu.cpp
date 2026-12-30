@@ -43,6 +43,9 @@
 #include "ArmCpuSleep.h"
 #include "BaldurGunyahProbe.h"
 extern "C" volatile uint32_t baldur_screen_state;
+extern "C" void baldur_cpufreq_vm (bool active) __attribute__((weak_import));
+extern "C" int baldur_spmi_read8 (uint32_t bus, uint32_t ppid, uint8_t reg, uint8_t *val_out) __attribute__((weak_import));
+extern "C" int baldur_spmi_write8 (uint32_t bus, uint32_t ppid, uint8_t reg, uint8_t val) __attribute__((weak_import));
 
 // Exact private entry from Darwin 23 arm/rtclock.h. Its full data header is
 // not exported to IOKit; the IRQ path calls the real kernel implementation.
@@ -1187,9 +1190,9 @@ static int rmInvoke (int mode, char *b, size_t cap, BaldurVmJob *job)
   const uint32_t before = __atomic_load_n (&rmRxSequence, __ATOMIC_ACQUIRE);
   const bool vote = job && !(job->in.flags & BALDUR_VM_NO_FLOOR) &&
                     (__atomic_load_n (&baldur_screen_state, __ATOMIC_ACQUIRE) & 1U);
-  if (vote) baldur_cpufreq_vm (true);
+  if (vote && baldur_cpufreq_vm) baldur_cpufreq_vm (true);
   const int rc = rmProbe.execute (ops, rm, mode, b, cap, job);
-  if (vote) baldur_cpufreq_vm (false);
+  if (vote && baldur_cpufreq_vm) baldur_cpufreq_vm (false);
   const size_t used = strnlen (b, cap);
   if (used < cap) {
     using P = BaldurRmProbe;
@@ -1572,6 +1575,7 @@ IOReturn ArmCpu::bootControl (unsigned action, uint32_t &raw)
   if (action == kBootCancel && !bootReasonOwned) { return kIOReturnSuccess; }
   if (action != kBootCancel && PE_halt_restart != baldurRestart) { return kIOReturnNotReady; }
 
+  if (!baldur_spmi_read8 || !baldur_spmi_write8) { return kIOReturnUnsupported; }
   uint8_t before = 0;
   if (baldur_spmi_read8 (kBootBus, kBootPpid, kBootReg, &before)) { return kIOReturnIOError; }
   raw = before;

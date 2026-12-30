@@ -304,27 +304,25 @@ static void test_calibration(void)
 	assert(!hes_touch_track_settled(t));
 	hes_touch_track_set_paused(t, true);
 	scan(&s, false, 0);
-	assert(t->base_samples == 0);
+	assert(t->base_samples == 0 && t->self_samples == 0);
 	hes_touch_track_set_paused(t, false);
-	scan(&s, false, 0);
-	cell(&s, 0, 0, 30100);
-	scan(&s, true, 0);
-	assert(t->base_samples == 1 && t->baseline[0] == (30000U << 8));
-	for (unsigned i = 1; i < 8; ++i) {
-		cell(&s, 0, 0, 30000 + i);
+	/* Unconditional 8-frame warmup: +-150 raw inter-frame noise must never freeze calibration. */
+	for (unsigned i = 0; i < 8; ++i) {
+		cell(&s, 0, 0, 30000 + (i & 1 ? 150 : 0));
 		scan(&s, false, 0);
 	}
-	assert(t->baseline_ready && t->self_ready);
-	assert(t->baseline[0] == (30003U << 8) + 128);
+	assert(t->baseline_ready && t->self_ready && t->base_samples == 8 && t->self_samples == 8);
+	assert(t->baseline[0] == (30075U << 8));
 	assert(t->self_base[71] == (40000U << 8));
 	hes_touch_track_reset_contacts(t);
 	assert(t->quiet_frames == 0 && t->baseline_ready);
+	cell(&s, 0, 0, 30200);
 	for (unsigned i = 0; i < 4; ++i) {
 		assert(!hes_touch_track_settled(t));
 		scan(&s, false, 0);
 	}
 	assert(hes_touch_track_settled(t));
-	assert(t->baseline[0] > (30003U << 8) + 128);
+	assert(t->baseline[0] > (30075U << 8));
 	s.frame.mutual = NULL;
 	assert(!hes_touch_track_step(t, &s.frame, &s.present, &s.contacts));
 }
@@ -354,18 +352,18 @@ static void test_centroid(void)
 	struct scans s;
 	start_scans(&s, 1000, false);
 	calibrate(&s);
-	cell(&s, 10, 9, 1200);
-	cell(&s, 11, 9, 1200);
+	cell(&s, 10, 9, 1800);
+	cell(&s, 11, 9, 1800);
 	scan(&s, true, 0);
 	scan(&s, true, 1);
 	assert(s.contacts.contact[0].x == 9051 && s.contacts.contact[0].y == 7959);
-	cell(&s, 11, 9, 1100);
+	cell(&s, 11, 9, 1400);
 	scan(&s, true, 1);
 	assert(s.contacts.contact[0].x == 8914 && s.contacts.contact[0].y == 7959);
 	assert(s.tracker.baseline[10 * 44 + 9] == (1000U << 8));
 	cell(&s, 10, 9, 1000);
 	cell(&s, 11, 9, 1000);
-	cell(&s, 27, 43, 1200);
+	cell(&s, 27, 43, 1800);
 	scan(&s, true, 0); /* distant peak must confirm on its own */
 	scan(&s, true, 1);
 	assert(s.contacts.contact[0].x == 22628 && s.contacts.contact[0].y == 36445);
@@ -376,20 +374,33 @@ static void test_thresholds(void)
 	struct scans s;
 	start_scans(&s, 0, false);
 	calibrate(&s);
-	cell(&s, 0, 0, 65);
+	/* Uniform +1000 common-mode shift produces 0 false contacts. */
+	for (unsigned i = 0; i < HES_TOUCH_CELLS; ++i)
+		put16(s.mutual + 2 * i, 1000);
+	scan(&s, false, 0);
+	/* Single-row +900 shift produces 0 false contacts after row median removal. */
+	for (unsigned i = 0; i < HES_TOUCH_CELLS; ++i)
+		put16(s.mutual + 2 * i, 0);
+	for (unsigned x = 0; x < HES_TOUCH_COLS; ++x)
+		cell(&s, x, 5, 900);
+	scan(&s, false, 0);
+	for (unsigned x = 0; x < HES_TOUCH_COLS; ++x)
+		cell(&s, x, 5, 0);
+
+	cell(&s, 0, 0, 600);
 	scan(&s, true, 0);
 	cell(&s, 0, 0, 0);
 	scan(&s, false, 0);
-	cell(&s, 0, 0, 65);
+	cell(&s, 0, 0, 600);
 	scan(&s, true, 0);
 	scan(&s, true, 1);
 	assert(s.contacts.contact[0].x == 411 && s.contacts.contact[0].y == 418);
-	cell(&s, 0, 0, 40);
+	cell(&s, 0, 0, 300);
 	for (unsigned i = 0; i < 300; ++i)
 		scan(&s, true, 1); /* age must not wrap into an unconfirmed state */
-	cell(&s, 0, 0, 39);
+	cell(&s, 0, 0, 299);
 	scan(&s, false, 0);
-	cell(&s, 0, 0, 40);
+	cell(&s, 0, 0, 300);
 	scan(&s, false, 0);
 }
 
@@ -398,16 +409,31 @@ static void test_self_lines(void)
 	struct scans s;
 	start_scans(&s, 30000, true);
 	calibrate(&s);
-	put16(s.self + 2 * 71, 39960);
+	put16(s.self + 2 * 71, 39500);
 	scan(&s, false, 0); /* self-only change cannot create a contact */
 	put16(s.self + 2 * 71, 40000);
-	cell(&s, 27, 43, 30100);
+
+	/* Wide self-cap burst (30 lines shifted by +500) suppresses false contacts. */
+	cell(&s, 27, 43, 30800);
+	for (unsigned k = 0; k < 30; ++k)
+		put16(s.self + 2 * k, 40500);
+	scan(&s, false, 0);
+	scan(&s, false, 0);
+	/* Common-mode self bias (+1500 on all 72 lines) suppresses false contacts. */
+	for (unsigned k = 0; k < HES_TOUCH_SELF_LINES; ++k)
+		put16(s.self + 2 * k, 41500);
+	scan(&s, false, 0);
+	scan(&s, false, 0);
+
+	/* Localized touch (0 or 2 self lines changed) confirms cleanly in 2 scans. */
+	for (unsigned k = 0; k < HES_TOUCH_SELF_LINES; ++k)
+		put16(s.self + 2 * k, 40000);
 	scan(&s, true, 0);
-	scan(&s, true, 0); /* mutual activity freezes training despite the veto */
+	scan(&s, true, 1);
 	assert(s.tracker.baseline[HES_TOUCH_CELLS - 1] == (30000U << 8));
-	put16(s.self + 2 * 71, 40040);
+	put16(s.self + 2 * 70, 40500);
+	put16(s.self + 2 * 71, 40500);
 	uint32_t ref = s.tracker.self_base[71];
-	scan(&s, true, 0);
 	scan(&s, true, 1);
 	assert(s.tracker.self_base[71] == ref);
 	s.frame.self = NULL;
@@ -420,12 +446,12 @@ static void test_pause(void)
 	start_scans(&s, 1000, false);
 	calibrate(&s);
 	hes_touch_track_set_paused(&s.tracker, true);
-	cell(&s, 0, 0, 1020);
+	cell(&s, 0, 0, 1200);
 	for (unsigned i = 0; i < 8; ++i)
 		scan(&s, false, 0);
 	assert(!hes_touch_track_settled(&s.tracker));
 	assert(s.tracker.baseline[0] == (1000U << 8));
-	cell(&s, 0, 0, 1200);
+	cell(&s, 0, 0, 1800);
 	scan(&s, true, 0);
 	hes_touch_track_set_paused(&s.tracker, true);
 	scan(&s, true, 1);
@@ -443,15 +469,15 @@ static void test_ten_fingers(void)
 	start_scans(&s, 0, false);
 	calibrate(&s);
 	for (unsigned i = 0; i < 10; ++i)
-		cell(&s, 2 + 5 * (i % 5), 3 + 20 * (i / 5), 100 + i);
+		cell(&s, 2 + 5 * (i % 5), 3 + 20 * (i / 5), 900 + 10 * i);
 	scan(&s, true, 0);
 	scan(&s, true, 10);
 	struct hes_touch_contacts before = s.contacts;
 	for (unsigned i = 0; i < 10; ++i) {
 		cell(&s, 2 + 5 * (i % 5), 3 + 20 * (i / 5), 0);
-		cell(&s, 3 + 5 * (i % 5), 3 + 20 * (i / 5), 200 - i);
+		cell(&s, 3 + 5 * (i % 5), 3 + 20 * (i / 5), 1100 - 10 * i);
 	}
-	cell(&s, 27, 43, 70); /* an eleventh, weaker maximum */
+	cell(&s, 27, 43, 650); /* an eleventh, weaker maximum */
 	scan(&s, true, 10);
 	for (unsigned i = 0; i < 10; ++i) {
 		assert(s.contacts.contact[i].id == before.contact[i].id);
@@ -712,7 +738,7 @@ static void test_held_across_wake(void)
 	calibrate(&s);
 	assert(hes_touch_gate_set_dark(&g, true));
 	hes_touch_track_set_paused(&s.tracker, true);
-	cell(&s, 10, 9, 100);
+	cell(&s, 10, 9, 800);
 	assert(gate_scan(&g, &s) == HES_TOUCH_GATE_SWALLOW);
 	assert(gate_scan(&g, &s) == HES_TOUCH_GATE_WAKE);
 	assert(!hes_touch_gate_set_dark(&g, false));
@@ -722,13 +748,13 @@ static void test_held_across_wake(void)
 	cell(&s, 10, 9, 0);
 	for (unsigned i = 0; i < 3; ++i)
 		assert(gate_scan(&g, &s) == HES_TOUCH_GATE_SWALLOW);
-	cell(&s, 10, 9, 100);
+	cell(&s, 10, 9, 800);
 	assert(gate_scan(&g, &s) == HES_TOUCH_GATE_SWALLOW);
 	cell(&s, 10, 9, 0);
 	for (unsigned i = 0; i < 4; ++i)
 		gate_scan(&g, &s);
 	assert(hes_touch_track_settled(&s.tracker));
-	cell(&s, 10, 9, 100);
+	cell(&s, 10, 9, 800);
 	gate_scan(&g, &s);
 	assert(gate_scan(&g, &s) == HES_TOUCH_GATE_PUBLISH && s.contacts.count == 1);
 	assert(hes_touch_gate_set_dark(&g, true)); /* cancel a lit touch */

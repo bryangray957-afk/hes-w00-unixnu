@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* THESCI1500 mutual-capacitance peak tracker. All persistent state is per panel. */
+/* THESCI1500 mutual-capacitance peak tracker with row/column median CMR. */
 #include "HesTouchTrack.h"
 
 #include <string.h>
@@ -39,11 +39,54 @@ sample(const uint8_t *data, unsigned i)
 }
 
 static uint32_t
-signal_at(const uint8_t *data, const uint32_t *base, unsigned i)
+abs_u32(int32_t v)
 {
-	uint32_t value = sample(data, i);
-	uint32_t reference = base[i] >> 8;
-	return value >= reference ? value - reference : reference - value;
+	return v < 0 ? (uint32_t)(-(int64_t)v) : (uint32_t)v;
+}
+
+static int32_t
+raw_delta(const uint8_t *data, const uint32_t *base, unsigned i)
+{
+	return (int32_t)sample(data, i) - (int32_t)(base[i] >> 8);
+}
+
+static int32_t
+median_i32(int32_t *vals, unsigned n)
+{
+	for (unsigned i = 1; i < n; ++i) {
+		int32_t key = vals[i];
+		unsigned j = i;
+		while (j > 0 && vals[j - 1] > key) {
+			vals[j] = vals[j - 1];
+			--j;
+		}
+		vals[j] = key;
+	}
+	return n ? vals[n / 2] : 0;
+}
+
+static void
+compute_cmr(struct hes_touch_tracker *t, const uint8_t *data)
+{
+	int32_t line[HES_TOUCH_SELF_LINES];
+	for (unsigned y = 0; y < HES_TOUCH_ROWS; ++y) {
+		for (unsigned x = 0; x < HES_TOUCH_COLS; ++x)
+			line[x] = raw_delta(data, t->baseline, x * HES_TOUCH_ROWS + y);
+		t->row_bias[y] = median_i32(line, HES_TOUCH_COLS);
+	}
+	for (unsigned x = 0; x < HES_TOUCH_COLS; ++x) {
+		for (unsigned y = 0; y < HES_TOUCH_ROWS; ++y)
+			line[y] = raw_delta(data, t->baseline, x * HES_TOUCH_ROWS + y) - t->row_bias[y];
+		t->col_bias[x] = median_i32(line, HES_TOUCH_ROWS);
+	}
+}
+
+static uint32_t
+signal_at(const struct hes_touch_tracker *t, const uint8_t *data, unsigned i)
+{
+	unsigned col = i / HES_TOUCH_ROWS, row = i % HES_TOUCH_ROWS;
+	int32_t corrected = raw_delta(data, t->baseline, i) - t->row_bias[row] - t->col_bias[col];
+	return abs_u32(corrected);
 }
 
 static void
@@ -58,33 +101,64 @@ learn(uint32_t *base, const uint8_t *data, unsigned n, unsigned divisor)
 }
 
 static void
-learn_quiet(struct hes_touch_tracker *t, const struct hes_touch_frame *frame)
+learn_mutual_quiet(struct hes_touch_tracker *t, const uint8_t *data)
 {
-	/* Running mean for the first eight quiet scans, then follow slow drift. */
-	unsigned divisor = t->baseline_ready ? 64U : t->base_samples + 1U;
-	learn(t->baseline, frame->mutual, HES_TOUCH_CELLS, divisor);
-	if (frame->self) {
-		learn(t->self_base, frame->self, HES_TOUCH_SELF_LINES, t->self_ready ? divisor : 1U);
-		t->self_ready = true;
+	for (unsigned i = 0; i < HES_TOUCH_CELLS; ++i) {
+		if (signal_at(t, data, i) > HES_TOUCH_TRACK_STAY_THRESH)
+			continue;
+		unsigned col = i / HES_TOUCH_ROWS, row = i % HES_TOUCH_ROWS;
+		int32_t corrected = (int32_t)sample(data, i) - t->row_bias[row] - t->col_bias[col];
+		if (corrected < 0)
+			corrected = 0;
+		else if (corrected > UINT16_MAX)
+			corrected = UINT16_MAX;
+		int32_t old = (int32_t)t->baseline[i];
+		int32_t delta = (corrected << 8) - old;
+		t->baseline[i] = (uint32_t)(old + delta / 64);
 	}
-	if (!t->baseline_ready)
-		t->baseline_ready = ++t->base_samples == HES_TOUCH_TRACK_BASE_FRAMES;
-	if (t->quiet_frames < ~0U)
-		++t->quiet_frames;
 }
 
+/* Returns true when self-capacitance indicates a wide common-mode burst.
+ * Self-cap never creates contacts and never vetoes normal localized touches. */
 static bool
-self_active(const struct hes_touch_tracker *t, const struct hes_touch_frame *frame)
+update_self_cap(struct hes_touch_tracker *t, const struct hes_touch_frame *frame)
 {
-	if (!frame->self || !t->self_ready)
-		return true;
-	/* Line ordering is unverified. Use activity as independent evidence,
-	 * never as a source of contact coordinates. */
-	for (unsigned i = 0; i < HES_TOUCH_SELF_LINES; ++i) {
-		if (signal_at(frame->self, t->self_base, i) >= HES_TOUCH_TRACK_SELF_THRESH)
-			return true;
+	t->last_self_max = 0;
+	t->last_self_changed = 0;
+	if (!frame->self)
+		return false;
+	if (!t->self_ready) {
+		if (!t->paused) {
+			learn(t->self_base, frame->self, HES_TOUCH_SELF_LINES, t->self_samples + 1U);
+			if (++t->self_samples >= HES_TOUCH_TRACK_BASE_FRAMES)
+				t->self_ready = true;
+		}
+		return false;
 	}
-	return false;
+	int32_t delta[HES_TOUCH_SELF_LINES];
+	int32_t sorted[HES_TOUCH_SELF_LINES];
+	for (unsigned k = 0; k < HES_TOUCH_SELF_LINES; ++k) {
+		delta[k] = raw_delta(frame->self, t->self_base, k);
+		sorted[k] = delta[k];
+	}
+	int32_t bias = median_i32(sorted, HES_TOUCH_SELF_LINES);
+	unsigned changed = 0;
+	uint32_t maxd = 0;
+	for (unsigned k = 0; k < HES_TOUCH_SELF_LINES; ++k) {
+		uint32_t d = abs_u32(delta[k] - bias);
+		if (d > maxd)
+			maxd = d;
+		if (d > HES_TOUCH_TRACK_SELF_THRESH) {
+			++changed;
+		} else if (!t->paused) {
+			int32_t old = (int32_t)t->self_base[k];
+			int32_t diff = (int32_t)(sample(frame->self, k) << 8) - old;
+			t->self_base[k] = (uint32_t)(old + diff / 64);
+		}
+	}
+	t->last_self_max = maxd;
+	t->last_self_changed = changed;
+	return changed > HES_TOUCH_TRACK_SELF_WIDE || abs_u32(bias) > HES_TOUCH_TRACK_SELF_BIAS;
 }
 
 struct peak {
@@ -104,7 +178,7 @@ centroid(const struct hes_touch_tracker *t, const uint8_t *data, unsigned index,
 	for (unsigned x = col ? col - 1 : 0; x <= col + 1 && x < HES_TOUCH_COLS; ++x) {
 		for (unsigned y = row ? row - 1 : 0; y <= row + 1 && y < HES_TOUCH_ROWS; ++y) {
 			unsigned i = x * HES_TOUCH_ROWS + y;
-			uint32_t weight = signal_at(data, t->baseline, i);
+			uint32_t weight = signal_at(t, data, i);
 			if (weight > strength || (weight == strength && i < index))
 				return false;
 			sx += (2 * x + 1) * weight;
@@ -144,11 +218,14 @@ near_contact(const struct hes_touch_tracker *t, const struct peak *p)
 }
 
 static unsigned
-find_peaks(const struct hes_touch_tracker *t, const uint8_t *data, struct peak *peaks)
+find_peaks(struct hes_touch_tracker *t, const uint8_t *data, struct peak *peaks)
 {
 	unsigned count = 0;
+	uint32_t maxd = 0;
 	for (unsigned i = 0; i < HES_TOUCH_CELLS; ++i) {
-		uint32_t strength = signal_at(data, t->baseline, i);
+		uint32_t strength = signal_at(t, data, i);
+		if (strength > maxd)
+			maxd = strength;
 		struct peak p;
 		if (strength < HES_TOUCH_TRACK_STAY_THRESH || !centroid(t, data, i, strength, &p))
 			continue;
@@ -168,6 +245,7 @@ find_peaks(const struct hes_touch_tracker *t, const uint8_t *data, struct peak *
 				++count;
 		}
 	}
+	t->last_max_delta = maxd;
 	return count;
 }
 
@@ -238,23 +316,43 @@ hes_touch_track_step(struct hes_touch_tracker *t, const struct hes_touch_frame *
 		return false;
 	out->count = 0;
 	*any_present = false;
-	struct peak peaks[HES_TOUCH_CONTACTS];
-	unsigned count = t->base_samples ? find_peaks(t, frame->mutual, peaks) : 0;
-	if (count == 0) {
+	t->last_max_delta = 0;
+
+	/* Unconditional 8-frame warmup: never let raw boot noise freeze calibration. */
+	if (!t->baseline_ready) {
 		memset(t->slots, 0, sizeof(t->slots));
-		if (!t->paused)
-			learn_quiet(t, frame);
+		if (!t->paused) {
+			learn(t->baseline, frame->mutual, HES_TOUCH_CELLS, t->base_samples + 1U);
+			if (++t->base_samples >= HES_TOUCH_TRACK_BASE_FRAMES) {
+				t->baseline_ready = true;
+				t->quiet_frames = HES_TOUCH_TRACK_SETTLE_FRAMES;
+			}
+		}
+		(void)update_self_cap(t, frame);
 		return true;
 	}
 
-	/* Freeze both references even during confirmation or a self-line veto.
-	 * Pausing training still permits the dark-screen wake detector to run. */
-	*any_present = true;
-	t->quiet_frames = 0;
-	if (!t->baseline_ready || !self_active(t, frame)) {
+	compute_cmr(t, frame->mutual);
+	bool wide_burst = update_self_cap(t, frame);
+	struct peak peaks[HES_TOUCH_CONTACTS];
+	unsigned count = find_peaks(t, frame->mutual, peaks);
+	if (wide_burst) {
 		hes_touch_track_reset_contacts(t);
 		return true;
 	}
+	if (count == 0) {
+		memset(t->slots, 0, sizeof(t->slots));
+		if (!t->paused) {
+			learn_mutual_quiet(t, frame->mutual);
+			if (t->quiet_frames < ~0U)
+				++t->quiet_frames;
+		}
+		return true;
+	}
+
+	/* Freeze mutual reference while any peak is present. */
+	*any_present = true;
+	t->quiet_frames = 0;
 	track_peaks(t, peaks, count, out);
 	return true;
 }

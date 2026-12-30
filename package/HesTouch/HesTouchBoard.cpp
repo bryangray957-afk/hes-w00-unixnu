@@ -105,6 +105,7 @@ struct ParkedBank {
 	uint32_t mutual[HES_TOUCH_CELLS];
 	uint32_t self[HES_TOUCH_SELF_LINES];
 	unsigned samples;
+	unsigned selfSamples;
 	bool     ready;
 	bool     selfReady;
 };
@@ -608,8 +609,11 @@ selectBanks(const struct hes_touch_frame &frame)
 	}
 	if (gSelfBank >= 0 && gSelfBank != frame.self_bank) {
 		swapWords(gTracker.self_base, gParked.self, HES_TOUCH_SELF_LINES);
+		const unsigned selfSamples = gTracker.self_samples;
 		const bool ready = gTracker.self_ready;
+		gTracker.self_samples = gParked.selfSamples;
 		gTracker.self_ready = gParked.selfReady;
+		gParked.selfSamples = selfSamples;
 		gParked.selfReady = ready;
 	}
 	gSelfBank = frame.self_bank;
@@ -689,7 +693,8 @@ handleFrame(const struct hes_touch_frame &frame)
 	}
 	if (contacts.count > gPeak) {
 		if (gPeak == 0U) {
-			printf("HES TOUCH: first contact (frame %u)\n", gFrames);
+			printf("HES TOUCH: first contact (frame %u, n=%u, x=%u, y=%u)\n",
+			       gFrames, contacts.count, contacts.contact[0].x, contacts.contact[0].y);
 		}
 		gPeak = contacts.count;
 	}
@@ -725,6 +730,8 @@ frameLoop()
 	unsigned failures = 0U;
 	bool silent = false;
 	uint64_t lastMs = nowMs();
+	uint64_t lastDiagMs = lastMs;
+	unsigned diagCount = 0U;
 	for (;;) {
 		const bool fired = waitForFrame(failures >= kBackoffAfter ? kBackoffMs : kPollMs);
 		if (hes_touch_dma_halted()) {
@@ -759,6 +766,24 @@ frameLoop()
 				gIrqFrames++;
 			}
 			handleFrame(frame);
+			{
+				const uint64_t now = nowMs();
+				const bool milestone = (gFrames == 16U || gFrames == 100U);
+				const bool periodic = (gPeak == 0U && diagCount < 6U && now - lastDiagMs >= 5000ULL);
+				if (milestone || periodic) {
+					if (periodic) {
+						lastDiagMs = now;
+						diagCount++;
+					}
+					printf("HES TOUCH: diag frames=%u irq=%u bad=%u bus=%u bank=%d/%d base=%u/%d "
+					       "quiet=%u maxd=%u self=%u/%u live=%u peak=%u hid=%d\n",
+					       gFrames, gIrqFrames, gBadFrames, gBusErrors, gMutualBank, gSelfBank,
+					       gTracker.base_samples, gTracker.baseline_ready ? 1 : 0,
+					       gTracker.quiet_frames, gTracker.last_max_delta,
+					       gTracker.last_self_max, gTracker.last_self_changed,
+					       gPrev.count, gPeak, gHidActive ? 1 : 0);
+				}
+			}
 			continue;
 		case Read::Same:
 			failures = 0U;

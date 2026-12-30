@@ -56,16 +56,18 @@ jobs:
           path: UniXNU
           submodules: recursive
 
-      - name: pin GopFramebuffer commit compatible with Baldur display patches
+      - name: prepare pinned GopFramebuffer checkout compatible with Baldur display patches
         run: |
           set -euo pipefail
           GOP_REF="53f49cd506aa8e07adcfda22a620a2c70671e5b6"
-          cd UniXNU/drivers/GopFramebuffer
-          if ! git cat-file -e "${GOP_REF}^{commit}" 2>/dev/null; then
-            git fetch --depth 1 origin "$GOP_REF" || git fetch --unshallow origin
-          fi
-          git checkout --detach "$GOP_REF"
-          test "$(git rev-parse HEAD)" = "$GOP_REF"
+          GOP_PINNED="$GITHUB_WORKSPACE/gop-pinned"
+          GOP_REMOTE=$(git -C UniXNU/drivers/GopFramebuffer remote get-url origin)
+          rm -rf "$GOP_PINNED"
+          git clone --filter=blob:none --no-checkout "$GOP_REMOTE" "$GOP_PINNED"
+          git -C "$GOP_PINNED" fetch --depth 1 origin "$GOP_REF" || git -C "$GOP_PINNED" fetch origin
+          git -C "$GOP_PINNED" checkout --detach "$GOP_REF"
+          test "$(git -C "$GOP_PINNED" rev-parse HEAD)" = "$GOP_REF"
+          echo "HES_GOP_FRAMEBUFFER_DIR=$GOP_PINNED" >> "$GITHUB_ENV"
           echo "HES_GOP_FRAMEBUFFER_REF=$GOP_REF" >> "$GITHUB_ENV"
 
       - name: select Xcode

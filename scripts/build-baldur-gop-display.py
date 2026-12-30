@@ -2019,13 +2019,18 @@ extern "C" void baldur_dp_gpu_finish(uint64_t,int) __attribute__((weak_import));
 
 def main():
     device, tree, framework, _ = resolve_context()
-    gop_dir = framework / 'drivers/GopFramebuffer'
+    gop_dir = (Path(os.environ['HES_GOP_FRAMEBUFFER_DIR'])
+               if os.environ.get('HES_GOP_FRAMEBUFFER_DIR', '').strip()
+               else framework / 'drivers/GopFramebuffer')
     # The framework checkout records the pinned submodule commit as its gitlink.
     expected_gop = os.environ.get('HES_GOP_FRAMEBUFFER_REF', '').strip() or subprocess.check_output(
         ['git', '-C', str(framework), 'rev-parse', 'HEAD:drivers/GopFramebuffer'],
         text=True).strip()
-    if revision(gop_dir) != expected_gop:
-        raise SystemExit('Initialize the pinned drivers/GopFramebuffer submodule before native build')
+    actual_gop = revision(gop_dir)
+    if actual_gop != expected_gop:
+        raise SystemExit(
+            f'Initialize the pinned drivers/GopFramebuffer submodule before native build '
+            f'(dir={gop_dir} actual={actual_gop} expected={expected_gop})')
 
     records = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837'
     cpp_record_path = records / 'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'

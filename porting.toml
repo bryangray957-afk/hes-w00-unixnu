@@ -90,19 +90,19 @@ result = "Live System RAM banks and firmware reservations."
 [[area]]
 id = "storage"
 status = "implemented"
-components = []
-paths = ["docs/hardware-evidence.md", "package/HesEarlyConsole/hes_ufs_probe.c"]
-inputs = ["UFS 0x1d84000, PHY 0x1d80000, IRQ SPI 265, APPS SMMU SID 0x60; sda has 124637184 sectors of 4096 bytes."]
-configuration = ["Stage 3B.1 keeps all write storage options off (CONFIG_XNU_NATIVE_UFS=n, CONFIG_XNU_SOURCE_STORAGE=n) and enables read-only hes-ufs-probe=1."]
-procedure = ["Run RAM-only boot with hes-ufs-probe=1 and inspect HES_UFS lines on COM7 USB-C CDC-ACM console."]
-findings = ["LUN 0 GPT currently uses 64 of 64 entries (LBA 2..3), with LBA 4..5 free before sda1 (LBA 6) and 512 free sectors before backup GPT.", "Planned Stage 3B.2 layout (user-approved target, pending user backup and final confirmation before any write): expand GPT to 128 entries, shrink userdata to 300 GiB, add sda65 (unixnu ~157.9 GiB)."]
+components = ["SoftwareAES", "AppleKeyStoreState", "VerifiedRoot", "RamBlock"]
+paths = ["docs/hardware-evidence.md", "package/HesEarlyConsole/hes_ufs_probe.c", "package/BaldurUfs/**", "package/BaldurSourceStorage/**", "package/BaldurMacos27Services/**", "package/BaldurANE/**", "package/BaldurGopDisplay/**", "package/BaldurSoftMetal/**"]
+inputs = ["UFS 0x1d84000, PHY 0x1d80000, IRQ SPI 265, APPS SMMU SID 0x60; sda has 124637184 sectors of 4096 bytes.", "Stage 3B.1 Attempt #7 hardware-verified XBSTOR XBUSC1B5AAATH3 (rev 0305), WLUN 0xD0 power wake 0x33->0x11, GPT hdr crc=0xbcad7ee8, entries crc=0xe97d4297."]
+configuration = ["Stage 3B.2 Phase A enables verified-root UFS (unixnu sda65), persistent 120 GiB Data tail, SoftwareAES, AppleKeyStoreState, BaldurMacos27Services, and 1440x2304 BaldurGopDisplay/SoftMetal."]
+procedure = ["Offline LUN 0 GPT expansion audited via scripts/hes-lun0-gpt-tool.py; SHNGROOT v2 root image built locally; Stage 3B.2 kernel/trustcache/gpuaddon/data.dbr built on macos-26 CI."]
+findings = ["Stage 3B.1 Attempt #7 confirmed live LUN 0 matches extracted/0_gpt_main0.img bit-for-bit.", "Offline GPT 64->128 expansion passed SELF_AUDIT_OK (sda1..sda62 & efisp byte-identical, userdata 300.000 GiB, unixnu 157.939 GiB).", "Local IPSW OS/SystemOS/App matched profile.toml SHA-256 pins and passed verified-root.so full-block verification (SHNGROOT v2 = 16.395 GiB)."]
 completion = ["Read-only identification and GPT read match Android before any write is considered."]
-limits = ["No partition is assigned to UniXNU yet; hes_ufs_probe.c contains zero write opcodes."]
-next_action = ["Build and hardware-verify Stage 3B.1 read-only UFS probe via m4-kernel #12."]
+limits = ["ZERO UFS writes have been executed on the tablet; Phase B requires explicit user confirmation before writing GPT or sda65."]
+next_action = ["Build Stage 3B.2 kernel, trustcache, NativeSoftMetal gpuaddon, and yixin data.dbr via stage3b2-package.yml on macos-26."]
 [[area.evidence]]
 kind = "source"
 reference = "docs/hardware-evidence.md"
-result = "Live disk size agrees with the GPT backup LBA."
+result = "Live disk size agrees with the GPT backup LBA and Stage 3B.1 Attempt #7 verified UFS/GPT live."
 
 [[area]]
 id = "display"

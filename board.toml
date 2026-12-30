@@ -36,9 +36,13 @@ page_size = 4096
 include = [
   "ArmDTPlatform",
   "ArmCpu",
+  "SoftwareAES",
   "XnuPrelink",
   "DarwinBoot",
   "GopFramebuffer",
+  "AppleKeyStoreState",
+  "VerifiedRoot",
+  "RamBlock",
   "ArmSmmu4K",
 ]
 
@@ -56,6 +60,9 @@ archives = [
   "build-libpthread-kernel.py",
   "device:scripts/build-hes-early-console.py",
   "device:scripts/build-hes-usb-cdc.py",
+  "device:scripts/build-baldur-source-storage.py",
+  "device:scripts/build-baldur-macos27-services.py",
+  "device:scripts/build-baldur-gop-display.py",
 ]
 
 [kernel.prelink]
@@ -127,6 +134,13 @@ dtb_node = [{ path = "/reserved-memory/splash_region", props = [{ name = "label"
 [bootimg.image]
 kernel_compression = "none"
 
+[userdata]
+target_partition = "unixnu"
+first_lba = 83216384
+last_lba = 124619263
+lba_bytes = 4096
+data_gib = 120
+
 [payload]
 volume = "UNIXNUHES"
 # FAT volume size, not the boot image size. The packed image must fit boot_partition_max_bytes.
@@ -136,12 +150,14 @@ loader = "firmware"
 title = "UniXNU macOS (HES-W00)"
 tools = true
 panic_screen = true
-# cpus=1 for the first runs. No storage, GPU, touch, Wi-Fi or audio switches until those areas have
-# drivers. iceland and baldur both pass timebase-hz=24000000 over a 19.2 MHz counter.
+# Stage 3B.2: 8-core Oryon SMP, USB CDC, verified-root UFS (unixnu sda65),
+# persistent 120 GiB Data tail, macOS 27.3 services, and 1440x2304 GOP/SoftMetal desktop.
 kernel_args = [
   "-v",
   "serial=3",
   "debug=0x14e",
+  "kt_fixed_zones=120",
+  "-no_slto_panic",
   "cpus=8",
   "smp=1",
   "smp-gic=1",
@@ -152,7 +168,30 @@ kernel_args = [
   "window-auto=0",
   "hes-early-console=1",
   "hes-usb-cdc=2",
-  "hes-ufs-probe=1",
+  "native-source-storage=1",
+  "native-ufs-root=1",
+  "baldur-root-partition=unixnu",
+  "data-persist=2",
+  "apfs-boot-shim=1",
+  "aks=1",
+  "aks-data-identity=2",
+  "aks-keybag=1",
+  "acm_fastsim=1",
+  "no-lc=1",
+  "kc-segment-release=0",
+  "baldur-gop=1",
+  "offline-legacy-gop=1",
+  "offline-legacy-unit-scale=2",
+  "offline-legacy-validate=1",
+  "offline-legacy-transfer=1",
+  "offline-legacy-pm=1",
+  "offline-legacy-phase=4",
+  "offline-legacy-register=1",
+  "offline-legacy-cpu-present=1",
+  "fb-bgra=1",
+  "gpu-addon=1",
+  "baldur-soft-gpu=1",
+  "stderr-log=1",
   "disable-watchdogd=1",
   "ml-timeout-sched-preemption=0",
   "sched_preemption_disable_debug_mode=0",
@@ -165,12 +204,13 @@ kernel_args = [
 chip_id = "6050"
 # Supplied at build time from the environment. Never store it in this repository.
 unique_chip_id = "required"
-# 6 GiB, iceland's proven starting size on a 16 GB SM8850P. The largest hole-free bank here is
-# 0x8c0000000 + 0x33fdff000 (about 13.00 GiB). Grow only after S6 is stable.
-owned_memory_size = "0x180000000"
+# 8 GiB owned memory window inside the 13.00 GiB hole-free high DDR bank (0x8c0000000+0x33fdff000).
+owned_memory_size = "0x200000000"
 owned_memory_excluded_ranges = 64
 owned_memory_outside_ranges = 64
 loader_inputs = true
+packed_data_ramdisk = true
+persistent_data = true
 
 # No [payload.runtime]: it needs board scripts and a macOS IPSW, first used with storage.
 # No [userdata]: LUN 0 has no partition for UniXNU and its GPT entry array is full (64 of 64).

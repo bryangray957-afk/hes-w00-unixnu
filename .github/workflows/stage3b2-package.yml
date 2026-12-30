@@ -1,0 +1,308 @@
+name: stage3b2-package
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub macOS runner image"
+        type: choice
+        options: ["macos-26", "macos-15"]
+        default: "macos-26"
+      unixnu_ref:
+        description: "UniXNU/UniXNU commit or ref"
+        type: string
+        default: "114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197"
+      admin_user:
+        description: "Initial local macOS administrator short name"
+        type: string
+        default: "yixin"
+      data_gib:
+        description: "Persistent APFS Data volume size in GiB (must fit sda65 tail)"
+        type: string
+        default: "120"
+      unique_chip_id:
+        description: "Optional 16-hex platform seed (empty: secret UNIXNU_UNIQUE_CHIP_ID, else public default 0000000000000001)"
+        type: string
+        default: ""
+      allow_unencrypted_private_artifact:
+        description: "If repo is PRIVATE, upload Stage 3B.2 bundle directly"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stage3b2-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-stage3b2:
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    timeout-minutes: 180
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - name: checkout device repo
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: checkout UniXNU
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ inputs.unixnu_ref }}
+          path: UniXNU
+          submodules: recursive
+
+      - name: select Xcode
+        run: |
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: install build tools
+        run: |
+          brew install dtc mtools cmake ninja bison unifdef zstd pkgconf xz age blacktop/tap/ipsw llvm lld openssl@3
+          BISON_PREFIX=$(brew --prefix bison)
+          echo "$BISON_PREFIX/bin" >> "$GITHUB_PATH"
+          for t in clang xcodebuild make git ninja cmake dtc fdtget mformat mcopy ipsw unifdef zstd age aea; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 1; }
+          done
+
+      - name: validate inputs and platform seed
+        id: seed
+        env:
+          INPUT_SEED: ${{ inputs.unique_chip_id }}
+          SECRET_SEED: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          ADMIN_USER: ${{ inputs.admin_user }}
+          DATA_GIB: ${{ inputs.data_gib }}
+        run: |
+          SEED="${INPUT_SEED:-${SECRET_SEED:-0000000000000001}}"
+          if ! [[ "$SEED" =~ ^[0-9a-fA-F]{16}$ ]] || [[ "$SEED" =~ ^0+$ ]]; then
+            echo "unique_chip_id must be 16 nonzero hex digits" >&2
+            exit 1
+          fi
+          if ! [[ "$ADMIN_USER" =~ ^[a-z][a-z0-9_-]{0,30}$ ]]; then
+            echo "admin_user must be a valid short Unix username" >&2
+            exit 1
+          fi
+          if ! [[ "$DATA_GIB" =~ ^[1-9][0-9]*$ ]] || [ "$DATA_GIB" -gt 135 ]; then
+            echo "data_gib must be an integer in 1..135" >&2
+            exit 1
+          fi
+          echo "value=$(echo "$SEED" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: build Stage 3B.2 XNU kernel (verified-root UFS + GOP + services)
+        working-directory: UniXNU
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ steps.seed.outputs.value }}
+        run: |
+          python3 ./unixnu defconfig hes-w00_macos_defconfig -D ../device
+          python3 ./unixnu fetch
+          python3 ./unixnu ipsw fetch
+          python3 ./unixnu tree
+          python3 ./unixnu build kernel
+
+      - name: build NativeSoftMetal.bundle and NGPUADD2 gpuaddon
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/dist-stage3b2"
+          STAGE_METAL="$GITHUB_WORKSPACE/stage-softmetal"
+          mkdir -p "$OUT" "$STAGE_METAL"
+          python3 device/scripts/build-baldur-soft-metal.py --out "$STAGE_METAL"
+          python3 - "$STAGE_METAL/NativeSoftMetal.bundle" "$OUT/kernel.macho.gpuaddon" <<'PY'
+          import plistlib, struct, sys, zlib
+          from pathlib import Path
+
+          bundle = Path(sys.argv[1])
+          output = Path(sys.argv[2])
+          def pad8(data: bytes) -> bytes:
+              return data + bytes(-len(data) % 8)
+
+          files = []
+          for p in sorted(f for f in bundle.rglob("*") if f.is_file()):
+              is_bin = p.parent.name == "MacOS" or p.suffix == ".dylib"
+              mode = 0o755 if is_bin else 0o644
+              files.append(("GPUBundles/NativeSoftMetal.bundle/" + p.relative_to(bundle).as_posix(), mode, p.read_bytes()))
+
+          job = {"Label": "org.unixnu.ShaderCache.register", "RunAtLoad": False, "ProgramArguments": ["/usr/bin/true"]}
+          files.append(("Library/LaunchAgents/org.unixnu.ShaderCache.register.plist", 0o644, plistlib.dumps(job, fmt=plistlib.FMT_XML)))
+
+          body = bytearray()
+          for name, mode, data in files:
+              encoded = name.encode("utf-8") + b"\x00"
+              if len(encoded) > 160 or ".." in name.split("/") or name.startswith("/"):
+                  raise SystemExit(f"Invalid addon path: {name}")
+              packed = zlib.compress(data, 9)
+              body += struct.pack("<IIQQ", len(encoded), mode, len(data), len(packed)) + pad8(encoded) + pad8(packed)
+          blob = b"NGPUADD2" + struct.pack("<IIQ", len(files), 0, 24 + len(body)) + bytes(body)
+          output.write_bytes(blob)
+          print(f"gpuaddon written: {output} ({len(files)} entries, {len(blob)} B)")
+          PY
+
+      - name: bundle IPSW trust caches + NativeSoftMetal CDHash
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/dist-stage3b2"
+          IPSW_CACHE="out/hes-w00/ipsw/26C5035r"
+          find "$IPSW_CACHE" -maxdepth 2 -type f | sort
+          STATIC=$(ls "$IPSW_CACHE"/*141-22233-021*.trustcache | head -n 1)
+          SYSOS=$(ls "$IPSW_CACHE"/*141-22145-021*.trustcache | head -n 1)
+          APPOS=$(ls "$IPSW_CACHE"/*141-22106-021*.trustcache | head -n 1)
+          python3 scripts/bundle-ipsw-trust.py "$OUT/ipsw.trustcache" "$STATIC" "$SYSOS" "$APPOS"
+          python3 scripts/trust-append-module.py \
+            "$OUT/ipsw.trustcache" \
+            "$OUT/kernel.macho.trustcache" \
+            "$GITHUB_WORKSPACE/stage-softmetal/NativeSoftMetal.bundle/Contents/MacOS/NativeSoftMetal"
+          rm -f "$OUT/ipsw.trustcache" "$OUT/ipsw.trustcache.json"
+
+      - name: fetch OS DMG and build 120 GiB macOS Data seed (user yixin)
+        working-directory: UniXNU
+        env:
+          ADMIN_USER: ${{ inputs.admin_user }}
+          DATA_GIB: ${{ inputs.data_gib }}
+          UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/dist-stage3b2"
+          OS_DMG=$(python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from unixnu import cli as ux_cli, config as ux_config
+          from unixnu.ipsw import Ipsw
+          args = ux_cli.parser().parse_args([
+              "status", "-D", str(Path("../device").resolve()),
+              "--out", str(Path("out/hes-w00/macos-27.3-26C5035r/hes-w00_macos").resolve()),
+              "--target", "RELEASE",
+          ])
+          ctx = ux_config.Context(args)
+          dmg = Ipsw(ctx).disk_image("OS")
+          print(dmg)
+          PY
+          )
+          echo "OS_DMG=$OS_DMG"
+          PW="${UNIXNU_LAB_PASSWORD:-password}"
+          if [ -z "${UNIXNU_LAB_PASSWORD:-}" ]; then
+            echo "::warning::UNIXNU_LAB_PASSWORD unset; using temporary default password 'password' for local user '$ADMIN_USER'. Change after first login."
+          fi
+          printf '{"name":"%s","password":"%s"}\n' "$ADMIN_USER" "$PW" | \
+            sudo -E python3 scripts/make-macos-data-seed.py \
+              "$OS_DMG" \
+              "$OUT/data.dbr" \
+              --gib "$DATA_GIB" \
+              --skip-setup \
+              --user-stdin \
+              --volume-uuid "48455300-8850-4D27-9A01-26C5035F0001"
+          sudo chown "$(id -u):$(id -g)" "$OUT/data.dbr"
+          ls -lh "$OUT/data.dbr"
+
+      - name: package kernel, root-policies, ADT and manifest
+        id: pkg
+        working-directory: UniXNU
+        env:
+          SEED: ${{ steps.seed.outputs.value }}
+          IS_PRIVATE: ${{ github.event.repository.private }}
+          ALLOW_UNENC: ${{ inputs.allow_unencrypted_private_artifact }}
+        run: |
+          set -euo pipefail
+          WORK="out/hes-w00/macos-27.3-26C5035r/hes-w00_macos"
+          OUT="$GITHUB_WORKSPACE/dist-stage3b2"
+          OSS="$GITHUB_WORKSPACE/dist-oss"
+          mkdir -p "$OSS"
+
+          # Locate root-policies.bin emitted by build-baldur-source-storage.py
+          VROOT=$(find "$WORK" -name 'root-policies.bin' -type f | head -n 1 || true)
+          [ -n "$VROOT" ] || { echo "ERROR: root-policies.bin not found under $WORK" >&2; exit 1; }
+          cp -f "$VROOT" "$OUT/kernel.macho.vroot"
+
+          # Locate compiled kernel.macho
+          KERNEL_BIN=$(find "$WORK/kernel" -maxdepth 2 -name 'kernel.macho' -type f | head -n 1 || true)
+          [ -n "$KERNEL_BIN" ] || { echo "ERROR: kernel.macho not found under $WORK/kernel" >&2; exit 1; }
+
+          python3 - "$KERNEL_BIN" "$OUT" "$OSS" <<'PY'
+          import hashlib, json, lzma, os, struct, sys
+          from pathlib import Path
+
+          kpath, out_dir, oss_dir = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+          raw = kpath.read_bytes()
+          comp = bytearray(lzma.compress(raw, format=lzma.FORMAT_ALONE, preset=6))
+          comp[5:13] = struct.pack("<Q", len(raw))
+          (out_dir / "kernel.macho.lzma").write_bytes(bytes(comp))
+
+          def sha(p: Path) -> str:
+              h = hashlib.sha256()
+              with p.open("rb") as f:
+                  for c in iter(lambda: f.read(1 << 20), b""):
+                      h.update(c)
+              return h.hexdigest()
+
+          items = {}
+          for name in ("kernel.macho.lzma", "kernel.macho.vroot", "kernel.macho.trustcache", "kernel.macho.gpuaddon", "data.dbr"):
+              p = out_dir / name
+              items[name] = {"bytes": p.stat().st_size, "sha256": sha(p)}
+          manifest = {
+              "device": "hes-w00",
+              "stage": "3b2",
+              "os_profile": "macos-27.3-26C5035r",
+              "commit": os.environ.get("GITHUB_SHA", ""),
+              "data_volume_uuid": "48455300-8850-4D27-9A01-26C5035F0001",
+              "kernel_raw_bytes": len(raw),
+              "kernel_raw_sha256": hashlib.sha256(raw).hexdigest(),
+              "artifacts": items,
+          }
+          (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          (oss_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print(json.dumps(manifest, indent=2))
+          PY
+
+          find "$WORK" -name 'prelink-report.json' -exec cp -v {} "$OSS/" \;
+
+          if [ "$IS_PRIVATE" != "true" ] || [ "$ALLOW_UNENC" != "true" ]; then
+            echo "::error::Refusing to upload private Stage 3B.2 bundle in non-private repo." >&2
+            exit 1
+          fi
+          ls -lh "$OUT"
+
+      - name: upload Stage 3B.2 open-source report
+        uses: actions/upload-artifact@v4
+        with:
+          name: hes-w00-stage3b2-oss
+          path: dist-oss/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: upload Stage 3B.2 bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: hes-w00-stage3b2-bundle
+          path: dist-stage3b2/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hes-w00-stage3b2-logs
+          retention-days: 3
+          if-no-files-found: ignore
+          path: |
+            UniXNU/out/hes-w00/**/**/*.log
+            UniXNU/out/hes-w00/**/build/*/*.log

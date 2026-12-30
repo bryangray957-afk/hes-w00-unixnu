@@ -13,3 +13,6 @@
 0011-hes-macos-user-va-pmap.patch
 0012-hes-vm16k.patch
 0013-hes-ufs-ro-probe.patch
+0014-hes-source-storage-and-services-hooks.patch
+0015-hes-verified-cryptex-auth.patch
+0016-hes-softmetal-addon-and-stderr-log.patch

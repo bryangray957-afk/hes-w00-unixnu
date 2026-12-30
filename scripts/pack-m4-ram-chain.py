@@ -159,7 +159,18 @@ def inspect_adt_summary(adt_bytes: bytes) -> list[str]:
     return lines
 
 
-def generate_adt(unixnu_dir: Path, dtb_path: Path, out_adt: Path, unique_chip_id: str, work_dir: Path) -> Path:
+def generate_adt(
+    unixnu_dir: Path,
+    dtb_path: Path,
+    out_adt: Path,
+    unique_chip_id: str,
+    work_dir: Path,
+    *,
+    data: bool = False,
+    trust: bool = False,
+    addon: bool = False,
+    root_policies: bool = False,
+) -> Path:
     sys.path.insert(0, str(unixnu_dir / "scripts"))
     from unixnu import devicetree as ux_dt  # type: ignore
 
@@ -168,10 +179,10 @@ def generate_adt(unixnu_dir: Path, dtb_path: Path, out_adt: Path, unique_chip_id
         dtb_path,
         board,
         unique_chip_id=unique_chip_id,
-        data=False,
-        trust=False,
-        addon=False,
-        root_policies=False,
+        data=data,
+        trust=trust,
+        addon=addon,
+        root_policies=root_policies,
     )
     patched_adt, changed = patch_adt_aapl_phandle(raw_adt)
     out_adt.parent.mkdir(parents=True, exist_ok=True)
@@ -395,6 +406,11 @@ def main() -> int:
     ap.add_argument("--timeout", type=int, default=5, help="UniXNU menu auto-boot timeout in seconds")
     ap.add_argument("--raw-fat", action="store_true", help="Embed raw FAT32 instead of UNXNFAT1")
     ap.add_argument("--extra-args", default="", help="Extra kernel boot-args appended to board.toml args")
+    ap.add_argument("--vroot", type=Path, help="Optional VROOTB01 root-policies bundle (Payloads/kernel.macho.vroot)")
+    ap.add_argument("--trustcache", type=Path, help="Optional trustcache bundle (Payloads/kernel.macho.trustcache)")
+    ap.add_argument("--gpuaddon", type=Path, help="Optional NGPUADD2 bundle (Payloads/kernel.macho.gpuaddon)")
+    ap.add_argument("--data-ramdisk", type=Path, help="Optional Data seed (Payloads/scratch-data.img)")
+    ap.add_argument("--out-name", default="hes-chain-m4-kernel.efi", help="Output EFI filename under --out-dir")
     args = ap.parse_args()
 
     mode_count = sum([bool(args.adt_only), bool(args.phase2_smoke), bool(args.kernel)])
@@ -414,7 +430,17 @@ def main() -> int:
     work_dir.mkdir(parents=True, exist_ok=True)
 
     dtb_path = compile_dtb(out_dir / "hes-w00.dtb")
-    adt_path = generate_adt(args.unixnu.resolve(), dtb_path, out_dir / "hes-w00.adt", chip_id, work_dir)
+    adt_path = generate_adt(
+        args.unixnu.resolve(),
+        dtb_path,
+        out_dir / "hes-w00.adt",
+        chip_id,
+        work_dir,
+        data=bool(args.data_ramdisk),
+        trust=bool(args.trustcache),
+        addon=bool(args.gpuaddon),
+        root_policies=bool(args.vroot),
+    )
 
     if args.adt_only:
         manifest = {
@@ -468,7 +494,21 @@ def main() -> int:
         boot_args = (boot_args + " " + args.extra_args.strip()).strip()
     print(f"[*] kernel boot-args ({len(boot_args)} B): {boot_args}")
 
-    needed_mib = int(math.ceil((kernel_in.stat().st_size + adt_path.stat().st_size) / (1024 * 1024))) + 12
+    extra_files: dict[str, Path] = {}
+    for flag_val, dest_name in (
+        (args.vroot, "kernel.macho.vroot"),
+        (args.trustcache, "kernel.macho.trustcache"),
+        (args.gpuaddon, "kernel.macho.gpuaddon"),
+        (args.data_ramdisk, "scratch-data.img"),
+    ):
+        if flag_val is not None:
+            p = flag_val.resolve()
+            if not p.is_file():
+                raise SystemExit(f"ERROR: missing payload input for {dest_name}: {p}")
+            extra_files[dest_name] = p
+
+    total_payload_bytes = kernel_in.stat().st_size + adt_path.stat().st_size + sum(p.stat().st_size for p in extra_files.values())
+    needed_mib = int(math.ceil(total_payload_bytes / (1024 * 1024))) + 16
     payload_mib = max(36, args.payload_mib, needed_mib)
     smp_remove = {"smp=1", "smp-gic=1", "armcpu-self-ipi=1", "armcpu-edge=1"}
     fallback_tokens: list[str] = []
@@ -519,14 +559,16 @@ def main() -> int:
         'action = "shutdown"',
         "",
     ])
-    fat_path = work_dir / "hes-m4-kernel.fat32"
-    build_fat32_image(fat_path, payload_mib, toml_text, {
+    fat_files = {
         "kernel.macho": kernel_in,
         "kernel.macho.adt": adt_path,
-    })
+        **extra_files,
+    }
+    fat_path = work_dir / "hes-m4-kernel.fat32"
+    build_fat32_image(fat_path, payload_mib, toml_text, fat_files)
     verify_fat_kernel_magic(fat_path, work_dir)
     payload_path = fat_path if args.raw_fat else pack_unxnfat1(fat_path, work_dir / "hes-m4-kernel.unxnfat1")
-    out_efi = out_dir / "hes-chain-m4-kernel.efi"
+    out_efi = out_dir / args.out_name
     build_chain_p2_efi(fd_path, payload_path, out_efi, work_dir)
     manifest = {
         "mode": "kernel",

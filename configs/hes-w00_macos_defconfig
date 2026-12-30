@@ -16,21 +16,22 @@ CONFIG_XNU_NATIVE_PAN=y
 # Enabled by patches/xnu-12377/0012-hes-vm16k.patch (-DHES_W00_VM16K=1) and --page-size=16384.
 CONFIG_XNU_ARM64_16K_PAGES=n
 CONFIG_XNU_NATIVE_CS_HASH_CACHE=n
-CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/hes-early-console/libHesEarlyConsole.a -Wl,-force_load,{tree}/build/hes-usb-cdc/libHesUsbCdc.a"
-CONFIG_XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -DXNU_HES_EARLY_CONSOLE=1 -DXNU_HES_USB_CDC=1 -DXNU_HES_UFS_PROBE=1 -DHES_W00_VM16K=1"
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/hes-early-console/libHesEarlyConsole.a -Wl,-force_load,{tree}/build/hes-usb-cdc/libHesUsbCdc.a -Wl,-force_load,{tree}/build/baldur-source-storage/libBaldurSourceStorage.a -Wl,-force_load,{tree}/build/baldur-macos27-services/libBaldurMacos27Services.a -Wl,-force_load,{tree}/build/native-legacy-display/libNativeLegacyDisplay.late.a"
+CONFIG_XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -DXNU_HES_EARLY_CONSOLE=1 -DXNU_HES_USB_CDC=1 -DXNU_HES_UFS_PROBE=1 -DHES_W00_VM16K=1 -DXNU_BALDUR_SOURCE_STORAGE=1 -DXNU_BALDUR_OWNER_AUTH_OPEN=1 -DXNU_BALDUR_MACOS27_SERVICES=1"
 
-# --- Storage: off, so Stage 2 kernels cannot touch UFS ----------------------------------------
+# --- Storage: Stage 3B.2 verified-root UFS + persistent Data (only unixnu sda65) ------------
 CONFIG_XNU_NATIVE_UFS=n
-CONFIG_XNU_SOURCE_STORAGE=n
-CONFIG_XNU_NATIVE_RAM_BLOCK=n
+CONFIG_XNU_SOURCE_STORAGE=y
+CONFIG_XNU_NATIVE_RAM_BLOCK=y
 CONFIG_XNU_VERIFIED_ROOT_PROBE=n
-CONFIG_XNU_OWNER_ROOT_AUDIT=n
-CONFIG_XNU_OWNER_ROOT_TRUST=n
-CONFIG_XNU_OWNER_CACHE_MOUNT=n
-CONFIG_XNU_OWNER_CACHE_STARTUP=n
-CONFIG_XNU_OWNER_BOOT_MANIFEST=n
-CONFIG_XNU_OWNER_DATA_MOUNT=n
-CONFIG_XNU_OWNER_UNION_SYSTEMOS=n
+CONFIG_XNU_OWNER_ROOT_AUDIT=y
+CONFIG_XNU_OWNER_ROOT_TRUST=y
+CONFIG_XNU_OWNER_CACHE_MOUNT=y
+CONFIG_XNU_OWNER_CACHE_STARTUP=y
+CONFIG_XNU_OWNER_BOOT_MANIFEST=y
+CONFIG_XNU_OWNER_DATA_MOUNT=y
+CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
+CONFIG_XNU_OWNER_DATA_VOLUME_UUID="48455300-8850-4D27-9A01-26C5035F0001"
 
 # --- Display and GPU --------------------------------------------------------------------------
 # HesEarlyConsole owns the Write-Combine 0xfc800000 (1440x2304) panel console in Stage 2.

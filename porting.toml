@@ -9,7 +9,7 @@ schema_version = 1
 name = "hes-w00"
 soc = "SM8850P"
 os_profile = "macos-27.3-26C5035r"
-summary = "Honor WIN Tablet (HES-W00, SM8850P, 16 GB + 512 GB). Stage 1.5B (Phase 1 UEFI), Phase 2 Smoke, Stage 2B (XNU 12377), Stage 3A (8-core Oryon SMP + DWC3 USB CDC-ACM), Stage 3B.2 (dual-boot verified-root UFS unixnu sda65 + persistent 120 GiB Data + GOP macOS 27.3 desktop), and Stage 4A (Adreno 840v2 hardware GPU Metal desktop via BaldurA840 + NativeAdrenoMetal + Turnip A840v2) are all hardware-verified on live HES-W00."
+summary = "Honor WIN Tablet (HES-W00, SM8850P, 16 GB + 512 GB). Stage 1.5B (Phase 1 UEFI), Phase 2 Smoke, Stage 2B (XNU 12377), Stage 3A (8-core Oryon SMP + DWC3 USB CDC-ACM), Stage 3B.2 (dual-boot verified-root UFS unixnu sda65 + persistent 120 GiB Data + GOP macOS 27.3 desktop), Stage 4A (Adreno 840v2 hardware GPU Metal desktop), Stage 4B (native DPU 13.0 command-mode OLED + INTID 115 VBlank IRQ + 14-bit DCS backlight), and Stage 4C.1 (clean-room THESCI1500 multitouch over QcomGeniSpi SE-DMA) are all hardware-verified on live HES-W00."
 
 [[area]]
 id = "configuration"
@@ -129,16 +129,16 @@ revision = "d287a9b16f51b1983fd732097d1a6f07efea2d82"
 
 [[area]]
 id = "input"
-status = "implemented"
+status = "device-verified"
 components = ["QcomGeniSpi"]
 paths = ["docs/hardware-evidence.md", "firmware/Platforms/Honor/hes-w00Pkg/Drivers/HesButtonsDxe/**", "package/HesTouch/**", "scripts/build-hes-touch.py", "scripts/hid-device-26C5035r.json", "tests/test_hes_touch_proto.c"]
 inputs = ["Buttons: VolUp TLMM GPIO 101 active-low; VolDown/Power PMK8850 PON SPMI PPID 0x013.", "honor_thp on spi2.0 (a88000.spi); reset 13, irq 158 (TLMM summary INTID 240), cs 43; rails L4B_E0 1800 mV and L14B_E0 3200 mV; SMMU stream 0xA3.", "Haptics: two aw8693x at 0x5a (right) and 0x5b (left)."]
-configuration = ["HesButtonsDxe wired to SimpleTextInput(Ex) ConIn in Phase 1 UEFI.", "Stage 4C.1 adds libHesTouch.a (QcomGeniSpi SE-DMA behind the apps SMMU, host-side contact tracking, IOHIDDevice bridge). hes-touch selects 0 off, 1 identify only (default), 2 decode and track, 3 HID input; hes-touch-wake=1 and hes-touch-orient=0."]
-procedure = ["Navigate and confirm Phase 1 UniXNU menu entries using physical VolUp, VolDown, and Power keys.", "Host-test HesTouchProto.c and HesTouchTrack.c with ASan and UBSan via tests/test_hes_touch_proto.c, then boot with hes-touch=1, 2 and 3 in that order and read hw.baldur_touch_status."]
-findings = ["Stage 1.5B confirmed HesButtonsDxe (VolUp GPIO 101 + PMK8850 PPID 0x013) works out of the box on HES-W00.", "THESCI1500 sends raw capacitance matrices, not coordinates: 28x44 mutual cells in two banks plus 72 self lines, checksummed frames of up to 8192 bytes. The host computes up to 10 contacts.", "SE2 needs DMA: hes-ref saw a permanent FIFO timeout with IF_DISABLE=1.", "wuji's AW8693x code is the closest source for haptics."]
+configuration = ["HesButtonsDxe wired to SimpleTextInput(Ex) ConIn in Phase 1 UEFI.", "Stage 4C.1 adds libHesTouch.a (QcomGeniSpi SE-DMA behind the apps SMMU, host-side contact tracking with unconditional 8-frame warmup and row/column median CMR, IOHIDDevice bridge). board.toml defaults to hes-touch=3, hes-touch-wake=1, and hes-touch-orient=0."]
+procedure = ["Navigate and confirm Phase 1 UniXNU menu entries using physical VolUp, VolDown, and Power keys.", "Host-test HesTouchProto.c and HesTouchTrack.c with ASan and UBSan via tests/test_hes_touch_proto.c, then boot with hes-touch=1, 2 and 3 in sequence and verify live touch response."]
+findings = ["Stage 1.5B confirmed HesButtonsDxe (VolUp GPIO 101 + PMK8850 PPID 0x013) works out of the box on HES-W00.", "THESCI1500 sends raw capacitance matrices, not coordinates: 28x44 mutual cells in two banks plus 72 self lines, checksummed frames of up to 8192 bytes. The host computes up to 10 contacts.", "SE2 needs DMA: hes-ref saw a permanent FIFO timeout with IF_DISABLE=1.", "Stage 4C.1 Boot #1 (hes-touch=1, commit 001b7b4) hardware-verified MMIO/clocks/pads/RPMh rails, Apps SMMU SE-DMA (cb=2 smr=5 fsr=0), and THESCI1500 variant=2 (frame=0x10474 cmd=0x10274 info=ok).", "Stage 4C.1 Boot #2 (hes-touch=2) verified mailbox start, GPIO158 falling-edge IRQ on shared INTID 240 (rc=0x0, zero storm), and first frame (3310 bytes, 7 blocks, irq=1).", "Stage 4C.1 Boot #4 (hes-touch=3, commit aed6aba with unconditional 8-frame warmup, row/column CMR, 600/300 thresholds, and self-cap wide-burst guard) hardware-verified live portrait multitouch: base=8/1, noise 27..34 vs peak 667, frames=859/859 irq=859 bad=0 bus=0, first contact (7746, 36042), AppleUserHIDEventDriver ok, user-confirmed working touch.", "wuji's AW8693x code is the closest source for haptics."]
 completion = ["Stable multitouch, buttons and haptics."]
-limits = ["The macOS touch driver has not run on hardware. The SMMU context choice, the RPMh rail votes, wake by touch and the tracking thresholds are unproven.", "macOS has no physical button or haptics driver yet."]
-next_action = ["Boot with hes-touch=1 and check for a valid version record while storage, USB and display stay unaffected; then raise hes-touch to 2 and 3."]
+limits = ["Landscape touch (xnu-t3-land-120), 20-cycle dark-screen wake/sleep gate, and corner/10-finger calibration checks remain pending.", "Slight gray flicker was observed while dragging icons on dpu-scanout=2 @ 240Hz (A/B test with dpu-scanout=1 @ 120Hz queued).", "macOS has no physical button or haptics driver yet."]
+next_action = ["A/B verify anti-flicker dpu-scanout=1 @ 120Hz and landscape xnu-t3-land-120, then move on to Stage 4C.2 (WCN7850 Wi-Fi/BT/audio) or guarded direct scanout."]
 [[area.evidence]]
 kind = "source"
 reference = "firmware/Platforms/Honor/hes-w00Pkg/Drivers/HesButtonsDxe/HesButtonsDxe.c"
@@ -148,9 +148,11 @@ kind = "source"
 reference = "docs/hardware-evidence.md"
 result = "Stage 1.5B button confirmation and live SPI/I2C peripheral inventory."
 [[area.evidence]]
-kind = "source"
-reference = "package/HesTouch/HesTouchBoard.cpp"
-result = "THESCI1500 touch driver source; not yet run on hardware."
+kind = "device"
+reference = "docs/hardware-evidence.md"
+result = "Stage 4C.1 Boot #4 (hes-touch=3): clean-room THESCI1500 multitouch live on macOS 27.3 desktop — SE-DMA cb=2 smr=5 (fsr=0 recov=0), variant=2 frame=0x10474 cmd=0x10274 info=ok, GPIO158 IRQ rc=0x0, frames=859/859 irq=859 bad=0 bus=0, base=8/1, noise 27..34 vs touch peak 667, first contact (7746, 36042), AppleUserHIDEventDriver ok, zero panics/faults, user-confirmed working touch."
+command = "efi -cs /tmp/hes-chain-stage4c-touch-l3-v2.efi"
+revision = "aed6aba5f84c52a7dec8019e07cf88d98c780e90"
 
 [[area]]
 id = "gpu"

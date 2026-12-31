@@ -217,11 +217,11 @@ hes_wcn_bhie_vectors(uint8_t *dst, size_t cap, uint64_t dma, uint64_t image_byte
 }
 
 static size_t
-qrtr_bytes(const struct hes_wcn_qrtr *p)
+qrtr_bytes(const struct hes_wcn_qrtr *p, size_t header)
 {
 	if (p->type < HES_QRTR_DATA || p->type > HES_QRTR_DEL_LOOKUP || !p->len ||
-	    p->len > UINT32_MAX - HES_QRTR_HEADER_BYTES - 3U ||
-	    p->len > SIZE_MAX - HES_QRTR_HEADER_BYTES - 3U)
+	    p->len > UINT32_MAX - header - 3U ||
+	    p->len > SIZE_MAX - header - 3U)
 		return 0;
 	if (p->type != HES_QRTR_DATA && p->type != HES_QRTR_RESUME_TX &&
 	    p->dst_port != HES_QRTR_CTRL_PORT)
@@ -229,7 +229,7 @@ qrtr_bytes(const struct hes_wcn_qrtr *p)
 	if ((p->type == HES_QRTR_NEW_SERVER || p->type == HES_QRTR_RESUME_TX) &&
 	    p->len < 20)
 		return 0;
-	return HES_QRTR_HEADER_BYTES + ((p->len + 3U) & ~(size_t)3U);
+	return header + ((p->len + 3U) & ~(size_t)3U);
 }
 
 size_t
@@ -237,7 +237,7 @@ hes_wcn_qrtr_encode(uint8_t *dst, size_t cap, const struct hes_wcn_qrtr *pkt)
 {
 	if (!dst || !pkt || !pkt->payload)
 		return 0;
-	size_t total = qrtr_bytes(pkt);
+	size_t total = qrtr_bytes(pkt, HES_QRTR_HEADER_BYTES);
 	if (!total || cap < total)
 		return 0;
 
@@ -261,18 +261,44 @@ hes_wcn_qrtr_encode(uint8_t *dst, size_t cap, const struct hes_wcn_qrtr *pkt)
 bool
 hes_wcn_qrtr_decode(const uint8_t *src, size_t len, struct hes_wcn_qrtr *out)
 {
-	if (!src || !out || len < HES_QRTR_HEADER_BYTES || get32(src) != 1 ||
-	    get32(src + 16) > 1 || get32(src + 20) > len - HES_QRTR_HEADER_BYTES)
+	if (!src || !out || !len || (len & 3U))
 		return false;
-	struct hes_wcn_qrtr p = {
-		.type = get32(src + 4),
-		.src_node = get32(src + 8), .src_port = get32(src + 12),
-		.confirm_rx = get32(src + 16) != 0, .len = get32(src + 20),
-		.dst_node = get32(src + 24), .dst_port = get32(src + 28),
-		.payload = src + HES_QRTR_HEADER_BYTES
-	};
-	if (qrtr_bytes(&p) != len)
+	struct hes_wcn_qrtr p = {0};
+	size_t header;
+	if (src[0] == 1) {
+		header = HES_QRTR_HEADER_BYTES;
+		if (len < header || get32(src) != 1 || get32(src + 16) > 1)
+			return false;
+		p.type = get32(src + 4);
+		p.src_node = get32(src + 8);
+		p.src_port = get32(src + 12);
+		p.confirm_rx = get32(src + 16) != 0;
+		p.len = get32(src + 20);
+		p.dst_node = get32(src + 24);
+		p.dst_port = get32(src + 28);
+	} else if (src[0] == 3) {
+		if (len < HES_QRTR_V2_HEADER_BYTES)
+			return false;
+		header = HES_QRTR_V2_HEADER_BYTES + src[3];
+		p.type = src[1];
+		p.confirm_rx = (src[2] & 1U) != 0;
+		p.len = get32(src + 4);
+		p.src_node = get16(src + 8);
+		p.src_port = get16(src + 10);
+		p.dst_node = get16(src + 12);
+		p.dst_port = get16(src + 14);
+		if (p.src_port == (uint16_t)HES_QRTR_CTRL_PORT)
+			p.src_port = HES_QRTR_CTRL_PORT;
+		if (p.dst_port == (uint16_t)HES_QRTR_CTRL_PORT)
+			p.dst_port = HES_QRTR_CTRL_PORT;
+	} else {
 		return false;
+	}
+	if (p.dst_port == 0xffffU)
+		p.dst_port = HES_QRTR_CTRL_PORT;
+	if (header > len || p.len > len - header || qrtr_bytes(&p, header) != len)
+		return false;
+	p.payload = src + header;
 	*out = p;
 	return true;
 }

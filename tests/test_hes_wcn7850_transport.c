@@ -32,6 +32,7 @@ struct device {
 	uint64_t now, rx_slot, rx_dma;
 	uint16_t rx_cap;
 	bool rx_posted;
+	unsigned wire_format; /* 0: v1, 1: compact, 2: legacy destination, 3: mixed */
 	enum fault fault;
 };
 
@@ -74,6 +75,25 @@ static struct datagram packet(uint32_t type, uint32_t src_port, uint32_t dst_por
 static void enqueue(struct device *d, struct datagram p)
 {
 	assert(d->qwrite - d->qread < 8);
+	unsigned format = d->wire_format;
+	if (format == 3) format = d->qwrite % 3;
+	if (format == 1) {
+		/* Convert the independently built v1 fixture to a compact header.
+		 * Use four opaque extension bytes; host TX remains v1. */
+		struct datagram compact = {.bytes = p.bytes - 12};
+		compact.data[0] = 3; compact.data[1] = (uint8_t)get32(p.data + 4);
+		compact.data[2] = (uint8_t)get32(p.data + 16); compact.data[3] = 4;
+		put32(compact.data + 4, get32(p.data + 20));
+		put16(compact.data + 8, (uint16_t)get32(p.data + 8));
+		put16(compact.data + 10, (uint16_t)get32(p.data + 12));
+		put16(compact.data + 12, (uint16_t)get32(p.data + 24));
+		put16(compact.data + 14, (uint16_t)get32(p.data + 28));
+		memset(compact.data + 16, 0xa5, 4);
+		memcpy(compact.data + 20, p.data + 32, p.bytes - 32);
+		p = compact;
+	} else if (format == 2 && get32(p.data + 28) == HES_QRTR_CTRL_PORT) {
+		put32(p.data + 28, 0xffff);
+	}
 	d->queue[d->qwrite++ % 8] = p;
 }
 static struct datagram server(uint32_t type, uint32_t service)
@@ -298,6 +318,21 @@ static void test_end_to_end(void)
 	cleanup(&d);
 }
 
+static void test_wire_formats(void)
+{
+	for (unsigned format = 1; format <= 3; ++format) {
+		struct device d; setup(&d, NORMAL, HES_WLFW_BDF_BYTES * 140 + 17);
+		d.wire_format = format;
+		size_t n = hes_wcn_transport_open(&d.transport, &d.client);
+		assert(n && handshake(&d, n));
+		assert(d.requests == 146 && d.resumes == 2 * d.requests && d.hellos == 2);
+		assert(!d.transport.failed && d.rt.qmi.phase == HES_WLFW_DONE &&
+		       d.rt.qmi.acknowledged == d.client.bdf_size);
+		cleanup(&d);
+	}
+	puts("WCN transport: compact, legacy and mixed RX handshakes passed (146 requests each)");
+}
+
 static void rejected_event(struct device *d, enum hes_wcn_ring_id er, uint64_t producer_ptr,
                              const uint8_t *ev, size_t bytes)
 {
@@ -434,7 +469,8 @@ static void test_faults(void)
 
 int main(void)
 {
-	test_layout(); test_init_validation(); test_completion_validation(); test_end_to_end(); test_faults();
+	test_layout(); test_init_validation(); test_completion_validation(); test_end_to_end();
+	test_wire_formats(); test_faults();
 	puts("WCN transport: production DMA, EE, START_CH, dual events, HELLO, RESUME_TX, WLFW and wraparound passed");
 	return 0;
 }

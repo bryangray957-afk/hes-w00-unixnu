@@ -301,6 +301,72 @@ test_qrtr(void)
 }
 
 static void
+test_qrtr_compact(void)
+{
+	/* Independent compact-header wire fixture, including opaque extensions,
+	 * unknown flag bits, unaligned input and nonzero payload padding. */
+	const uint8_t wire[] = {
+		3,1,0xa1,4, 3,0,0,0, 7,0,1,0x40, 1,0,0,0x40,
+		0x91,0x82,0x73,0x64, 5,9,11,0xff
+	};
+	uint8_t bytes[320], *p = bytes + 1;
+	memcpy(p, wire, sizeof(wire));
+	struct hes_wcn_qrtr decoded;
+	assert(hes_wcn_qrtr_decode(p, sizeof(wire), &decoded));
+	assert(decoded.type == HES_QRTR_DATA && decoded.src_node == 7 &&
+	       decoded.src_port == 0x4001 && decoded.dst_node == 1 &&
+	       decoded.dst_port == 0x4000 && decoded.confirm_rx && decoded.len == 3 &&
+	       decoded.payload == p + 20 && !memcmp(decoded.payload, wire + 20, 3));
+	struct hes_wcn_qrtr before = decoded;
+	for (size_t n = 0; n < sizeof(wire); ++n) {
+		assert(!hes_wcn_qrtr_decode(p, n, &decoded));
+		assert(!memcmp(&decoded, &before, sizeof(decoded)));
+	}
+	const unsigned offsets[] = {0, 1, 3, 4};
+	for (size_t i = 0; i < COUNT(offsets); ++i) {
+		p[offsets[i]] = 0xff;
+		assert(!hes_wcn_qrtr_decode(p, sizeof(wire), &decoded));
+		assert(!memcmp(&decoded, &before, sizeof(decoded)));
+		memcpy(p, wire, sizeof(wire));
+	}
+	p[0] = 2; /* The compact format uses wire version 3, not 2. */
+	assert(!hes_wcn_qrtr_decode(p, sizeof(wire), &decoded));
+	memcpy(p, wire, sizeof(wire));
+	memset(p + 4, 0xff, 4);
+	assert(!hes_wcn_qrtr_decode(p, sizeof(wire), &decoded));
+	/* Every representable extension length: only aligned, complete headers
+	 * plus exactly one padded payload are accepted. No extension is parsed. */
+	for (unsigned n = 0; n <= 255; ++n) {
+		memcpy(p, wire, 16); p[3] = (uint8_t)n;
+		memset(p + 16, 0xa5, n); memcpy(p + 16 + n, wire + 20, 4);
+		assert(hes_wcn_qrtr_decode(p, 20 + n, &decoded) == !(n & 3U));
+		if (!(n & 3U)) {
+			assert(decoded.payload == p + 16 + n && decoded.len == 3);
+			assert(!memcmp(decoded.payload, wire + 20, 3));
+		}
+	}
+	/* Compact control ports are widened; a legacy destination is accepted
+	 * in either format. Source 0xffff remains an ordinary source port. */
+	const uint8_t hello[] = {
+		3,2,0,0, 20,0,0,0, 7,0,0xfe,0xff, 1,0,0xff,0xff,
+		2,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0
+	};
+	memcpy(p, hello, sizeof(hello));
+	assert(hes_wcn_qrtr_decode(p, sizeof(hello), &decoded));
+	assert(decoded.src_port == HES_QRTR_CTRL_PORT && decoded.dst_port == HES_QRTR_CTRL_PORT);
+	p[14] = 0xfe;
+	assert(hes_wcn_qrtr_decode(p, sizeof(hello), &decoded) && decoded.dst_port == HES_QRTR_CTRL_PORT);
+	p[10] = 0xff;
+	assert(hes_wcn_qrtr_decode(p, sizeof(hello), &decoded) && decoded.src_port == 0xffff);
+	uint8_t v1[52];
+	decoded.src_port = HES_QRTR_CTRL_PORT;
+	assert(hes_wcn_qrtr_encode(v1, sizeof(v1), &decoded) == sizeof(v1));
+	v1[28] = 0xff; v1[29] = 0xff; v1[30] = 0; v1[31] = 0;
+	assert(hes_wcn_qrtr_decode(v1, sizeof(v1), &decoded) && decoded.dst_port == HES_QRTR_CTRL_PORT);
+	puts("WCN QRTR: v1/v2 wire fixtures, 256 extension lengths and control ports passed");
+}
+
+static void
 test_h4(void)
 {
 	static const struct {
@@ -1292,6 +1358,7 @@ main(void)
 	test_mhi_records();
 	test_boot();
 	test_qrtr();
+	test_qrtr_compact();
 	test_h4();
 #ifdef HES_TEST_DRIVERS
 	test_drivers();

@@ -6,7 +6,7 @@ on:
       runner:
         description: "GitHub macOS runner image"
         type: choice
-        options: ["macos-26", "macos-15"]
+        options: ["macos-26", "macos-15", "macos-14"]
         default: "macos-26"
       unixnu_ref:
         description: "UniXNU/UniXNU commit or ref"
@@ -24,6 +24,10 @@ on:
         description: "Also build NativeAdrenoMetal/Turnip addon (disable when only rebuilding kernel)"
         type: boolean
         default: true
+      artifact_pubkey_b64:
+        description: "Base64 DER RSA public key (SPKI) for encrypting artifacts on public repos"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -122,6 +126,27 @@ jobs:
             command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 1; }
           done
 
+      - name: validate artifact encryption policy early
+        env:
+          IS_PRIVATE: ${{ github.event.repository.private }}
+          ALLOW_UNENC: ${{ inputs.allow_unencrypted_private_artifact }}
+          PUBKEY_B64: ${{ inputs.artifact_pubkey_b64 }}
+        run: |
+          set -euo pipefail
+          if [ "$IS_PRIVATE" = "true" ] && [ "$ALLOW_UNENC" = "true" ] && [ -z "$PUBKEY_B64" ]; then
+            echo "Private repo with allow_unencrypted_private_artifact=true; skipping encryption."
+            exit 0
+          fi
+          if [ -z "$PUBKEY_B64" ]; then
+            echo "::error::Refusing to upload unencrypted Stage 4A kernel in public repo; pass artifact_pubkey_b64." >&2
+            exit 1
+          fi
+          OSSL="$(brew --prefix openssl@3)/bin/openssl"
+          printf '%s' "$PUBKEY_B64" | base64 --decode > /tmp/hes-pub-check.der
+          "$OSSL" pkey -pubin -inform DER -in /tmp/hes-pub-check.der -noout
+          rm -f /tmp/hes-pub-check.der
+          echo "Public-key SPKI validated with OpenSSL 3."
+
       - name: resolve platform seed
         id: seed
         env:
@@ -152,28 +177,41 @@ jobs:
           SEED: ${{ steps.seed.outputs.value }}
           IS_PRIVATE: ${{ github.event.repository.private }}
           ALLOW_UNENC: ${{ inputs.allow_unencrypted_private_artifact }}
+          PUBKEY_B64: ${{ inputs.artifact_pubkey_b64 }}
         run: |
           set -euo pipefail
           WORK="out/hes-w00/macos-27.3-26C5035r/hes-w00_macos"
           OUT="$GITHUB_WORKSPACE/dist-kernel"
           mkdir -p "$OUT"
 
-          if [ "$IS_PRIVATE" != "true" ] || [ "$ALLOW_UNENC" != "true" ]; then
-            echo "::error::Refusing to upload private Stage 4A kernel in non-private repo." >&2
+          ENCRYPT="true"
+          if [ "$IS_PRIVATE" = "true" ] && [ "$ALLOW_UNENC" = "true" ] && [ -z "$PUBKEY_B64" ]; then
+            ENCRYPT="false"
+          fi
+          if [ "$ENCRYPT" = "true" ] && [ -z "$PUBKEY_B64" ]; then
+            echo "::error::Refusing to upload unencrypted Stage 4A kernel in public repo; pass artifact_pubkey_b64." >&2
             exit 1
+          fi
+
+          if [ "$ENCRYPT" = "true" ]; then
+            STAGE="$RUNNER_TEMP/hes-stage4a-kernel"
+            rm -rf "$STAGE"
+            mkdir -p "$STAGE"
+          else
+            STAGE="$OUT"
           fi
 
           python3 ../device/scripts/pack-m4-ram-chain.py \
             --adt-only \
             --unixnu "$PWD" \
             --unique-chip-id "$SEED" \
-            --out-dir "$OUT"
+            --out-dir "$STAGE"
 
-          find "$WORK" -name 'prelink-report.json' -exec cp -v {} "$OUT/" \;
+          find "$WORK" -name 'prelink-report.json' -exec cp -v {} "$STAGE/" \;
           KERNEL_BIN=$(find "$WORK/kernel" -maxdepth 2 -name 'kernel.macho' -type f | head -n 1 || true)
           [ -n "$KERNEL_BIN" ] || { echo "ERROR: kernel.macho not found under $WORK/kernel" >&2; exit 1; }
 
-          python3 - "$KERNEL_BIN" "$OUT" <<'PY'
+          python3 - "$KERNEL_BIN" "$STAGE" <<'PY'
           import hashlib, json, lzma, os, struct, sys
           from pathlib import Path
 
@@ -197,6 +235,18 @@ jobs:
           (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
           print(json.dumps(manifest, indent=2))
           PY
+
+          if [ "$ENCRYPT" = "true" ]; then
+            OSSL="$(brew --prefix openssl@3)/bin/openssl"
+            printf '%s' "$PUBKEY_B64" | base64 --decode > "$RUNNER_TEMP/pub.der"
+            "$OSSL" pkey -pubin -inform DER -in "$RUNNER_TEMP/pub.der" -noout
+            "$OSSL" rand -hex 32 > "$RUNNER_TEMP/sym.key"
+            tar -C "$STAGE" -cf - . | "$OSSL" enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass file:"$RUNNER_TEMP/sym.key" -out "$OUT/stage4a-kernel.tar.enc"
+            "$OSSL" pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub.der" -keyform DER -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/sym.key" -out "$OUT/sym.key.enc"
+            cp "$STAGE/manifest.json" "$OUT/manifest.json"
+            rm -rf "$STAGE" "$RUNNER_TEMP/sym.key" "$RUNNER_TEMP/pub.der"
+            shasum -a 256 "$OUT/stage4a-kernel.tar.enc" "$OUT/sym.key.enc" "$OUT/manifest.json"
+          fi
 
       - name: upload Stage 4A kernel artifact
         uses: actions/upload-artifact@v4

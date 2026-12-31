@@ -26,7 +26,9 @@ tests/test_hes_wcn7850_transport.c 直接调用生产 Fw/Transport/QMI 代码。
 - 39组启动、事件、传输、门铃和时钟故障，以及陈旧事务后正确回复、负面 QMI 回复。错误后的再次调用不再发门铃。
 - 额外覆盖 DMA 布局边界和修改拒绝、初始化失败不改输出/内存、100次控制通知和600次数据完成，逐项检查错误事件不改变运行时。
 - 既有无线协议/SMMU/UART/蓝牙测试仍通过。
-- checks.yml 已加入新测试；build-hes-wireless.py 已加入新对象。GitHub 完整内核结果另行记录，主机绿灯不等于内核编译或实机绿灯。
+- checks.yml 已加入新测试；build-hes-wireless.py 已加入新对象。完整 macOS 内核 #41 及检查 #71/#72 全部成功，日志已审阅，见 BUILD_41_CI_20270101.md；仍无实机绿灯。
+
+- 额外9组直接执行生产 Stage.cpp 的主机测试通过，覆盖申请、清理和 StageBoot 失败，见 BUILD_41_CI_20270101.md。
 
 ## 仍缺什么
 

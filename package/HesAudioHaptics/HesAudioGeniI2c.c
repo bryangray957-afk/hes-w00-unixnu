@@ -113,9 +113,12 @@ static enum hes_geni_result command(const struct hes_geni_i2c *io, uint32_t addr
 
 	uint32_t sent = 0, irq = 0;
 	enum hes_geni_result rc = HES_GENI_TIMEOUT;
-	for (unsigned tick = 0; tick < POLL_LIMIT; ++tick) {
+	/* A 60 ms RTP payload needs ~13 ms on the inherited 1 MHz bus.
+	 * Keep the original poll budget for short transfers and all selectors. */
+	const uint32_t limit = len > 288U ? POLL_LIMIT + (len - 288U) * 10U : POLL_LIMIT;
+	for (unsigned tick = 0; tick < limit; ++tick) {
 		irq = io->read32(ctx, GENI_M_IRQ_STATUS);
-		rc = hes_geni_i2c_decode_irq(irq, tick + 1U == POLL_LIMIT);
+		rc = hes_geni_i2c_decode_irq(irq, tick + 1U == limit);
 		if (rc == HES_GENI_DONE) {
 			if (sent != tx_len)
 				rc = HES_GENI_TX_FIFO_UNDERRUN;
@@ -190,15 +193,16 @@ enum hes_geni_result hes_geni_aw_chip_id(const struct hes_geni_i2c *io,
 	return rc;
 }
 
-/* AW8693X v1.4. Use finite single-channel RTP so no inherited RAM slot,
+/* AW8693X v1.4. Use finite unicast RTP so no inherited RAM slot,
  * loop count or host timer determines the amount of drive data. */
 enum {
 	AW_RTPCFG1 = 0x2D, AW_RTPCFG2 = 0x2E, AW_RTPDATA = 0x32,
 	AW_SYSCTRL2 = 0x44, AW_SYSCTRL3 = 0x45, AW_SYSCTRL4 = 0x46,
 	AW_SYSCTRL5 = 0x47, AW_PWMCFG1 = 0x48,
-	AW_SAMPLES = 288, AW_DURATION_MS = 12, AW_GAIN = 0x10,
-	AW_WATCHDOG_US = 24000
+	AW_MAX_SAMPLES = HES_AW_DURATION_MAX_MS * (HES_AW_SAMPLE_RATE_HZ / 1000U),
+	AW_DURATION_MS = 12, AW_GAIN = 0x10, AW_MARGIN_US = 12000
 };
+_Static_assert(AW_MAX_SAMPLES <= 2048, "one burst must fit the qualified FIFO");
 
 static bool status(const struct hes_geni_i2c *io, struct hes_aw_snapshot *s)
 {
@@ -213,7 +217,7 @@ static bool drive_ready(const struct hes_geni_i2c *io, const struct hes_aw_snaps
 	/* Bypass only. Codes 0..5 select 6 V, then steps are 250 mV. */
 	const uint32_t vref = s->playcfg1;
 	const uint32_t mv = 6000U + (vref > 5U ? vref - 5U : 0U) * 250U;
-	if (vref > HES_AW_VREF_MAX || mv > HES_AW_BOOST_MAX_MV ||
+	if (!hes_aw8693x_supply_valid(vref, mv) ||
 	    (s->glbrd5 & 0x0FU) || hes_aw8693x_decode_status(s->sysst | s->sysint).faults)
 		return false;
 
@@ -294,68 +298,148 @@ static enum hes_geni_result abort_buzz(const struct hes_geni_i2c *io,
 	return status(io, s) && !(s->glbrd5 & 0x0FU) ? error : HES_GENI_VERIFY_FAILED;
 }
 
-enum hes_geni_result hes_geni_aw_buzz(const struct hes_geni_i2c *io, uint32_t addr)
+/* Keep each cycle balanced, including a shortened last cycle. The original
+ * 12 ms triangle has two cycles of 144 signed samples, peak magnitude 36. */
+static void render(const struct hes_aw_schedule *request, uint8_t *samples)
 {
-	if (!write_allowed(io, addr, AW_RTPDATA) || !io->now_us)
-		return HES_GENI_REFUSED;
+	const unsigned n = request->wave.samples;
+	for (unsigned pos = 0; pos < n; pos += 144U) {
+		const unsigned half = n - pos < 144U ? (n - pos) / 2U : 72U;
+		for (unsigned j = 0; j < half; ++j) {
+			unsigned magnitude = j < half - j ? j : half - j;
+			if (request->waveform_id == HES_AW_SOFT)
+				magnitude /= 2U;
+			else if (request->waveform_id == HES_AW_DECAY)
+				magnitude = magnitude * (n - pos) / n;
+			samples[pos + j] = (uint8_t)magnitude;
+			samples[pos + half + j] = (uint8_t)(0U - magnitude);
+		}
+	}
+}
+
+struct motor {
+	struct hes_aw_snapshot s;
+	struct hes_aw_plan plan;
+	uint64_t started;
+	bool triggered;
+};
+
+static enum hes_geni_result qualify(const struct hes_geni_i2c *io, struct motor *m, uint32_t addr)
+{
 	uint16_t id;
 	enum hes_geni_result rc = hes_geni_aw_chip_id(io, addr, &id);
 	if (rc != HES_GENI_DONE)
 		return rc;
 	if (!hes_aw8693x_chip_id_valid(id))
 		return HES_GENI_REFUSED;
+	m->s = (struct hes_aw_snapshot){ .bus = io->bus, .addr = addr, .chip_id = id };
+	return status(io, &m->s) && drive_ready(io, &m->s) ? HES_GENI_DONE : HES_GENI_REFUSED;
+}
 
-	struct hes_aw_snapshot s = { .bus = io->bus, .addr = addr, .chip_id = id };
-	if (!status(io, &s) || !drive_ready(io, &s))
-		return HES_GENI_REFUSED;
-
-	/* Two zero-mean triangle cycles, 144 signed samples each. */
-	uint8_t samples[AW_SAMPLES];
-	for (unsigned i = 0; i < AW_SAMPLES; ++i) {
-		int phase = (int)(i % 144U);
-		samples[i] = (uint8_t)(phase < 36 ? phase : phase < 108 ? 72 - phase : phase - 144);
+static enum hes_geni_result play_group(const struct hes_geni_i2c *io, struct motor *motors,
+                                       unsigned count, const struct hes_aw_wave *wave,
+                                       const uint8_t *samples)
+{
+	const unsigned watchdog = wave->duration_ms * 1000U + AW_MARGIN_US;
+	/* Both motors must pass the stop handshake and all readbacks before
+	 * either gets a play trigger. Never combine them using broadcast. */
+	for (unsigned i = 0; i < count; ++i) {
+		struct hes_aw_snapshot *s = &motors[i].s;
+		struct hes_aw_plan *p = &motors[i].plan;
+		const uint64_t before = io->now_us(io->ctx);
+		s->stop_verified = verify_stop(io, s);
+		s->drive_verified = s->stop_verified && io->now_us(io->ctx) > before && drive_ready(io, s);
+		if (!hes_aw8693x_plan(HES_AW_STANDBY, HES_AW_ARM, s, NULL, p) ||
+		    !hes_aw8693x_plan(p->next, HES_AW_PLAY, s, wave, p))
+			return HES_GENI_REFUSED;
+		if (!apply(io, p->addr, p->writes, p->count - 1U))
+			return HES_GENI_VERIFY_FAILED;
 	}
-	const struct hes_aw_wave wave = {
-		.mode = HES_AW_RTP, .gain = AW_GAIN, .duration_ms = AW_DURATION_MS,
-		.samples = sizeof(samples), .plays = 1, .content_verified = true
-	};
-	if (wave.gain > HES_AW_GAIN_MAX || !hes_aw8693x_wave_valid(&wave))
-		return HES_GENI_REFUSED;
 
-	const uint64_t before = io->now_us(io->ctx);
-	s.stop_verified = verify_stop(io, &s);
-	s.drive_verified = s.stop_verified && io->now_us(io->ctx) > before && drive_ready(io, &s);
-	struct hes_aw_plan plan;
-	if (!hes_aw8693x_plan(HES_AW_STANDBY, HES_AW_ARM, &s, NULL, &plan) ||
-	    !hes_aw8693x_plan(plan.next, HES_AW_PLAY, &s, &wave, &plan))
-		return HES_GENI_REFUSED;
-
-	const uint64_t start = io->now_us(io->ctx);
-	if (!apply(io, plan.addr, plan.writes, plan.count))
-		return abort_buzz(io, &s, HES_GENI_VERIFY_FAILED);
-	io->delay_us(io->ctx, 1000);
-	if (!status(io, &s) || (s.glbrd5 & 0x0FU) != 8U ||
-	    ((s.sysst | s.sysint) & 0x09U) ||
-	    !hes_aw8693x_plan(HES_AW_RTP, HES_AW_OBSERVE, &s, NULL, &plan) ||
-	    plan.next != HES_AW_RTP || io->now_us(io->ctx) - start >= AW_WATCHDOG_US)
-		return abort_buzz(io, &s, HES_GENI_VERIFY_FAILED);
-
-	/* One transaction, never refill or retry. Empty FIFO returns to standby
-	 * independently of worker scheduling or loss of I2C after the burst. */
-	rc = command(io, addr, AW_RTPDATA, samples, sizeof(samples), NULL);
-	if (rc != HES_GENI_DONE)
-		return abort_buzz(io, &s, rc);
-	for (unsigned i = 0; i < 48; ++i) {
+	/* Launch unicast bursts back-to-back. The second channel can skew by
+	 * one I2C burst plus settling. Do not wait for the first to finish. */
+	for (unsigned i = 0; i < count; ++i) {
+		struct motor *m = &motors[i];
+		struct hes_aw_plan *p = &m->plan;
+		if (!status(io, &m->s) || !drive_ready(io, &m->s))
+			return HES_GENI_VERIFY_FAILED;
+		m->started = io->now_us(io->ctx);
+		if (m->started - motors[0].started >= watchdog)
+			return HES_GENI_TIMEOUT;
+		m->triggered = true; /* an unacknowledged trigger may have landed */
+		if (!apply(io, p->addr, &p->writes[p->count - 1U], 1))
+			return HES_GENI_VERIFY_FAILED;
+		io->delay_us(io->ctx, 1000);
+		if (!status(io, &m->s) || (m->s.glbrd5 & 0x0FU) != 8U ||
+		    ((m->s.sysst | m->s.sysint) & 0x09U) ||
+		    !hes_aw8693x_plan(HES_AW_RTP, HES_AW_OBSERVE, &m->s, NULL, p) ||
+		    p->next != HES_AW_RTP || io->now_us(io->ctx) - motors[0].started >= watchdog)
+			return HES_GENI_VERIFY_FAILED;
+		/* Exactly one bounded burst. No refill or retry on any error. */
+		enum hes_geni_result rc = command(io, m->s.addr, AW_RTPDATA, samples, wave->samples, NULL);
+		if (rc != HES_GENI_DONE)
+			return rc;
+	}
+	for (unsigned tick = 0; tick < watchdog / 500U; ++tick) {
 		io->delay_us(io->ctx, 500);
-		if (io->now_us(io->ctx) - start >= AW_WATCHDOG_US)
-			break;
-		if (!status(io, &s) ||
-		    !hes_aw8693x_plan(HES_AW_RTP, HES_AW_OBSERVE, &s, NULL, &plan))
-			return abort_buzz(io, &s, HES_GENI_VERIFY_FAILED);
-		if (plan.next == HES_AW_STANDBY)
+		bool pending = false;
+		for (unsigned i = 0; i < count; ++i) {
+			struct motor *m = &motors[i];
+			if (!m->triggered)
+				continue;
+			if (io->now_us(io->ctx) - m->started >= watchdog)
+				return HES_GENI_TIMEOUT;
+			if (!status(io, &m->s) ||
+			    !hes_aw8693x_plan(HES_AW_RTP, HES_AW_OBSERVE, &m->s, NULL, &m->plan))
+				return HES_GENI_VERIFY_FAILED;
+			if (m->plan.next == HES_AW_STANDBY)
+				m->triggered = false;
+			else if (m->plan.next == HES_AW_RTP)
+				pending = true;
+			else
+				return HES_GENI_VERIFY_FAILED;
+		}
+		if (!pending)
 			return HES_GENI_DONE;
-		if (plan.next != HES_AW_RTP)
-			return abort_buzz(io, &s, HES_GENI_VERIFY_FAILED);
 	}
-	return abort_buzz(io, &s, HES_GENI_TIMEOUT);
+	return HES_GENI_TIMEOUT;
+}
+
+enum hes_geni_result hes_geni_aw_play(const struct hes_geni_i2c *io, uint32_t channel_mask,
+                                      uint32_t waveform_id, uint32_t gain, uint32_t duration_ms)
+{
+	struct hes_aw_schedule request;
+	if (!hes_aw8693x_schedule(channel_mask, waveform_id, gain, duration_ms, &request) ||
+	    !io || !io->now_us)
+		return HES_GENI_REFUSED;
+	const uint32_t targets[] = { HES_AW_RIGHT_ADDR, HES_AW_LEFT_ADDR };
+	struct motor motors[2] = {0};
+	unsigned count = 0;
+	for (unsigned i = 0; i < 2; ++i) {
+		if (!(channel_mask & (1U << i)))
+			continue;
+		if (!write_allowed(io, targets[i], AW_RTPDATA))
+			return HES_GENI_REFUSED;
+		enum hes_geni_result rc = qualify(io, &motors[count], targets[i]);
+		if (rc != HES_GENI_DONE)
+			return rc;
+		++count;
+	}
+	uint8_t samples[AW_MAX_SAMPLES];
+	render(&request, samples);
+	enum hes_geni_result rc = play_group(io, motors, count, &request.wave, samples);
+	if (rc != HES_GENI_DONE) {
+		for (unsigned i = 0; i < count; ++i)
+			if (motors[i].triggered)
+				rc = abort_buzz(io, &motors[i].s, rc);
+	}
+	return rc;
+}
+
+enum hes_geni_result hes_geni_aw_buzz(const struct hes_geni_i2c *io, uint32_t addr)
+{
+	if (!write_allowed(io, addr, AW_RTPDATA))
+		return HES_GENI_REFUSED;
+	return hes_geni_aw_play(io, addr == HES_AW_RIGHT_ADDR ? HES_AW_RIGHT : HES_AW_LEFT,
+	                        HES_AW_TRIANGLE, AW_GAIN, AW_DURATION_MS);
 }

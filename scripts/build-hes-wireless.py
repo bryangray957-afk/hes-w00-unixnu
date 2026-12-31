@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Build the HES-W00 WCN7850 Wi-Fi/BT census and safe probe archive."""
+"""Build the HES-W00 WCN7850 Wi-Fi/BT probe and staged firmware archive."""
 from __future__ import annotations
 
 import json
@@ -47,6 +47,9 @@ def main() -> None:
         wireless_dir / "HesWcn7850Proto.c",
         wireless_dir / "HesWcn7850Pcie.c",
         wireless_dir / "HesWcn7850BtUart.c",
+        wireless_dir / "HesWcn7850Qmi.c",
+        wireless_dir / "HesWcn7850Fw.c",
+        wireless_dir / "HesWcn7850BtFw.c",
         wireless_dir / "HesWirelessBoard.cpp",
     ]
 

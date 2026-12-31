@@ -9,10 +9,17 @@
 
 #include "HesWcn7850Pcie.h"
 #include "HesWcn7850BtUart.h"
+#include "HesWcn7850BtFw.h"
+#include "HesWcn7850Fw.h"
+#include "HesWcn7850Qmi.h"
+#include "HesWcn7850Stage.h"
 
 extern "C" bool hes_display_first_flip_seen(void);
 extern "C" void baldur_wifi_start(void);
 extern "C" void baldur_bt_start(void);
+extern "C" bool baldur_ethernet_wifi_attach(
+    int (*output)(mbuf_t), int (*request)(unsigned long, void *),
+    int (*kernelRequest)(unsigned long, void *, void *, uint32_t)) __attribute__((weak_import));
 
 namespace {
 
@@ -79,13 +86,9 @@ public:
 		if (!p || !v)
 			return false;
 		uint32_t val;
-#if defined(__aarch64__)
 		// Explicit non-writeback load so Gunyah Stage-2 sets ESR_EL2.ISV=1.
 		__asm__ volatile("ldr %w0, [%1]" : "=r"(val) : "r"(p) : "memory");
 		__asm__ volatile("dsb ld" ::: "memory");
-#else
-		val = *p;
-#endif
 		*v = val;
 		return true;
 	}
@@ -95,13 +98,9 @@ public:
 		auto p = static_cast<Windows *>(ctx)->word(pa, true);
 		if (!p)
 			return false;
-#if defined(__aarch64__)
 		__asm__ volatile("dsb sy" ::: "memory");
 		__asm__ volatile("str %w0, [%1]" :: "r"(v), "r"(p) : "memory");
 		__asm__ volatile("dsb sy" ::: "memory");
-#else
-		*p = v;
-#endif
 		return true;
 	}
 };
@@ -146,19 +145,21 @@ void smmu(const char *tag, uint32_t sid)
 		printf("%s SMMU sid=%04x matches=%u\n", tag, sid, count);
 }
 
-void qtb()
+bool qtb()
 {
 	Windows bus;
 	uint32_t clk, raw;
 	if (bus.mapWindow(HES_WCN_GCC_QTB, 4) && Windows::read(&bus, HES_WCN_GCC_QTB, &clk) &&
 	    !(clk >> 31) && bus.mapWindow(HES_WCN_QTB_BASE, HES_WCN_QTB_SIZE) &&
-	    Windows::read(&bus, HES_WCN_QTB_BASE, &raw))
+	    Windows::read(&bus, HES_WCN_QTB_BASE, &raw)) {
 		printf("HES WIFI: QTB +0=%08x clk=%08x\n", raw, clk);
-	else
-		printf("HES WIFI: QTB skipped (clock or mapping)\n");
+		return raw != UINT32_MAX;
+	}
+	printf("HES WIFI: QTB skipped (clock or mapping)\n");
+	return false;
 }
 
-void wifi(uint32_t level)
+bool wifiProbe(uint32_t level)
 {
 	constexpr unsigned pins[] = {HES_WCN_GPIO_PERST, HES_WCN_GPIO_CLKREQ, HES_WCN_GPIO_WAKE,
 	                             HES_WCN_GPIO_WLAN_EN, HES_WCN_GPIO_SW_CTRL, HES_WCN_GPIO_WLAN_SW_CTRL};
@@ -166,14 +167,17 @@ void wifi(uint32_t level)
 		gpio("HES WIFI:", pin);
 	smmu("HES WIFI:", HES_WCN_RC_SID);
 	smmu("HES WIFI:", HES_WCN_EP_SID);
-	qtb();
+	if (!qtb() && level == 3) {
+		printf("HES WIFI: firmware boot requires a live QTB\n");
+		return false;
+	}
 
 	Windows bus;
 	hes_wcn_pcie_io io = {&bus, Windows::read, nullptr};
 	hes_wcn_pcie_clocks clocks;
 	if (!bus.mapWindow(HES_WCN_GCC_PCIE, 0x1020) || !hes_wcn_pcie_census_clocks(&io, &clocks)) {
 		printf("HES WIFI: GCC unavailable\n");
-		return;
+		return false;
 	}
 	printf("HES WIFI: GCC RC=%08x PHY=%08x link_clocks=%u\n",
 	       clocks.core_domain, clocks.phy_domain, unsigned(clocks.link));
@@ -192,13 +196,13 @@ void wifi(uint32_t level)
 		       phy.status, phy.power_down, unsigned(phy.locked));
 	else
 		printf("HES WIFI: PHY skipped (clock or mapping)\n");
-	if (level != 2)
-		return;
+	if (level == 1)
+		return false;
 
 	if (!haveParf || !havePhy || !clocks.link || !phy.locked ||
 	    !bus.mapWindow(HES_WCN_DM_CORE_BASE, 0x1000) || !hes_wcn_pcie_link_up(&io)) {
 		printf("HES WIFI: CFG0 skipped (RC off, PHY unlocked or link down)\n");
-		return;
+		return false;
 	}
 	// Exclusive early boot probe. Only iATU can be written, never config or BAR0.
 	io.write = Windows::write;
@@ -206,7 +210,7 @@ void wifi(uint32_t level)
 	if (!bus.mapWindow(HES_WCN_IATU_BASE, HES_WCN_IATU_SIZE, true) ||
 	    !bus.mapWindow(HES_WCN_CFG0_BASE, 4096) || !hes_wcn_pcie_cfg0(&io, &ep)) {
 		printf("HES WIFI: CFG0 unavailable or endpoint mismatch\n");
-		return;
+		return false;
 	}
 	printf("HES WIFI: VID=%04x DID=%04x class=%06x BAR0=%08x\n",
 	       ep.id & 0xffffU, ep.id >> 16, ep.class_rev >> 8, ep.bar0);
@@ -216,11 +220,83 @@ void wifi(uint32_t level)
 	if (!bus.mapWindow(HES_WCN_OBSERVED_EP_BASE, span) || !hes_wcn_pcie_bar0_ready(&io, &ep) ||
 	    !hes_wcn_mhi_bhi_read_state(&io, span, &state)) {
 		printf("HES WIFI: BAR0 forwarding or MHI/BHI unavailable\n");
-		return;
+		return false;
 	}
 	printf("HES WIFI: MHI=%08x state=%u BHI ee=%x image_id=%x status=%08x error=%08x\n",
 	       state.mhi_status, unsigned(state.state), state.exec_env, state.image_id,
 	       state.status, state.error_code);
+	if (level == 3 && state.state != HES_MHI_RESET && state.state != HES_MHI_BHI) {
+		printf("HES WIFI: refusing firmware boot outside RESET/BHI\n");
+		return false;
+	}
+	return true;
+}
+
+bool wifiBoot(hes_wcn_wifi_stage &stage)
+{
+	hes_wcn_fw_plan plan;
+	if (!hes_wcn_fw_prepare(&stage.images, &plan) ||
+	    stage.client.m3_dma != plan.m3.dma || stage.client.m3_size != plan.m3.size ||
+	    !hes_wcn_fw_init(&stage.runtime, &plan, stage.rings)) {
+		printf("HES WIFI: invalid kiwi_v2 image, M3 mapping or DMA rings\n");
+		return false;
+	}
+	if (!wifiProbe(3))
+		return false;
+
+	// claim() holds both streams quiesced and reserves the bank and ASID.
+	// The PCIe helper checks both exact SIDs, excludes shared and DPU banks,
+	// then uses only CB_TLBIASID, CB_TLBSYNC and bounded CB_TLBSTATUS polling.
+	Windows bus;
+	const hes_wcn_pcie_io io = {&bus, Windows::read, Windows::write};
+	if (!bus.mapWindow(HES_WCN_SMMU_BASE, HES_WCN_SMMU_SIZE, true) ||
+	    !hes_wcn_smmu_stage1(&io, &stage.translation)) {
+		printf("HES WIFI: Apps SMMU Stage-1 rejected bank=%u ASID=%u\n",
+		       stage.translation.bank, stage.translation.asid);
+		return false;
+	}
+	const size_t server = stage.boot(stage.ipcr.ctx, &plan, &stage.runtime);
+	if (!server || server > stage.ipcr.rx_cap) {
+		printf("HES WIFI: kiwi_v2 boot or WLFW discovery failed\n");
+		return false;
+	}
+	if (!hes_wcn_fw_wlfw(&stage.runtime, &stage.client, &stage.ipcr, server)) {
+		printf("HES WIFI: WLFW handshake failed phase=%x error=%u\n",
+		       unsigned(stage.runtime.qmi.phase), unsigned(stage.runtime.qmi.error));
+		return false;
+	}
+	return baldur_ethernet_wifi_attach(stage.output, stage.request, stage.kernel_request);
+}
+
+void wifi(uint32_t level)
+{
+	if (level != 3) {
+		wifiProbe(level);
+		return;
+	}
+	auto stage = hes_wcn_staged_kiwi_v2 ? hes_wcn_staged_kiwi_v2() : nullptr;
+	if (!stage) {
+		printf("HES WIFI: no kiwi_v2 firmware stage linked or available\n");
+		return;
+	}
+	if (!baldur_ethernet_wifi_attach || !stage->output) {
+		printf("HES WIFI: Ethernet attach hook or Wi-Fi output unavailable\n");
+		return;
+	}
+	if (!stage->claim || !stage->boot || !stage->finish || !stage->ipcr.exchange ||
+	    !stage->ipcr.tx || !stage->ipcr.tx_cap || !stage->ipcr.rx || !stage->ipcr.rx_cap ||
+	    !stage->client.bdf || !stage->client.bdf_size) {
+		printf("HES WIFI: incomplete kiwi_v2 stage\n");
+		return;
+	}
+	void *ctx = stage->ipcr.ctx;
+	if (!stage->claim(ctx)) {
+		printf("HES WIFI: exclusive stream and context claim failed\n");
+		return;
+	}
+	const bool attached = wifiBoot(*stage);
+	stage->finish(ctx, attached);
+	printf("HES WIFI: kiwi_v2 %s\n", attached ? "attached to en0" : "not attached");
 }
 
 bool mapUart(Windows &bus, bool probe)
@@ -237,6 +313,19 @@ void sleepMs(void *, unsigned ms)
 
 void bluetooth(uint32_t level)
 {
+	hes_wcn_bt_fw fw;
+	const hes_wcn_bt_stage *stage = nullptr;
+	if (level == 3) {
+		stage = hes_wcn_staged_hmtbtfw20 ? hes_wcn_staged_hmtbtfw20() : nullptr;
+		if (!stage) {
+			printf("HES BT: no hmtbtfw20 firmware stage linked or available\n");
+			return;
+		}
+		if (!stage->set_rate || !hes_wcn_bt_fw_init(&fw, stage->file, stage->size)) {
+			printf("HES BT: invalid hmtbtfw20 image or missing UART rate hook\n");
+			return;
+		}
+	}
 	for (unsigned pin = HES_WCN_GPIO_BT_CTS; pin <= HES_WCN_GPIO_BT_RX; ++pin)
 		gpio("HES BT:", pin);
 	smmu("HES BT:", HES_WCN_QUP3_SID);
@@ -254,16 +343,28 @@ void bluetooth(uint32_t level)
 		if (c.se_on)
 			printf("HES BT: clk=%x/%x dma=%x fifo=%x/%x ready=%u\n",
 			       c.m_clk, c.s_clk, c.dma, c.tx_fifo, c.rx_fifo, unsigned(c.ready));
-		if (level != 2)
+		if (level == 1)
 			return;
 		if (!c.ready) {
-			printf("HES BT: HCI Reset skipped (SE5 clock, mode or FIFO)\n");
+			if (level == 2)
+				printf("HES BT: HCI Reset skipped (SE5 clock, mode or FIFO)\n");
+			else
+				printf("HES BT: download skipped (%s)\n", !c.wrapper_on || !c.se_on ?
+				       "QUP3/SE5 clocks off" : "SE5 UART FIFO not ready");
 			return;
 		}
 	}
 	// Release the read-only mapping before remapping SE5 for the probe.
 	Windows bus;
 	const hes_wcn_bt_io io = {&bus, Windows::read, Windows::write, sleepMs};
+	if (stage) {
+		// Download rechecks the inherited FIFO UART before switching rates.
+		if (mapUart(bus, true) && hes_wcn_bt_download(&fw, &io, stage->set_rate))
+			printf("HES BT: hmtbtfw20 download and version check complete\n");
+		else
+			printf("HES BT: hmtbtfw20 download failed phase=%u\n", unsigned(fw.phase));
+		return;
+	}
 	hes_wcn_bt_complete event;
 	const auto rc = mapUart(bus, true) ? hes_wcn_bt_reset_probe(&io, &event) : HES_BT_SKIPPED;
 	if (rc == HES_BT_COMPLETE)
@@ -295,7 +396,7 @@ void start(Job &job, const char *bootArg, const char *tag)
 	if (__atomic_exchange_n(&job.started, 1U, __ATOMIC_ACQ_REL))
 		return;
 	if (!PE_parse_boot_argn(bootArg, &job.level, sizeof(job.level)) ||
-	    !job.level || job.level > 2)
+	    !job.level || job.level > 3)
 		return;
 	thread_t thread = THREAD_NULL;
 	if (kernel_thread_start(&worker, &job, &thread) == KERN_SUCCESS)

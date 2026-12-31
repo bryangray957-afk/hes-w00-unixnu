@@ -89,6 +89,25 @@ struct hes_aw_wave {
 	bool content_verified;  /* image/slot read back or bounded FIFO source ready */
 };
 
+/* Generated finite RTP only. Never select an inherited RAM slot. */
+enum hes_aw_waveform { HES_AW_TRIANGLE, HES_AW_SOFT, HES_AW_DECAY };
+#define HES_AW_RIGHT 1U
+#define HES_AW_LEFT  2U
+
+struct hes_aw_schedule {
+	uint32_t channel_mask;
+	uint32_t waveform_id;
+	struct hes_aw_wave wave;
+};
+
+bool hes_aw8693x_supply_valid(uint32_t vref, uint32_t boost_mv);
+bool hes_aw8693x_schedule(uint32_t channel_mask, uint32_t waveform_id, uint32_t gain,
+                         uint32_t duration_ms, struct hes_aw_schedule *out);
+
+/* Synchronous, thread context only. Mode 3 returns BSD errno, zero on success. */
+int hes_haptics_trigger(uint32_t channel_mask, uint8_t waveform_id, uint8_t gain,
+                        uint32_t duration_ms);
+
 /* Masked assignments, not wire frames. Verify each non-trigger assignment
  * before proceeding. PLAYCFG4 is a direct trigger, never read-modify-write. */
 struct hes_aw_write {

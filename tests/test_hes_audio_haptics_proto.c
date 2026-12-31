@@ -1,10 +1,19 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "HesAudioHapticsHw.h"
 #include "HesAw8693xProto.h"
 #include "HesFs192xProbe.h"
+#include "HesWcd939xProto.h"
+
+/* The legacy CI link line predates the WCD object. */
+#ifdef __GNUC__
+#pragma weak hes_wcd939x_read_link
+#pragma weak hes_wcd939x_snapshot_valid
+#pragma weak hes_wcd939x_format
+#endif
 
 static void test_wiring(void)
 {
@@ -19,6 +28,126 @@ static void test_wiring(void)
 	assert(HES_WCD_BUS == 3 && HES_WCD_ADDR == 14 && HES_WCD_SE_BASE == 0xA8C000);
 	assert(HES_WCD_SWR_RX_ID == UINT64_C(0xE01170224));
 	assert(HES_WCD_SWR_TX_ID == UINT64_C(0xE01170223));
+	assert(HES_WCD_SWR_RX_BASE == 0x06AD0000 && HES_WCD_SWR_TX_BASE == 0x07630000);
+}
+
+struct fake_swr {
+	uint64_t id;
+	uint32_t version, status, slot;
+	unsigned reads, fail_at;
+	bool detach;
+};
+
+static bool swr_read(void *ctx, uint32_t off, uint32_t *value)
+{
+	struct fake_swr *s = ctx;
+	if (++s->reads == s->fail_at)
+		return false;
+	if (off == 0)
+		*value = s->version;
+	else if (off == 0x1090)
+		*value = s->detach && s->reads > 2 ? 0 : s->status;
+	else if (off == 0x530 + 8 * s->slot)
+		*value = (uint32_t)s->id;
+	else if (off == 0x534 + 8 * s->slot)
+		*value = (uint32_t)(s->id >> 32);
+	else
+		assert(0); /* No other offsets, including FIFOs. */
+	return true;
+}
+
+static void test_wcd(void)
+{
+	const struct fake_swr sink = {
+		.id = HES_WCD_SWR_RX_ID, .version = 0x02000000, .status = 1U << 2, .slot = 1
+	};
+	struct fake_swr f = sink;
+	struct hes_wcd939x_link rx, tx;
+	assert(!hes_wcd939x_read_link(HES_FS_SE_BASE, swr_read, &f, &rx));
+	assert(!hes_wcd939x_read_link(HES_WCD_SWR_RX_BASE, NULL, &f, &rx));
+	assert(!hes_wcd939x_read_link(HES_WCD_SWR_RX_BASE, swr_read, NULL, &rx));
+	assert(!hes_wcd939x_read_link(HES_WCD_SWR_RX_BASE, swr_read, &f, NULL));
+	assert(!f.reads);
+	for (unsigned i = 1; i <= 5; ++i) {
+		f = sink;
+		f.fail_at = i; /* Clock lost before this load. */
+		assert(!hes_wcd939x_read_link(HES_WCD_SWR_RX_BASE, swr_read, &f, &rx));
+		assert(f.reads == i && !rx.device_id && !rx.ports);
+	}
+	f = sink;
+	f.version = UINT32_MAX;
+	assert(!hes_wcd939x_read_link(HES_WCD_SWR_RX_BASE, swr_read, &f, &rx) && f.reads == 1);
+	f = sink;
+	f.status = 3U << 2;
+	assert(!hes_wcd939x_read_link(HES_WCD_SWR_RX_BASE, swr_read, &f, &rx) && f.reads == 2);
+	f = sink;
+	f.detach = true;
+	assert(!hes_wcd939x_read_link(HES_WCD_SWR_RX_BASE, swr_read, &f, &rx));
+	f = sink;
+	assert(!hes_wcd939x_read_link(HES_WCD_SWR_TX_BASE, swr_read, &f, &tx));
+	assert(hes_wcd939x_read_link(HES_WCD_SWR_RX_BASE, swr_read, &f, &rx));
+	f = (struct fake_swr){
+		.id = HES_WCD_SWR_TX_ID, .version = 0x01070000, .status = 2U << 22, .slot = 11
+	};
+	assert(hes_wcd939x_read_link(HES_WCD_SWR_TX_BASE, swr_read, &f, &tx));
+	assert(rx.port_count == 6 && rx.ports[5].master_port == 9);
+	assert(tx.port_count == 4 && tx.ports[1].master_mask == 12);
+
+	struct hes_wcd939x_identity codec = { 0x9395, 0x0101 };
+	struct hes_wcd939x_snapshot s = { 3, 0x0E, &codec, &rx, &tx };
+	assert(hes_wcd939x_snapshot_valid(&s));
+	const char expected[] = "WCD939x i2c=3@0e id=9395 rev=0101"
+	                        " rx=e01170224@06ad0000 swrm=02000000 ports=6"
+	                        " tx=e01170223@07630000 swrm=01070000 ports=4";
+	char buf[160];
+	assert(!hes_wcd939x_format(&s, NULL, sizeof(buf)));
+	for (size_t cap = 0; cap <= sizeof(expected) + 1; ++cap) {
+		memset(buf, '!', sizeof(buf));
+		const size_t n = hes_wcd939x_format(&s, buf, cap);
+		assert(n == (cap ? sizeof(expected) - 1 : 0));
+		if (cap) {
+			const size_t used = cap <= n ? cap - 1 : n;
+			assert(!memcmp(buf, expected, used) && !buf[used]);
+		}
+		assert(buf[cap] == '!');
+	}
+	assert(!hes_wcd939x_snapshot_valid(NULL));
+	assert(!hes_wcd939x_format(NULL, buf, sizeof(buf)) && !buf[0]);
+	codec.device_id = 0x19395;
+	assert(!hes_wcd939x_snapshot_valid(&s));
+	codec.device_id = 0x9390;
+	assert(hes_wcd939x_snapshot_valid(&s));
+	codec.revision = UINT32_MAX;
+	assert(!hes_wcd939x_format(&s, buf, sizeof(buf)) && !buf[0]);
+	codec.revision = 0;
+	assert(!hes_wcd939x_snapshot_valid(&s));
+	s.codec = NULL;
+	s.addr = 0x10E;
+	assert(!hes_wcd939x_snapshot_valid(&s));
+	s.addr = HES_WCD_ADDR;
+	s.bus = HES_FS_BUS;
+	assert(!hes_wcd939x_snapshot_valid(&s));
+	s.bus = HES_WCD_BUS;
+	s.rx = &tx;
+	assert(!hes_wcd939x_snapshot_valid(&s));
+	s.rx = &rx;
+	tx.device_id ^= UINT64_C(1) << 40;
+	assert(!hes_wcd939x_snapshot_valid(&s));
+	s.tx = NULL;
+	rx.port_count = SIZE_MAX;
+	assert(!hes_wcd939x_snapshot_valid(&s));
+	rx.port_count = 6;
+	struct hes_wcd939x_port bad[6];
+	memcpy(bad, rx.ports, sizeof(bad));
+	rx.ports = bad;
+	assert(hes_wcd939x_snapshot_valid(&s));
+	bad[2] = bad[1];
+	assert(!hes_wcd939x_snapshot_valid(&s));
+	rx.ports = NULL;
+	assert(!hes_wcd939x_snapshot_valid(&s));
+	s.rx = NULL;
+	assert(hes_wcd939x_format(&s, buf, sizeof(buf)));
+	assert(!strcmp(buf, "WCD939x i2c=3@0e id=? rev=? rx=? tx=?"));
 }
 
 static void test_fs_reads(void)
@@ -173,6 +302,34 @@ static void test_descriptors(void)
 	struct hes_aw_plan p;
 	assert(!hes_aw8693x_plan(HES_AW_ACTIVE, HES_AW_PLAY, &idle, &w, &p));
 	assert(!p.count);
+}
+
+static void test_schedule(void)
+{
+	const unsigned both = HES_AW_RIGHT | HES_AW_LEFT;
+	struct hes_aw_schedule s;
+	assert(!hes_aw8693x_schedule(both, HES_AW_SOFT, 1, 1, NULL));
+	for (unsigned mask = 1; mask <= both; ++mask) {
+		for (unsigned id = HES_AW_TRIANGLE; id <= HES_AW_DECAY; ++id) {
+			assert(hes_aw8693x_schedule(mask, id, 1, 1, &s));
+			assert(s.channel_mask == mask && s.waveform_id == id);
+			assert(s.wave.mode == HES_AW_RTP && s.wave.samples == 24 && s.wave.plays == 1);
+			assert(s.wave.gain == 1 && s.wave.duration_ms == 1 && s.wave.content_verified);
+		}
+	}
+	const uint32_t invalid[][4] = {
+		{ 0, 0, 1, 1 }, { 4, 0, 1, 1 }, { 7, 0, 1, 1 }, { UINT32_MAX, 0, 1, 1 },
+		{ both, HES_AW_DECAY + 1, 1, 1 }, { both, UINT32_MAX, 1, 1 },
+		{ both, 0, 0, 1 }, { both, 0, 33, 1 }, { both, 0, UINT32_MAX, 1 },
+		{ both, 0, 1, 0 }, { both, 0, 1, 61 }, { both, 0, 1, UINT32_MAX }
+	};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+		const uint32_t *a = invalid[i];
+		assert(hes_aw8693x_schedule(both, HES_AW_DECAY, 32, 60, &s));
+		assert(s.wave.samples == 1440 && s.wave.gain == 32 && hes_aw8693x_wave_valid(&s.wave));
+		assert(!hes_aw8693x_schedule(a[0], a[1], a[2], a[3], &s));
+		assert(!s.channel_mask && !s.waveform_id && !s.wave.samples && !s.wave.content_verified);
+	}
 }
 
 static void check_write(struct hes_aw_write w, unsigned reg, unsigned mask, unsigned bits)
@@ -346,10 +503,10 @@ static void test_geni_framing(void)
 
 struct fake_se {
 	uint8_t regs[256], selector, ignore;
-	uint32_t fw, clk, dma, irq, tx_len, sent, rx_count, addr;
+	uint32_t fw, clk, dma, irq, tx_len, expected_tx_len, sent, rx_count, addr;
 	unsigned reads, writes, commands, assignments, plays, stops, bursts, aborts;
 	uint64_t us;
-	bool active, held, stuck_tx, stuck_irq, nack, empty_rx, stuck_play, hot;
+	bool active, held, stuck_tx, stuck_irq, nack, nack_other, empty_rx, stuck_play, hot;
 };
 
 static const struct fake_se configured = {
@@ -411,7 +568,8 @@ static void fake_tx(struct fake_se *f, uint32_t word)
 			}
 		}
 	} else {
-		assert(!f->held && f->selector == 0x32 && f->tx_len == 289);
+		const uint32_t want_len = f->expected_tx_len ? f->expected_tx_len : 289U;
+		assert(!f->held && f->selector == 0x32 && f->tx_len == want_len);
 		assert(f->plays == 1 && !f->bursts);
 		if (f->sent + 4 >= f->tx_len) {
 			++f->bursts;
@@ -450,6 +608,13 @@ static void fake_write(void *ctx, uint32_t offset, uint32_t value)
 			f->rx_count = !f->empty_rx;
 			f->irq = 0x08000001U;
 		} else {
+			if (f->nack_other && ((value >> 9) & 0x7FU) != f->addr) {
+				assert(value == (0x08000000U | (value & (0x7FU << 9)) | (f->tx_len == 1 ? 4U : 0U)));
+				f->held = false;
+				f->active = false;
+				f->irq = 0x409U;
+				break;
+			}
 			f->held = f->tx_len == 1;
 			assert(value == (0x08000000U | f->addr << 9 | (f->held ? 4U : 0U)));
 			f->active = true;
@@ -572,21 +737,53 @@ static void test_geni_buzz(void)
 	assert(hes_geni_aw_buzz(&io, f.addr) == HES_GENI_VERIFY_FAILED);
 	assert(f.plays == 1 && f.stops == 2 && f.bursts == 1);
 }
+
+static void test_geni_stereo(void)
+{
+	/* Dual-address check reusing fake_se behavior for 0x5A (right) and 0x5B (left). */
+	struct fake_se right = configured;
+	struct fake_se left = configured;
+	left.addr = 0x5B;
+	left.regs[HES_AW_CHIPIDL] = 0x80;
+	const struct hes_geni_i2c io_r = { HES_AW_BUS, &right, fake_read, fake_write, fake_delay, fake_now };
+	const struct hes_geni_i2c io_l = { HES_AW_BUS, &left, fake_read, fake_write, fake_delay, fake_now };
+	/* Reject out-of-range parameters before any bus I/O. */
+	assert(hes_geni_aw_play(&io_r, 0, HES_AW_SOFT, 16, 20) == HES_GENI_REFUSED);
+	assert(hes_geni_aw_play(&io_r, HES_AW_RIGHT, HES_AW_SOFT, 33, 20) == HES_GENI_REFUSED);
+	assert(hes_geni_aw_play(&io_r, HES_AW_RIGHT, HES_AW_SOFT, 16, 61) == HES_GENI_REFUSED);
+	assert(hes_geni_aw_play(&io_r, HES_AW_RIGHT, HES_AW_DECAY + 1, 16, 20) == HES_GENI_REFUSED);
+	assert(!right.writes && !right.reads);
+	/* Single-motor SOFT and DECAY waves succeed cleanly. */
+	right.expected_tx_len = 20U * 24U + 1U;
+	left.expected_tx_len = 30U * 24U + 1U;
+	assert(hes_geni_aw_play(&io_r, HES_AW_RIGHT, HES_AW_SOFT, 16, 20) == HES_GENI_DONE);
+	assert(right.plays == 1 && right.bursts == 1 && right.stops == 1);
+	assert(hes_geni_aw_play(&io_l, HES_AW_LEFT, HES_AW_DECAY, 24, 30) == HES_GENI_DONE);
+	assert(left.plays == 1 && left.bursts == 1 && left.stops == 1);
+	/* Stereo request where second motor (0x5B) is missing/NACKs fails closed before any play. */
+	right = configured;
+	right.nack_other = true;
+	assert(hes_geni_aw_play(&io_r, HES_AW_RIGHT | HES_AW_LEFT, HES_AW_SOFT, 16, 20) == HES_GENI_NACK);
+	assert(right.plays == 0 && right.bursts == 0);
+}
 #endif
 
 int main(void)
 {
 	test_wiring();
+	test_wcd();
 	test_fs_reads();
 	test_status();
 	test_aw_math();
 	test_descriptors();
+	test_schedule();
 	test_playback();
 	test_interlocks();
 #ifdef HES_TEST_GENI_I2C
 	test_geni_framing();
 	test_geni_io();
 	test_geni_buzz();
+	test_geni_stereo();
 #endif
 	puts("HES-W00 audio/haptics protocol tests passed");
 	return 0;

@@ -78,6 +78,8 @@ enum hes_geni_result hes_geni_i2c_write_reg8(const struct hes_geni_i2c *io,
 enum hes_geni_result hes_geni_aw_chip_id(const struct hes_geni_i2c *io,
                                         uint32_t addr, uint16_t *id);
 enum hes_geni_result hes_geni_aw_buzz(const struct hes_geni_i2c *io, uint32_t addr);
+enum hes_geni_result hes_geni_aw_play(const struct hes_geni_i2c *io, uint32_t channel_mask,
+                                      uint32_t waveform_id, uint32_t gain, uint32_t duration_ms);
 
 #ifdef __cplusplus
 }

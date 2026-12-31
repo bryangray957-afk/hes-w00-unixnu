@@ -47,6 +47,32 @@ bool hes_aw8693x_duration_valid(uint32_t duration_ms)
 	return duration_ms > 0 && duration_ms <= HES_AW_DURATION_MAX_MS;
 }
 
+bool hes_aw8693x_supply_valid(uint32_t vref, uint32_t boost_mv)
+{
+	return vref <= HES_AW_VREF_MAX && boost_mv <= HES_AW_BOOST_MAX_MV;
+}
+
+bool hes_aw8693x_schedule(uint32_t channel_mask, uint32_t waveform_id, uint32_t gain,
+                         uint32_t duration_ms, struct hes_aw_schedule *out)
+{
+	if (!out)
+		return false;
+	*out = (struct hes_aw_schedule){0};
+	if (!channel_mask || (channel_mask & ~(HES_AW_RIGHT | HES_AW_LEFT)) ||
+	    waveform_id > HES_AW_DECAY || !gain || gain > HES_AW_GAIN_MAX ||
+	    !hes_aw8693x_duration_valid(duration_ms))
+		return false;
+	struct hes_aw_wave wave = {
+		.mode = HES_AW_RTP, .gain = gain, .duration_ms = duration_ms,
+		.samples = duration_ms * (HES_AW_SAMPLE_RATE_HZ / 1000U),
+		.plays = 1, .content_verified = true
+	};
+	if (!hes_aw8693x_wave_valid(&wave))
+		return false;
+	*out = (struct hes_aw_schedule){channel_mask, waveform_id, wave};
+	return true;
+}
+
 bool hes_aw8693x_wave_valid(const struct hes_aw_wave *wave)
 {
 	if (!wave || !wave->content_verified || !wave->samples || !wave->gain ||
@@ -127,7 +153,7 @@ bool hes_aw8693x_plan(enum hes_aw_state state, enum hes_aw_action action,
 	struct hes_aw_status status = hes_aw8693x_decode_status(s->sysst | s->sysint);
 	uint8_t glb = s->glbrd5 & 0x0FU;
 	/* Accept bypass only, with a bounded VREF even while bypassed. */
-	bool qualified = s->drive_verified && (s->playcfg1 & 0x7FU) <= HES_AW_VREF_MAX;
+	bool qualified = s->drive_verified && s->playcfg1 <= HES_AW_VREF_MAX;
 	bool fault = status.faults != 0 || state == HES_AW_FAULT;
 
 	switch (action) {

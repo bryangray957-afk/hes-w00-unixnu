@@ -11,12 +11,18 @@
 #include "HesAudioGeniI2c.h"
 #include "HesAudioHapticsHw.h"
 #include "HesAw8693xProto.h"
+#include "HesWcd939xProto.h"
 
 extern "C" bool hes_display_first_flip_seen(void);
 extern "C" void baldur_audio_start(void);
+// The HES DT supplies LPASS core/audio votes, not readable GCC branch
+// offsets. Only a passive platform check of both domains and the specific
+// RX/VA link clock may authorize a load. No provider means no SWR mapping.
+extern "C" bool hes_lpass_swr_clocks_running(uint32_t base) __attribute__((weak_import));
 
 namespace {
 uint32_t started, probe, haptics;
+uint32_t triggerReady, triggerBusy;
 
 struct Window {
 	IOMemoryMap *map = nullptr;
@@ -114,24 +120,54 @@ bool clocksRunning(const uint32_t *cbcrs, size_t count, uint32_t *offReg, uint32
 	return true;
 }
 
-void censusSE(const char *name, uint32_t pa, const uint32_t *cbcrs, size_t count)
+bool censusSE(const char *name, uint32_t pa, const uint32_t *cbcrs, size_t count)
 {
 	uint32_t offReg = 0, offVal = 0;
 	if (!clocksRunning(cbcrs, count, &offReg, &offVal)) {
 		printf("HES AUDIO: %s @%08x skipped (GCC clock off: %05x=%08x)\n",
 		       name, pa, offReg, offVal);
-		return;
+		return false;
 	}
 	Window w;
 	if (!mapWindow(w, pa, HES_AUDIO_SE_SIZE)) {
 		printf("HES AUDIO: %s map failed\n", name);
-		return;
+		return false;
 	}
 	const uint32_t fw = read32(&w, GENI_FW_REVISION_RO);
 	const uint32_t irq = read32(&w, GENI_M_IRQ_STATUS);
 	const uint32_t clk = read32(&w, GENI_SER_M_CLK_CFG);
 	printf("HES AUDIO: %s @%08x fw=%08x irq=%08x clk=%08x i2c=%d\n",
 	       name, pa, fw, irq, clk, hes_geni_is_i2c(fw) ? 1 : 0);
+	return hes_geni_is_i2c(fw) && clk != UINT32_MAX && (clk & 1U);
+}
+
+struct SwrWindow {
+	Window master;
+	uint32_t base;
+};
+
+constexpr uint32_t kSwrSize = 0x1094U; // through slave status
+
+bool readSwr(void *ctx, uint32_t offset, uint32_t *value)
+{
+	SwrWindow &swr = *static_cast<SwrWindow *>(ctx);
+	if ((offset & 3U) || offset >= kSwrSize || !hes_lpass_swr_clocks_running ||
+	    !hes_lpass_swr_clocks_running(swr.base))
+		return false;
+	*value = read32(&swr.master, offset);
+	return *value != UINT32_MAX;
+}
+
+bool censusSwr(uint32_t base, hes_wcd939x_link &link)
+{
+	if (!hes_lpass_swr_clocks_running || !hes_lpass_swr_clocks_running(base)) {
+		printf("HES AUDIO: SWR @%08x skipped (LPASS clocks off or unknown)\n", base);
+		return false;
+	}
+	SwrWindow swr;
+	swr.base = base;
+	return mapWindow(swr.master, base, kSwrSize) &&
+	       hes_wcd939x_read_link(base, readSwr, &swr, &link);
 }
 
 void census()
@@ -140,8 +176,21 @@ void census()
 	         sizeof(kAwClocks) / sizeof(kAwClocks[0]));
 	censusSE("HUB0.SE4 FS192x 50/51", HES_FS_SE_BASE, kFsClocks,
 	         sizeof(kFsClocks) / sizeof(kFsClocks[0]));
-	censusSE("QUP1.SE3 WCD939x 0e", HES_WCD_SE_BASE, kWcdClocks,
-	         sizeof(kWcdClocks) / sizeof(kWcdClocks[0]));
+	if (censusSE("QUP1.SE3 WCD939x 0e", HES_WCD_SE_BASE, kWcdClocks,
+	             sizeof(kWcdClocks) / sizeof(kWcdClocks[0]))) {
+		// An ID selector would transmit on shared QUP1. Leave codec
+		// identity unknown and inspect only already enumerated slaves.
+		hes_wcd939x_link rx, tx;
+		hes_wcd939x_snapshot snapshot = { HES_WCD_BUS, HES_WCD_ADDR, nullptr, nullptr, nullptr };
+		if (censusSwr(HES_WCD_SWR_RX_BASE, rx))
+			snapshot.rx = &rx;
+		if (censusSwr(HES_WCD_SWR_TX_BASE, tx))
+			snapshot.tx = &tx;
+		char summary[160];
+		const size_t n = hes_wcd939x_format(&snapshot, summary, sizeof(summary));
+		if (n && n < sizeof(summary))
+			printf("HES AUDIO: %s\n", summary);
+	}
 	const uint32_t pins[] = {
 		HES_AW_LEFT_IRQ_GPIO, HES_AW_RIGHT_IRQ_GPIO,
 		HES_AW_LEFT_RESET_GPIO, HES_AW_RIGHT_RESET_GPIO,
@@ -159,24 +208,66 @@ void census()
 	}
 }
 
-void probeHaptics()
+// The GPIO, FS and codec mappings stay read-only. This context owns the
+// dedicated AW engine only. Never touch it again after a clock drops.
+struct AwBus {
+	Window engine;
+	Window gates[sizeof(kAwClocks) / sizeof(kAwClocks[0])];
+	bool lost = false;
+
+	bool running()
+	{
+		if (lost)
+			return false;
+		for (Window &gate : gates) {
+			if (read32(&gate, 0) & HES_AUDIO_GCC_CLK_OFF) {
+				lost = true;
+				return false;
+			}
+		}
+		return true;
+	}
+};
+
+uint32_t awRead(void *ctx, uint32_t off)
 {
-	uint32_t offReg = 0, offVal = 0;
-	if (!clocksRunning(kAwClocks, sizeof(kAwClocks) / sizeof(kAwClocks[0]), &offReg, &offVal)) {
-		printf("HES AUDIO: AW SE skipped (GCC clock off: %05x=%08x)\n", offReg, offVal);
-		return;
+	AwBus &bus = *static_cast<AwBus *>(ctx);
+	return bus.running() ? read32(&bus.engine, off) : UINT32_MAX;
+}
+
+void awWrite(void *ctx, uint32_t off, uint32_t value)
+{
+	AwBus &bus = *static_cast<AwBus *>(ctx);
+	if (bus.running())
+		writeAW(&bus.engine, off, value);
+}
+
+int useHaptics(const hes_aw_schedule *request)
+{
+	AwBus bus;
+	for (size_t i = 0; i < sizeof(kAwClocks) / sizeof(kAwClocks[0]); ++i) {
+		if (!mapWindow(bus.gates[i], HES_AUDIO_GCC_BASE + kAwClocks[i], 4))
+			return 5;
+	}
+	if (!bus.running()) {
+		printf("HES AUDIO: AW SE skipped (GCC clock off)\n");
+		return 5;
 	}
 	// Even chip ID reads require SE commands to send the register selector.
-	Window w;
-	if (!mapWindow(w, HES_AW_SE_BASE, HES_AUDIO_SE_SIZE, true)) {
+	if (!mapWindow(bus.engine, HES_AW_SE_BASE, HES_AUDIO_SE_SIZE, true)) {
 		printf("HES AUDIO: AW SE map failed\n");
-		return;
+		return 5;
 	}
-	if (!hes_geni_is_i2c(read32(&w, GENI_FW_REVISION_RO))) {
+	if (!hes_geni_is_i2c(awRead(&bus, GENI_FW_REVISION_RO))) {
 		printf("HES AUDIO: AW SE not in I2C mode\n");
-		return;
+		return 5;
 	}
-	const hes_geni_i2c io = { HES_AW_BUS, &w, read32, writeAW, delayUs, nowUs };
+	const hes_geni_i2c io = { HES_AW_BUS, &bus, awRead, awWrite, delayUs, nowUs };
+	if (request) {
+		const auto rc = hes_geni_aw_play(&io, request->channel_mask, request->waveform_id,
+		                                 request->wave.gain, request->wave.duration_ms);
+		return rc == HES_GENI_DONE && !bus.lost ? 0 : 5;
+	}
 	const uint32_t addresses[] = { HES_AW_RIGHT_ADDR, HES_AW_LEFT_ADDR };
 	uint32_t target = 0;
 	for (uint32_t addr : addresses) {
@@ -186,7 +277,7 @@ void probeHaptics()
 		printf("HES AUDIO: AW@%02x id=%04x match=%d rc=%d\n", addr,
 		       static_cast<unsigned>(id), match ? 1 : 0, static_cast<int>(rc));
 		if (rc != HES_GENI_DONE && rc != HES_GENI_NACK)
-			return;
+			return 5;
 		if (match && !target)
 			target = addr;
 	}
@@ -194,6 +285,7 @@ void probeHaptics()
 		const auto rc = hes_geni_aw_buzz(&io, target);
 		printf("HES AUDIO: AW@%02x buzz rc=%d\n", target, static_cast<int>(rc));
 	}
+	return 0;
 }
 
 void worker(void *, wait_result_t)
@@ -203,10 +295,27 @@ void worker(void *, wait_result_t)
 	if (probe == 1)
 		census();
 	if (haptics == 1 || haptics == 2)
-		probeHaptics();
+		useHaptics(nullptr);
+	if (haptics == 3)
+		__atomic_store_n(&triggerReady, 1U, __ATOMIC_RELEASE);
 	thread_terminate(current_thread());
 }
 } // namespace
+
+extern "C" int hes_haptics_trigger(uint32_t channel_mask, uint8_t waveform_id, uint8_t gain,
+                                    uint32_t duration_ms)
+{
+	hes_aw_schedule request;
+	if (!hes_aw8693x_schedule(channel_mask, waveform_id, gain, duration_ms, &request))
+		return 22; // EINVAL, before mapping even the GCC
+	if (!__atomic_load_n(&triggerReady, __ATOMIC_ACQUIRE))
+		return 1; // EPERM
+	if (__atomic_exchange_n(&triggerBusy, 1U, __ATOMIC_ACQUIRE))
+		return 16; // EBUSY
+	const int rc = useHaptics(&request);
+	__atomic_store_n(&triggerBusy, 0U, __ATOMIC_RELEASE);
+	return rc;
+}
 
 extern "C" void baldur_audio_start(void)
 {
@@ -214,7 +323,7 @@ extern "C" void baldur_audio_start(void)
 		return;
 	(void)PE_parse_boot_argn("hes-audio-probe", &probe, sizeof(probe));
 	(void)PE_parse_boot_argn("hes-haptics", &haptics, sizeof(haptics));
-	if (probe != 1 && haptics != 1 && haptics != 2)
+	if (probe != 1 && haptics != 1 && haptics != 2 && haptics != 3)
 		return;
 	thread_t thread = THREAD_NULL;
 	if (kernel_thread_start(&worker, nullptr, &thread) == KERN_SUCCESS)

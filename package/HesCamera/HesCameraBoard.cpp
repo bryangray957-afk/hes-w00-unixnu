@@ -3,7 +3,8 @@
  * HES-W00 camera census, sensor chip-ID read and PMH0101 flash LED glue.
  *
  * Boot arguments:
- *   hes-camera  0 off (default), 1 read-only census, 2 also read sensor IDs
+ *   hes-camera  0 off (default), 1 read-only census, 2 also read sensor IDs,
+ *               3 also prepare stream plans in memory (no sensor programming)
  *   hes-flash   0 off (default), 1 read-only census, 2 one short torch pulse
  *
  * A read from a camera or QUP block without a clock can hang the bus. The
@@ -175,6 +176,17 @@ void wr(const Window &w, uint32_t off, uint32_t v)
 
 /* ---- Gates and pads ---- */
 
+bool gateRunning(unsigned id, const Window &w)
+{
+	const uint32_t v = rd(w, 0);
+	switch (kGates[id].kind) {
+	case GateKind::Gdsc:   return hes_cam_gdsc_on(v);
+	case GateKind::Branch: return hes_cam_branch_running(v);
+	case GateKind::Voted:  return hes_cam_voted_branch_running(v);
+	}
+	return false;
+}
+
 bool gateOpen(unsigned id, const char **why)
 {
 	const Gate &g = kGates[id];
@@ -184,14 +196,9 @@ bool gateOpen(unsigned id, const char **why)
 	Window w;
 	if (!mapWindow(w, static_cast<uint64_t>(g.base) + gateOffsets[id], 4))
 		return false;
-	const uint32_t v = rd(w, 0);
+	const bool running = gateRunning(id, w);
 	unmapWindow(w);
-	switch (g.kind) {
-	case GateKind::Gdsc:   return hes_cam_gdsc_on(v);
-	case GateKind::Branch: return hes_cam_branch_running(v);
-	case GateKind::Voted:  return hes_cam_voted_branch_running(v);
-	}
-	return false;
+	return running;
 }
 
 // In table order: the power domain is checked before its clocks.
@@ -269,14 +276,55 @@ void runCensus()
 
 /* ---- Sensor chip IDs ---- */
 
+// Keep the read-only gate windows for the lifetime of the transaction.
+// Loss of a gate latches the bus closed, including timeout cleanup writes.
+struct SensorBus {
+	Window gates[kGateCount] = {};
+	Window controller = {};
+	bool lost = false;
+
+	~SensorBus()
+	{
+		unmapWindow(controller);
+		for (Window &gate : gates)
+			unmapWindow(gate);
+	}
+
+	bool open(unsigned set, const char **why)
+	{
+		for (unsigned i = 0; i < kGateCount; ++i) {
+			if (!(set & (1U << i)))
+				continue;
+			const Gate &g = kGates[i];
+			*why = g.arg;
+			if (!hes_cam_gate_offset_valid(gateOffsets[i], g.size) ||
+			    !mapWindow(gates[i], static_cast<uint64_t>(g.base) + gateOffsets[i], 4) ||
+			    !gateRunning(i, gates[i]))
+				return false;
+		}
+		return true;
+	}
+
+	bool running()
+	{
+		for (unsigned i = 0; i < kGateCount && !lost; ++i)
+			if (gates[i].map && !gateRunning(i, gates[i]))
+				lost = true;
+		return !lost;
+	}
+};
+
 uint32_t ioRead(void *ctx, uint32_t off)
 {
-	return rd(*static_cast<const Window *>(ctx), off);
+	SensorBus &bus = *static_cast<SensorBus *>(ctx);
+	return bus.running() ? rd(bus.controller, off) : UINT32_MAX;
 }
 
 void ioWrite(void *ctx, uint32_t off, uint32_t v)
 {
-	wr(*static_cast<const Window *>(ctx), off, v);
+	SensorBus &bus = *static_cast<SensorBus *>(ctx);
+	if (bus.running())
+		wr(bus.controller, off, v);
 }
 
 void ioDelay(void *, uint32_t us)
@@ -284,41 +332,45 @@ void ioDelay(void *, uint32_t us)
 	IODelay(us);
 }
 
-void probeSensor(bool rear)
+bool probeSensor(bool rear, bool prepare)
 {
 	const char *name = rear ? "rear" : "front";
 	bool &dead = rear ? cciDead : se8Dead;
 	const char *why = nullptr;
 	if (dead) {
-		REPORT(status, "%s skipped: controller timed out before\n", name);
-		return;
+		REPORT(status, "%s skipped: previous timeout or clock loss\n", name);
+		return false;
 	}
 	uint32_t ctl = 0, io = 0;
 	if (!readPin(rear ? HES_CAM_REAR_RESET_GPIO : HES_CAM_FRONT_RESET_GPIO, &ctl, &io) ||
 	    !hes_cam_reset_released(ctl, io)) {
 		REPORT(status, "%s skipped: sensor held in reset\n", name);
-		return;
+		return false;
 	}
 	if (rear) {
 		static const uint32_t pins[] = { HES_CAM_REAR_SDA_GPIO, HES_CAM_REAR_SCL_GPIO };
 		for (uint32_t gpio : pins) {
 			if (!readPin(gpio, &ctl, &io) || !hes_cam_bus_pin_idle(ctl, io)) {
 				REPORT(status, "rear skipped: GPIO%u not an idle, powered bus pin\n", gpio);
-				return;
+				return false;
 			}
 		}
 	}
-	if (!gatesOpen(rear ? kCciGates : kSe8Gates, &why)) {
+	const unsigned controller = rear ? kCciGates : kSe8Gates;
+	const unsigned phy = rear ? kPhy1Gates : kPhy4Gates;
+	SensorBus bus;
+	hes_cam_prep plan = {};
+	const bool open = bus.open(controller | (prepare ? phy : 0U), &why);
+	if (!open || (prepare && !hes_cam_prep_begin(&plan, rear ? HES_CAM_REAR : HES_CAM_FRONT, open))) {
 		REPORT(status, "%s skipped: %s unset or off\n", name, why);
-		return;
+		return false;
 	}
-	Window w;
-	if (!mapWindow(w, rear ? HES_CAM_CCI0_BASE : HES_CAM_SE8_BASE,
+	if (!mapWindow(bus.controller, rear ? HES_CAM_CCI0_BASE : HES_CAM_SE8_BASE,
 	               rear ? HES_CAM_CCI0_SIZE : HES_CAM_SE8_SIZE, true)) {
 		REPORT(status, "%s skipped: map failed\n", name);
-		return;
+		return false;
 	}
-	const hes_cam_io ops = { &w, &ioRead, &ioWrite, &ioDelay };
+	const hes_cam_io ops = { &bus, &ioRead, &ioWrite, &ioDelay };
 	for (uint16_t reg : hes_cam_id_regs) {
 		const hes_cam_id_request req = {
 			static_cast<uint8_t>(rear ? HES_CAM_REAR_ADDR : HES_CAM_FRONT_ADDR), 2, reg
@@ -326,6 +378,13 @@ void probeSensor(bool rear)
 		uint16_t id = 0;
 		const hes_cam_result rc = rear ? hes_cci_read_id(&ops, HES_CAM_REAR_CCI_MASTER, &req, &id)
 		                               : hes_se_read_id(&ops, &req, &id);
+		if (bus.lost) {
+			dead = true;
+			REPORT(status, "%s aborted: clock lost\n", name);
+			return false;
+		}
+		if (prepare)
+			hes_cam_prep_id(&plan, rc, reg, id);
 		if (rc == HES_CAM_OK) {
 			const hes_cam_id_match *match = hes_cam_find_id(reg, id);
 			REPORT(status, "%s reg=%04x id=%04x %s\n", name, reg, id, match ? match->name : "unknown");
@@ -340,7 +399,23 @@ void probeSensor(bool rear)
 		if (rc != HES_CAM_NACK && rc != HES_CAM_BAD_ID)
 			break;
 	}
-	unmapWindow(w);
+	if (!prepare)
+		return !dead;
+	// RAW10 planning loads only. Never submit this candidate configuration.
+	const hes_cam_mode mode = { rear ? 4U : 2U, 10U, rear ? 240000000U : 120000000U, 400000000U };
+	if (!hes_cam_prep_plan(&plan, bus.running(), &mode)) {
+		REPORT(status, "%s prep skipped: stage=%u clocks=%u\n", name,
+		       static_cast<unsigned>(plan.stage), bus.lost ? 0U : 1U);
+		return false;
+	}
+	const hes_cam_dphy &t = plan.timing;
+	REPORT(status, "%s %s@36 CSIPHY%u dry run: mask=%x bps/lane=%u hs=%uns clk=%uns\n",
+	       name, rear ? "CCI0.M1" : "SE8", t.phy, t.lane_mask, t.lane_bps, t.hs_settle_ns, t.clk_settle_ns);
+	if (rear)
+		REPORT(status, "rear standby plan: %u CCI words\n", static_cast<unsigned>(plan.cci_words));
+	else
+		REPORT(status, "front standby plan: %02x %02x %02x\n", plan.se8[0], plan.se8[1], plan.se8[2]);
+	return true;
 }
 
 /* ---- Flash LED ---- */
@@ -402,9 +477,9 @@ void worker(void *, wait_result_t)
 	REPORT(status, "camera=%u flash=%u\n", cameraLevel, flashLevel);
 	if (cameraLevel >= 1)
 		runCensus();
-	if (cameraLevel == 2) {
-		probeSensor(true);
-		probeSensor(false);
+	if (cameraLevel >= 2) {
+		probeSensor(true, cameraLevel == 3);
+		probeSensor(false, cameraLevel == 3);
 	}
 	if (flashLevel >= 1)
 		runFlash();
@@ -440,7 +515,7 @@ extern "C" void baldur_camera_start(void)
 	(void)PE_parse_boot_argn("hes-camera", &camera, sizeof(camera));
 	(void)PE_parse_boot_argn("hes-flash", &flash, sizeof(flash));
 	// Unknown levels mean off.
-	camera = camera <= 2 ? camera : 0;
+	camera = camera <= 3 ? camera : 0;
 	flash = flash <= 2 ? flash : 0;
 	if (!camera && !flash)
 		return;
@@ -469,11 +544,11 @@ extern "C" size_t baldur_cam_format_status(char *dst, size_t cap)
 	return copyReport(status, enabled, dst, cap);
 }
 
-// 1 repeats the census, 2 the chip-ID read. The boot argument is the ceiling
+// 1 repeats the census, 2 the chip-ID read, 3 the dry run. The boot argument is the ceiling
 // and the flash LED can not be triggered from here.
 extern "C" int baldur_cam_trigger_probe(int mode)
 {
-	if (mode != 1 && mode != 2)
+	if (mode < 1 || mode > 3)
 		return kErrInvalid;
 	if (static_cast<uint32_t>(mode) > __atomic_load_n(&cameraLevel, __ATOMIC_ACQUIRE))
 		return kErrPerm;
@@ -484,9 +559,10 @@ extern "C" int baldur_cam_trigger_probe(int mode)
 		runCensus();
 	} else {
 		clearReport(status);
-		probeSensor(true);
-		probeSensor(false);
-		rc = cciDead && se8Dead ? kErrIO : 0;
+		const bool rear = probeSensor(true, mode == 3);
+		const bool front = probeSensor(false, mode == 3);
+		if ((mode == 3 && (!rear || !front)) || (cciDead && se8Dead))
+			rc = kErrIO;
 	}
 	release();
 	return rc;

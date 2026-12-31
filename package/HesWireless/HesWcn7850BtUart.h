@@ -56,6 +56,11 @@ enum hes_wcn_bt_result {
 enum hes_wcn_bt_result hes_wcn_bt_reset_probe(const struct hes_wcn_bt_io *io,
                                               struct hes_wcn_bt_complete *out);
 
+/* Mode 3 only. Exclusive, preconfigured FIFO UART. Send one H4 command
+ * and consume one H4 event, with a rate change in between if needed. */
+bool hes_wcn_bt_uart_send(const struct hes_wcn_bt_io *io, const uint8_t *cmd, size_t len);
+size_t hes_wcn_bt_uart_event(const struct hes_wcn_bt_io *io, uint8_t *dst, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif

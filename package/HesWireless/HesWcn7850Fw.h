@@ -1,0 +1,81 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+#ifndef HES_WCN7850_FW_H
+#define HES_WCN7850_FW_H
+
+#include "HesWcn7850Qmi.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Externally authenticated kiwi_v2 images, already pinned at their IOVAs.
+ * The M3 image is opaque. The AMSS profile supports one complete ELF file,
+ * not split segments. No allocation, cache maintenance or MMIO here. */
+struct hes_wcn_image {
+	const uint8_t *data;
+	size_t size;
+	uint64_t dma;
+};
+
+struct hes_wcn_fw_layout {
+	struct hes_wcn_image amss, m3;
+	uint8_t *vectors;
+	size_t vector_cap;
+	uint64_t vector_dma;
+	uint32_t sequence;
+};
+
+struct hes_wcn_fw_plan {
+	struct hes_wcn_image amss, m3;
+	struct hes_wcn_bhi bhi, bhie;
+	size_t chunks;
+};
+
+bool hes_wcn_fw_validate(const uint8_t *src, size_t len);
+bool hes_wcn_fw_prepare(const struct hes_wcn_fw_layout *layout, struct hes_wcn_fw_plan *out);
+bool hes_wcn_fw_chunk(const struct hes_wcn_fw_plan *plan, size_t index, struct hes_wcn_image *out);
+
+enum hes_wcn_ring_id {
+	HES_RING_COMMAND, HES_RING_EVENT, HES_RING_TX, HES_RING_RX, HES_RING_COUNT
+};
+
+struct hes_wcn_runtime {
+	enum hes_wcn_mhi_state state;
+	struct hes_wcn_ring rings[HES_RING_COUNT];
+	uint32_t starting; /* one outstanding START_CH */
+	bool tx_started, rx_started;
+	struct hes_wcn_qmi qmi; /* owns the single pending IPCR transaction */
+};
+
+/* Host shadows. Caller serializes operations and publishes successful TREs
+ * before ringing the returned doorbells. An event ring is device-produced. */
+bool hes_wcn_fw_init(struct hes_wcn_runtime *rt, const struct hes_wcn_fw_plan *plan,
+                     const struct hes_wcn_ring rings[HES_RING_COUNT]);
+bool hes_wcn_fw_transition(struct hes_wcn_runtime *rt, uint32_t mhi_status);
+bool hes_wcn_fw_start(struct hes_wcn_runtime *rt, uint32_t channel,
+                      uint8_t *tre, size_t cap, struct hes_wcn_post *out);
+bool hes_wcn_fw_transfer(struct hes_wcn_runtime *rt, uint32_t channel,
+                         uint64_t dma, size_t len, uint8_t *tre, size_t cap,
+                         struct hes_wcn_post *out);
+/* Consume one successful command completion or IPCR EOT at the current event
+ * head. producer is the device's next event pointer, not a host index. */
+bool hes_wcn_fw_event(struct hes_wcn_runtime *rt, uint64_t producer,
+                      const uint8_t *event, size_t len, uint64_t *recycle_db);
+
+struct hes_wcn_ipcr {
+	void *ctx;
+	uint8_t *tx, *rx;
+	size_t tx_cap, rx_cap;
+	/* Synchronous IPCR transport, returns exactly one reply's byte count. */
+	size_t (*exchange)(void *, struct hes_wcn_runtime *, size_t tx_bytes);
+};
+
+/* The initial RX datagram is QRTR NEW_SERVER. The transport handles
+ * unrelated indications and QRTR flow control outside the handshake. */
+bool hes_wcn_fw_wlfw(struct hes_wcn_runtime *rt, const struct hes_wcn_qmi_config *config,
+                     const struct hes_wcn_ipcr *io, size_t server_len);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

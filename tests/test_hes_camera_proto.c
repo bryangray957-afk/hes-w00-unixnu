@@ -70,6 +70,88 @@ static void test_ids(void)
 	assert(!hes_cam_find_id(0x300B, 0x1234));
 }
 
+static void test_cci_plan(void)
+{
+	struct hes_cam_reg8 seq[HES_CCI_PLAN_WORDS] = {{0x1234, 0xAB}, {0xFFFF, 0xFF}};
+	uint32_t words[HES_CCI_PLAN_WORDS] = {0};
+	assert(hes_cci_plan_reg8(1, 0x36, seq, 2, words, 4) == 4);
+	assert(words[0] == 0x361 && words[1] == 0xAB341239 && words[2] == 0xFFFFFF39);
+	assert(words[3] == 0x108);
+	assert(hes_cci_plan_reg8(1, 0x36, seq, HES_CCI_PLAN_WORDS - 2, words, HES_CCI_PLAN_WORDS)
+	       == HES_CCI_PLAN_WORDS);
+	words[0] = 0xBEEF;
+	assert(!hes_cci_plan_reg8(1, 0x36, seq, 2, words, 3));
+	assert(!hes_cci_plan_reg8(1, 0x36, seq, HES_CCI_PLAN_WORDS - 1, words, SIZE_MAX));
+	assert(!hes_cci_plan_reg8(1, 0x36, seq, SIZE_MAX, words, SIZE_MAX));
+	assert(!hes_cci_plan_reg8(1, 0x36, seq, 0, words, 8));
+	assert(!hes_cci_plan_reg8(0, 0x36, seq, 1, words, 8));
+	assert(!hes_cci_plan_reg8(1, 0x136, seq, 1, words, 8));
+	assert(!hes_cci_plan_reg8(1, 0x50, seq, 1, words, 8));
+	assert(!hes_cci_plan_reg8(1, 0x36, NULL, 1, words, 8));
+	assert(!hes_cci_plan_reg8(1, 0x36, seq, 1, NULL, 8));
+	seq[1].value = 256;
+	assert(!hes_cci_plan_reg8(1, 0x36, seq, 2, words, 8));
+	seq[1].value = 1;
+	seq[1].reg = 65536;
+	assert(!hes_cci_plan_reg8(1, 0x36, seq, 2, words, 8));
+	assert(words[0] == 0xBEEF);
+}
+
+static void test_dphy(void)
+{
+	struct hes_cam_mode m = {4, 10, 320000000, 400000000};
+	struct hes_cam_dphy d;
+	assert(hes_cam_dphy_timing(1, &m, &d));
+	assert(d.phy == 1 && d.lane_mask == 0x1F && d.lane_bps == 800000000);
+	assert(d.hs_settle_ns == 125 && d.clk_settle_ns == 198);
+	assert(!hes_cam_dphy_timing(2, &m, &d));
+	assert(!hes_cam_dphy_timing(4, NULL, &d) && !hes_cam_dphy_timing(4, &m, NULL));
+	m.pixel_hz++;
+	assert(!hes_cam_dphy_timing(1, &m, &d)); /* payload exceeds capacity by 10 bps */
+	m = (struct hes_cam_mode){1, 8, 10000000, 40000000};
+	assert(hes_cam_dphy_timing(4, &m, &d) && d.hs_settle_ns == 215 && d.lane_mask == 3);
+	m.link_hz = 1250000000;
+	assert(hes_cam_dphy_timing(4, &m, &d) && d.hs_settle_ns == 119);
+	const struct hes_cam_mode bad[] = {
+		{0, 8, 1, 40000000}, {5, 8, 1, 40000000}, {1, 0, 1, 40000000},
+		{1, 9, 1, 40000000}, {1, 16, 0, 40000000}, {4, 16, UINT64_MAX, 40000000},
+		{1, 8, 1, 0}, {1, 8, 1, 39999999}, {1, 8, 1, UINT64_MAX}, {1, 8, 1, 1250000001}
+	};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+		assert(!hes_cam_dphy_timing(1, &bad[i], &d));
+}
+
+static void test_prep(void)
+{
+	struct hes_cam_prep p;
+	const struct hes_cam_mode m = {2, 10, 120000000, 400000000};
+	assert(!hes_cam_prep_begin(&p, HES_CAM_REAR, false) && p.stage == HES_CAM_BLOCKED);
+	assert(!hes_cam_prep_begin(&p, (enum hes_cam_route)2, true));
+	assert(!hes_cam_prep_plan(&p, true, &m));
+	for (unsigned i = 0; i < 2; ++i) {
+		enum hes_cam_route route = i ? HES_CAM_FRONT : HES_CAM_REAR;
+		assert(hes_cam_prep_begin(&p, route, true));
+		assert(hes_cam_prep_id(&p, HES_CAM_TIMEOUT, 0, 0) == HES_CAM_FAILED);
+		assert(hes_cam_prep_id(&p, HES_CAM_OK, 0x300B, 0x5675) == HES_CAM_FAILED);
+		assert(!hes_cam_prep_plan(&p, true, &m));
+		assert(hes_cam_prep_begin(&p, route, true));
+		assert(hes_cam_prep_id(&p, HES_CAM_OK, 0x300B, 0x5675) == HES_CAM_IDENTIFIED);
+		assert(!hes_cam_prep_plan(&p, false, &m) && p.stage == HES_CAM_BLOCKED);
+		assert(hes_cam_prep_begin(&p, route, true));
+		assert(hes_cam_prep_id(&p, HES_CAM_NACK, 0x300B, 0) == HES_CAM_PROBING);
+		assert(hes_cam_prep_id(&p, HES_CAM_OK, 0, 0x1234) == HES_CAM_PROBING);
+		assert(!hes_cam_prep_plan(&p, true, &m));
+		assert(hes_cam_prep_id(&p, HES_CAM_OK, 0x16, 0x355) == HES_CAM_IDENTIFIED);
+		assert(hes_cam_prep_plan(&p, true, &m) && p.stage == HES_CAM_PLANNED);
+		assert(p.timing.phy == (i ? 4U : 1U));
+		if (i)
+			assert(!p.cci_words && p.se8[0] == 1 && !p.se8[1] && !p.se8[2]);
+		else
+			assert(p.cci_words == 3 && p.cci[1] == 0x139 && !p.se8[0]);
+		assert(!hes_cam_prep_plan(&p, true, &m));
+	}
+}
+
 /* ---- Fake controllers ---- */
 
 enum fault { FAULT_NONE, FAULT_NACK, FAULT_ERROR, FAULT_TIMEOUT };
@@ -542,6 +624,9 @@ int main(void)
 {
 	test_gates();
 	test_ids();
+	test_cci_plan();
+	test_dphy();
+	test_prep();
 	test_cci();
 	test_se();
 	test_policy();

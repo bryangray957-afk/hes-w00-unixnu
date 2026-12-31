@@ -114,7 +114,8 @@ struct hes_wcn_qrtr {
 	size_t len;
 };
 /* QRTR v1. Exactly one datagram including four-byte padding. Decode borrows
- * the unpadded payload. Encode returns total padded length. */
+ * the unpadded payload. Encode returns total padded length. A payload
+ * already at dst + HES_QRTR_HEADER_BYTES is permitted for in-place framing. */
 size_t hes_wcn_qrtr_encode(uint8_t *dst, size_t cap, const struct hes_wcn_qrtr *pkt);
 bool hes_wcn_qrtr_decode(const uint8_t *src, size_t len, struct hes_wcn_qrtr *out);
 

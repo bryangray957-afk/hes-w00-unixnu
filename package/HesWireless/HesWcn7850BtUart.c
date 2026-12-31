@@ -205,3 +205,82 @@ hes_wcn_bt_reset_probe(const struct hes_wcn_bt_io *io, struct hes_wcn_bt_complet
 	}
 	return HES_BT_TIMEOUT;
 }
+
+bool
+hes_wcn_bt_uart_send(const struct hes_wcn_bt_io *io, const uint8_t *cmd, size_t len)
+{
+	struct hes_wcn_bt_census c;
+	struct hes_wcn_h4 frame;
+	const uint64_t se = HES_WCN_BT_UART_BASE;
+	if (!io || !io->write || !io->sleep_ms || !len ||
+	    hes_wcn_h4_decode(cmd, len, &frame) != len || frame.type != HES_H4_CMD ||
+	    !hes_wcn_bt_census_read(io, &c) || !c.ready ||
+	    !io->write(io->ctx, se + TX_LEN, (uint32_t)len) ||
+	    !io->write(io->ctx, se + M_CMD, UART_START))
+		return false;
+
+	/* Feed only an empty FIFO. No assumption about the inherited FIFO depth. */
+	size_t at = 0;
+	unsigned waits = 0;
+	while (waits < TX_POLLS) {
+		uint32_t irq, status, fifo;
+		if (!clocks(io, &c) || !c.se_on || !se_read(io, M_IRQ, &irq) ||
+		    (irq & 0x3300003eU) || !se_read(io, SE_STATUS, &status) ||
+		    !(status & S_ACTIVE) || !se_read(io, TX_STATUS, &fifo))
+			return false;
+		if (!fifo && at < len) {
+			uint32_t word = 0;
+			for (unsigned j = 0; j < 4 && at < len; ++j)
+				word |= (uint32_t)cmd[at++] << (8 * j);
+			if (!io->write(io->ctx, se + TX_DATA, word))
+				return false;
+			waits = 0;
+		} else if (!fifo && !(status & M_ACTIVE)) {
+			return true;
+		} else {
+			io->sleep_ms(io->ctx, 1);
+			++waits;
+		}
+	}
+	return false;
+}
+
+size_t
+hes_wcn_bt_uart_event(const struct hes_wcn_bt_io *io, uint8_t *dst, size_t cap)
+{
+	if (!io || !io->read || !io->sleep_ms || !dst || cap < 3)
+		return 0;
+	uint8_t bytes[3 + UINT8_MAX];
+	size_t used = 0;
+	for (unsigned i = 0; i < RX_POLLS; ++i) {
+		struct hes_wcn_bt_census c;
+		uint32_t irq, fifo, word;
+		if (!clocks(io, &c) || !c.se_on || !se_read(io, S_IRQ, &irq) ||
+		    (irq & 0x0300003eU) || !se_read(io, RX_STATUS, &fifo))
+			return 0;
+		uint32_t words = fifo & 0x1ffffffU;
+		if (!words) {
+			io->sleep_ms(io->ctx, 1);
+			continue;
+		}
+		unsigned n = words == 1 && (fifo >> 31) ? (fifo >> 28) & 7U : 4;
+		if (!n)
+			n = 4;
+		if (n > 4 || n > sizeof(bytes) - used ||
+		    !io->read(io->ctx, HES_WCN_BT_UART_BASE + RX_DATA, &word))
+			return 0;
+		for (unsigned j = 0; j < n; ++j)
+			bytes[used++] = (uint8_t)(word >> (8 * j));
+		if (used < 3)
+			continue;
+		size_t total = hes_wcn_h4_size(bytes, used);
+		if (bytes[0] != HES_H4_EVT || total < used || total > cap)
+			return 0;
+		if (used == total) {
+			for (size_t j = 0; j < total; ++j)
+				dst[j] = bytes[j];
+			return total;
+		}
+	}
+	return 0;
+}

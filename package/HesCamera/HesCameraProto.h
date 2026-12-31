@@ -97,6 +97,52 @@ enum hes_cam_result hes_cci_read_id(const struct hes_cam_io *io, uint32_t master
 enum hes_cam_result hes_se_read_id(const struct hes_cam_io *io,
                                    const struct hes_cam_id_request *req, uint16_t *id);
 
+/* ---- Mode 3. Plans are data only. No stream-on or queue submission. ---- */
+
+#define HES_CCI_PLAN_WORDS 16U /* software budget, including SET_PARAM and REPORT */
+
+struct hes_cam_reg8 {
+	uint32_t reg, value; /* check before narrowing to 16 and 8 bits */
+};
+
+/* Rear CCI0 master 1 queue 0. Returns zero without changing words on error. */
+size_t hes_cci_plan_reg8(uint32_t master, uint32_t addr, const struct hes_cam_reg8 *seq,
+                         size_t count, uint32_t *words, size_t capacity);
+
+struct hes_cam_mode {
+	uint32_t lanes, bits_per_pixel;
+	uint64_t pixel_hz, link_hz; /* link_hz is the DDR clock, not the bit rate */
+};
+
+struct hes_cam_dphy {
+	uint32_t phy, lane_bps;
+	uint32_t lane_mask; /* logical clock bit 0, data lanes 1..4 */
+	uint32_t hs_settle_ns, clk_settle_ns;
+};
+
+bool hes_cam_dphy_timing(uint32_t phy, const struct hes_cam_mode *mode, struct hes_cam_dphy *out);
+
+enum hes_cam_route { HES_CAM_REAR, HES_CAM_FRONT };
+enum hes_cam_stage {
+	HES_CAM_BLOCKED, HES_CAM_PROBING, HES_CAM_IDENTIFIED, HES_CAM_PLANNED, HES_CAM_FAILED
+};
+
+struct hes_cam_prep {
+	enum hes_cam_route route;
+	enum hes_cam_stage stage;
+	const struct hes_cam_id_match *sensor;
+	struct hes_cam_dphy timing;
+	uint32_t cci[HES_CCI_PLAN_WORDS];
+	size_t cci_words;
+	uint8_t se8[3]; /* front only, raw wire order */
+};
+
+/* One per probe. Both the controller and the matching PHY must be clocked. */
+bool hes_cam_prep_begin(struct hes_cam_prep *p, enum hes_cam_route route, bool clocks_ok);
+enum hes_cam_stage hes_cam_prep_id(struct hes_cam_prep *p, enum hes_cam_result rc,
+                                    uint16_t reg, uint16_t id);
+bool hes_cam_prep_plan(struct hes_cam_prep *p, bool clocks_ok, const struct hes_cam_mode *mode);
+
 /* ---- PMH0101 flash LED ---- */
 
 #define HES_FLASH_REVISION            0x01U

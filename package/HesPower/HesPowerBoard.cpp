@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "HesSoccpGlink.h"
+#include "HesBatteryOcv.h"
 #include "HesFanProto.h"
 #include "HesSpmiHw.h"
 #include "HesSpmiProto.h"
@@ -37,6 +38,8 @@ void hes_battery_publish(const hes_battery &, const hes_usb_input *);
 
 namespace {
 uint32_t started, level = 1;
+uint32_t battOcv = 0;
+hes_battery_ocv ocvState;
 uint32_t fanLevel = 0;
 uint32_t fanPpr = 2;
 uint32_t fanTestPct = 0;
@@ -441,14 +444,23 @@ void battery(const hes_power_poll &poll)
 		__atomic_store_n(&usbVbusValid, 0U, __ATOMIC_RELEASE);
 	}
 	static bool placeholderLogged = false;
+	hes_battery bat;
 	if (level == 3 && placeholder) {
+		// sweep() invalidates temperature on any missing or faulted sensor.
+		if (battOcv == 1 && !fan.thermal_fault &&
+		    hes_battery_ocv_estimate(&ocvState, &poll, baldur_cpu_temp_dc(), &bat)) {
+			printf("HES POWER: estimated OCV %u%% filtered_uV=%u TSENS_dC=%d\n",
+			       bat.percent, ocvState.ema_uv, bat.temp_deci_c);
+			hes_battery_publish(bat, usbOK ? &usb : nullptr);
+			return;
+		}
 		if (!placeholderLogged) {
 			placeholderLogged = true;
 			printf("HES POWER: placeholder gauge (cap=5000 temp=2700); suppressing fake 50%% publication\n");
 		}
 		return;
 	}
-	hes_battery bat;
+	ocvState = {};
 	if (level == 3 && hes_power_read_battery(&poll, &format, &bat))
 		hes_battery_publish(bat, usbOK ? &usb : nullptr);
 }
@@ -524,6 +536,7 @@ void worker(void *, wait_result_t)
 				battery(poll);
 				expiry = now + 15000;
 			} else if (rc == HES_SOCCP_ERROR || rc == HES_SOCCP_LOST || (expiry && now >= expiry)) {
+				ocvState = {};
 				__atomic_store_n(&source, -1, __ATOMIC_RELEASE);
 				__atomic_store_n(&usbVbusValid, 0U, __ATOMIC_RELEASE);
 				expiry = 0;
@@ -566,13 +579,15 @@ extern "C" void baldur_platform_ipc_start(void)
 		return;
 	if (level == 3) {
 		uint32_t pol = 0;
+		(void)PE_parse_boot_argn("hes-batt-ocv", &battOcv, sizeof(battOcv));
 		(void)PE_parse_boot_argn("hes-batt-cap-div", &format.units_per_percent, sizeof(uint32_t));
 		(void)PE_parse_boot_argn("hes-batt-temp-div", &format.units_per_c, sizeof(uint32_t));
 		(void)PE_parse_boot_argn("hes-batt-ma-div", &format.units_per_ma, sizeof(uint32_t));
 		(void)PE_parse_boot_argn("hes-batt-pol", &pol, sizeof(pol));
 		if (pol == HES_POSITIVE_CHARGES || pol == HES_NEGATIVE_CHARGES)
 			format.polarity = static_cast<hes_current_polarity>(pol);
-		printf("HES POWER: cap-div=%u temp-div=%u ma-div=%u pol=%u (zero disables publication)\n",
+		printf("HES POWER: placeholder OCV=%d, gauge cap-div=%u temp-div=%u ma-div=%u pol=%u\n",
+		       battOcv == 1 ? 1 : 0,
 		       format.units_per_percent, format.units_per_c, format.units_per_ma,
 		       static_cast<unsigned>(format.polarity));
 	}

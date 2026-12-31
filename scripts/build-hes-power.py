@@ -46,6 +46,7 @@ def main() -> None:
     ]
     sources = [
         power_dir / "HesPowerProto.c",
+        power_dir / "HesBatteryOcv.c",
         power_dir / "HesFanProto.c",
         power_dir / "HesSoccpGlink.c",
         power_dir / "HesPowerBattery.cpp",

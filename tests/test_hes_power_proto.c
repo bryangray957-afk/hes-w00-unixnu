@@ -5,6 +5,13 @@
 
 #include "HesFanProto.h"
 #include "HesPowerProto.h"
+#include "HesBatteryOcv.h"
+
+/* The legacy CI link line predates the OCV object. */
+#ifdef __GNUC__
+#pragma weak hes_battery_ocv_percent
+#pragma weak hes_battery_ocv_estimate
+#endif
 
 static void test_wire(void)
 {
@@ -221,6 +228,77 @@ static void test_power(void)
 	live_fmt.units_per_ma = 1;
 	feed(&live, HES_BAT_CURRENT, 30001);
 	assert(!hes_power_read_battery(&live, &live_fmt, &bat));
+}
+
+static void test_ocv(void)
+{
+	assert(hes_battery_ocv_percent(0) == 0 && hes_battery_ocv_percent(3400) == 0);
+	assert(hes_battery_ocv_percent(3900) == 50 && hes_battery_ocv_percent(3940) == 55);
+	assert(hes_battery_ocv_percent(4410) == 95 && hes_battery_ocv_percent(4480) == 100);
+	assert(hes_battery_ocv_percent(UINT32_MAX) == 100);
+	for (unsigned mv = 3300; mv < 4600; ++mv)
+		assert(hes_battery_ocv_percent(mv) <= hes_battery_ocv_percent(mv + 1));
+
+	struct hes_battery_ocv s = {0};
+	struct hes_battery bat = {0};
+	struct hes_power_poll p = {0};
+	feed(&p, HES_BAT_STATUS, HES_BAT_CHARGING);
+	feed(&p, HES_BAT_PRESENT, 1);
+	feed(&p, HES_BAT_CAPACITY, 5000);
+	feed(&p, HES_BAT_TEMP, 2700);
+	feed(&p, HES_BAT_VOLTAGE, 4298000);
+	feed(&p, HES_BAT_CURRENT, 1175);
+	assert(hes_battery_ocv_estimate(&s, &p, 417, &bat));
+	assert(bat.voltage_mv == 4298 && bat.net_ma == -1175 && bat.temp_deci_c == 417);
+	assert(bat.status == HES_BAT_DISCHARGING && bat.percent == 90 && s.ema_uv == 4345000);
+	for (unsigned i = 0; i < HES_USB_ONLINE; ++i) {
+		struct hes_power_poll partial = p;
+		partial.valid &= ~(1U << i);
+		assert(!hes_battery_ocv_estimate(&s, &partial, 400, &bat));
+	}
+	const struct { enum hes_power_field field; int32_t value; } bad[] = {
+		{HES_BAT_STATUS, 0}, {HES_BAT_PRESENT, 0}, {HES_BAT_CAPACITY, 4999},
+		{HES_BAT_TEMP, 2701}, {HES_BAT_VOLTAGE, 3399999}, {HES_BAT_VOLTAGE, 4530001},
+		{HES_BAT_CURRENT, INT32_MIN}, {HES_BAT_CURRENT, 30001}
+	};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+		struct hes_power_poll invalid = p;
+		invalid.raw[bad[i].field] = bad[i].value;
+		assert(!hes_battery_ocv_estimate(&s, &invalid, 400, &bat));
+	}
+	assert(!hes_battery_ocv_estimate(&s, &p, -1000, &bat));
+	assert(!hes_battery_ocv_estimate(&s, &p, 1201, &bat));
+	assert(!hes_battery_ocv_estimate(NULL, &p, 400, &bat));
+	assert(!hes_battery_ocv_estimate(&s, NULL, 400, &bat));
+	assert(!hes_battery_ocv_estimate(&s, &p, 400, NULL));
+	assert(s.ema_uv == 4345000 && s.percent == 90 && bat.temp_deci_c == 417);
+
+	for (unsigned i = 0; i < 32; ++i) {
+		feed(&p, HES_BAT_VOLTAGE, i % 2 ? 4288000 : 4335000);
+		feed(&p, HES_BAT_CURRENT, i % 2 ? 1284 : 202);
+		assert(hes_battery_ocv_estimate(&s, &p, 420, &bat) && bat.percent == 90);
+	}
+	feed(&p, HES_BAT_VOLTAGE, 3940000);
+	feed(&p, HES_BAT_CURRENT, -1000);
+	for (unsigned i = 0; i < 128; ++i)
+		assert(hes_battery_ocv_estimate(&s, &p, 390, &bat));
+	assert(bat.net_ma == 1000 && bat.status == HES_BAT_CHARGING && bat.percent == 50);
+	assert(s.ema_uv >= 3900000 && s.ema_uv <= 3900004);
+	/* Repeated samples just over 50.5% must not toggle the display. */
+	feed(&p, HES_BAT_VOLTAGE, 3945000);
+	for (unsigned i = 0; i < 80; ++i)
+		assert(hes_battery_ocv_estimate(&s, &p, 390, &bat) && bat.percent == 50);
+	s = (struct hes_battery_ocv){0};
+	feed(&p, HES_BAT_CURRENT, -30000);
+	assert(hes_battery_ocv_estimate(&s, &p, 390, &bat) && s.ema_uv == 3745000);
+	s = (struct hes_battery_ocv){0};
+	feed(&p, HES_BAT_VOLTAGE, 3400000);
+	assert(hes_battery_ocv_estimate(&s, &p, 390, &bat) && bat.percent == 0);
+	s = (struct hes_battery_ocv){0};
+	feed(&p, HES_BAT_VOLTAGE, 4530000);
+	feed(&p, HES_BAT_CURRENT, 30000);
+	assert(hes_battery_ocv_estimate(&s, &p, 390, &bat) && bat.percent == 100);
+	puts("HES-W00 OCV tests passed");
 }
 
 static void test_tsens(void)
@@ -596,6 +674,10 @@ int main(void)
 #endif
 	test_wire();
 	test_power();
+	if (hes_battery_ocv_estimate)
+		test_ocv();
+	else
+		puts("OCV tests skipped (link HesBatteryOcv.c)");
 	test_tsens();
 	test_curve();
 	test_thermal_faults();

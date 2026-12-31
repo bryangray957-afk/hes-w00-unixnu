@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 #include "HesCameraProto.h"
+#include "HesCameraHw.h"
 
 #define POLL_US                 10U
 #define POLL_LIMIT              2000U /* 20 ms */
@@ -122,6 +123,107 @@ static bool io_ok(const struct hes_cam_io *io)
 #define CCI_CMD_WRITE           9U
 #define CCI_CMD_READ            10U
 #define CCI_REPORT_IRQ          (1U << 8)
+
+size_t hes_cci_plan_reg8(uint32_t master, uint32_t addr, const struct hes_cam_reg8 *seq,
+                         size_t count, uint32_t *words, size_t capacity)
+{
+	if (master != HES_CAM_REAR_CCI_MASTER || addr != HES_CAM_REAR_ADDR ||
+	    !words || !seq || !count || count > HES_CCI_PLAN_WORDS - 2U || capacity < count + 2U)
+		return 0;
+	for (size_t i = 0; i < count; ++i) {
+		if (seq[i].reg > UINT16_MAX || seq[i].value > UINT8_MAX)
+			return 0;
+	}
+	words[0] = CCI_CMD_SET_PARAM | (addr << 4);
+	for (size_t i = 0; i < count; ++i) {
+		/* Low byte is the opcode and length. Send the high address byte first. */
+		words[i + 1] = CCI_CMD_WRITE | (3U << 4) | (seq[i].reg & 0xFF00U) |
+		               ((seq[i].reg & 0xFFU) << 16) | (seq[i].value << 24);
+	}
+	words[count + 1] = CCI_CMD_REPORT | CCI_REPORT_IRQ;
+	return count + 2U;
+}
+
+bool hes_cam_dphy_timing(uint32_t phy, const struct hes_cam_mode *m, struct hes_cam_dphy *out)
+{
+	/* Limit the planning model to RAW8/10/12/14/16 and 80..2500 Mbit/s/lane.
+	 * Bound the clock before doubling and allow for the full pixel payload. */
+	if (!out || !m || (phy != 1 && phy != 4) || !m->lanes || m->lanes > 4 ||
+	    m->bits_per_pixel < 8 || m->bits_per_pixel > 16 || (m->bits_per_pixel & 1U) ||
+	    !m->pixel_hz || m->pixel_hz > UINT64_MAX / m->bits_per_pixel ||
+	    m->link_hz < 40000000U || m->link_hz > 1250000000U)
+		return false;
+	const uint64_t bps = 2U * m->link_hz;
+	if (m->pixel_hz * m->bits_per_pixel > bps * m->lanes)
+		return false;
+	/* D-PHY receive window midpoints, rounded up once to whole ns.
+	 * HS: [85 ns + 6 UI, 145 ns + 10 UI]. CLK: [95 ns, 300 ns].
+	 * These are times, not SoC register codes or a physical pad map. */
+	*out = (struct hes_cam_dphy){
+		.phy = phy, .lane_bps = (uint32_t)bps,
+		.lane_mask = (1U << (m->lanes + 1U)) - 1U,
+		.hs_settle_ns = 115U + (uint32_t)((UINT64_C(8000000000) + bps - 1U) / bps),
+		.clk_settle_ns = 198U
+	};
+	return true;
+}
+
+bool hes_cam_prep_begin(struct hes_cam_prep *p, enum hes_cam_route route, bool clocks_ok)
+{
+	if (!p)
+		return false;
+	*p = (struct hes_cam_prep){ .route = route, .stage = HES_CAM_BLOCKED };
+	if (!clocks_ok || (route != HES_CAM_REAR && route != HES_CAM_FRONT))
+		return false;
+	p->stage = HES_CAM_PROBING;
+	return true;
+}
+
+enum hes_cam_stage hes_cam_prep_id(struct hes_cam_prep *p, enum hes_cam_result rc,
+                                    uint16_t reg, uint16_t id)
+{
+	if (!p || p->stage != HES_CAM_PROBING)
+		return HES_CAM_FAILED;
+	if (rc == HES_CAM_OK) {
+		p->sensor = hes_cam_find_id(reg, id);
+		if (p->sensor)
+			p->stage = HES_CAM_IDENTIFIED;
+	} else if (rc != HES_CAM_NACK && rc != HES_CAM_BAD_ID) {
+		p->stage = HES_CAM_FAILED;
+	}
+	return p->stage;
+}
+
+bool hes_cam_prep_plan(struct hes_cam_prep *p, bool clocks_ok, const struct hes_cam_mode *mode)
+{
+	if (!p || p->stage != HES_CAM_IDENTIFIED || !p->sensor)
+		return false;
+	if (!clocks_ok) {
+		p->stage = HES_CAM_BLOCKED;
+		return false;
+	}
+	p->stage = HES_CAM_FAILED;
+	const bool rear = p->route == HES_CAM_REAR;
+	if ((!rear && p->route != HES_CAM_FRONT) ||
+	    !hes_cam_dphy_timing(rear ? 1U : 4U, mode, &p->timing))
+		return false;
+
+	/* Encode a candidate MODE_SELECT standby only. Sensor-specific PLL,
+	 * lane assignment and stream-on tables have not been qualified. */
+	const struct hes_cam_reg8 standby = { 0x0100U, 0U };
+	if (rear) {
+		p->cci_words = hes_cci_plan_reg8(HES_CAM_REAR_CCI_MASTER, HES_CAM_REAR_ADDR,
+		                                 &standby, 1, p->cci, HES_CCI_PLAN_WORDS);
+		if (!p->cci_words)
+			return false;
+	} else {
+		p->se8[0] = (uint8_t)(standby.reg >> 8);
+		p->se8[1] = (uint8_t)standby.reg;
+		p->se8[2] = (uint8_t)standby.value;
+	}
+	p->stage = HES_CAM_PLANNED;
+	return true;
+}
 
 struct cci_bits {
 	uint32_t read_done, report, error, nack;

@@ -195,3 +195,90 @@ hes_wcn_mhi_bhi_read_state(const struct hes_wcn_pcie_io *io, uint32_t span,
 	*out = s;
 	return true;
 }
+
+/* Never allocate from a snapshot of the shared stream table. Require two
+ * exact, exclusive routes and leave SMR/S2CR untouched. A masked alias,
+ * even on a different bank, makes ownership ambiguous. */
+static bool
+wcn_routes(const struct hes_wcn_pcie_io *io, uint32_t streams, uint32_t bank)
+{
+	uint32_t seen = 0;
+	for (uint32_t i = 0; i < streams; ++i) {
+		uint32_t smr, s2cr;
+		if (!read_reg(io, HES_WCN_SMMU_BASE + 0x800 + 4 * i, &smr))
+			return false;
+		if (!(smr & BIT31))
+			continue;
+		if (!read_reg(io, HES_WCN_SMMU_BASE + 0xc00 + 4 * i, &s2cr))
+			return false;
+		uint32_t compare = ~(smr >> 16) & 0x7fffU;
+		bool rc = !((smr ^ HES_WCN_RC_SID) & compare);
+		bool ep = !((smr ^ HES_WCN_EP_SID) & compare);
+		bool routed = !(s2cr & (3U << 16)) && (s2cr & 0xffU) == bank;
+		if (!rc && !ep) {
+			if (routed)
+				return false;
+			continue;
+		}
+		uint32_t bit = rc ? 1 : 2;
+		if (!routed || (seen & bit) || smr != (BIT31 | (rc ? HES_WCN_RC_SID : HES_WCN_EP_SID)))
+			return false;
+		seen |= bit;
+	}
+	return seen == 3;
+}
+
+bool
+hes_wcn_smmu_stage1(const struct hes_wcn_pcie_io *io, const struct hes_wcn_stage1 *s)
+{
+	const uint64_t base = HES_WCN_SMMU_BASE;
+	uint32_t cr0, id0, id1, id2;
+	if (!io || !io->write || !s || !s->asid || s->asid > 255 ||
+	    !s->ttbr0 || (s->ttbr0 & 0xfffU) || (s->ttbr0 >> 40) ||
+	    !read_reg(io, base, &cr0) || (cr0 & 9U) ||
+	    !read_reg(io, base + 0x20, &id0) || !(id0 & (1U << 30)) || !(id0 & (1U << 27)) ||
+	    !read_reg(io, base + 0x24, &id1) || (id1 & BIT31) ||
+	    !read_reg(io, base + 0x28, &id2) || !(id2 & (1U << 12)) || ((id2 >> 4) & 15U) < 2)
+		return false;
+	uint32_t streams = id0 & 0xffU, banks = id1 & 0xffU;
+	uint32_t pages = 2U << ((id1 >> 28) & 7U);
+	if (streams < 2 || streams > 128 || banks < 3 || banks > pages ||
+	    (pages + banks) * 4096U > HES_WCN_SMMU_SIZE || s->bank >= banks - 2 ||
+	    s->bank < ((id1 >> 16) & 0xffU) || !wcn_routes(io, streams, s->bank))
+		return false;
+
+	const uint64_t cb = base + (pages + s->bank) * 4096U;
+	const uint32_t tlbiasid = 0x610, tlbsync = 0x7f0, tlbstatus = 0x7f4;
+	uint32_t v;
+	if (!read_reg(io, cb, &v) || (v & 1U) ||
+	    !read_reg(io, cb + tlbstatus, &v) || (v & 1U))
+		return false;
+
+	/* AArch64 S1, S2 bypass, TTBR1 walks disabled, 40-bit PA, Attr0 WB. */
+	const struct { uint64_t address; uint32_t value; } setup[] = {
+		{ base + 0x1800 + 4 * s->bank, 1 },
+		{ base + 0x1000 + 4 * s->bank, (1U << 16) | (15U << 12) | (3U << 8) },
+		{ cb + 0x10, 2U | (7U << 15) },
+		{ cb + 0x30, 28U | (1U << 8) | (1U << 10) | (3U << 12) | (1U << 23) },
+		{ cb + 0x20, (uint32_t)s->ttbr0 },
+		{ cb + 0x24, (uint32_t)(s->ttbr0 >> 32) | (s->asid << 16) },
+		{ cb + 0x28, 0 }, { cb + 0x2c, 0 },
+		{ cb + 0x38, 0xff }, { cb + 0x3c, 0 }
+	};
+	for (size_t i = 0; i < sizeof(setup) / sizeof(setup[0]); ++i)
+		if (!io->write(io->ctx, setup[i].address, setup[i].value) ||
+		    !read_reg(io, setup[i].address, &v) || v != setup[i].value)
+			return false;
+	if (!io->write(io->ctx, cb + tlbiasid, s->asid) || !io->write(io->ctx, cb + tlbsync, 1))
+		return false;
+	for (unsigned i = 0; i < 1000; ++i) {
+		if (!read_reg(io, cb + tlbstatus, &v))
+			return false;
+		if (!(v & 1U)) {
+			const uint32_t enable = (1U << 12) | (1U << 5) | 7U;
+			return wcn_routes(io, streams, s->bank) && read_reg(io, cb, &v) && !(v & 1U) &&
+			       io->write(io->ctx, cb, enable) && read_reg(io, cb, &v) && (v & 1U);
+		}
+	}
+	return false;
+}

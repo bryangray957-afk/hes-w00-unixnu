@@ -86,7 +86,9 @@ jobs:
           /tmp/test_hes_touch_proto
           gcc $flags -DHES_TEST_DRIVERS -Ipackage/HesWireless tests/test_hes_wcn7850_proto.c \
             package/HesWireless/HesWcn7850Proto.c package/HesWireless/HesWcn7850Pcie.c \
-            package/HesWireless/HesWcn7850BtUart.c -o /tmp/test_hes_wcn7850_proto
+            package/HesWireless/HesWcn7850BtUart.c package/HesWireless/HesWcn7850Qmi.c \
+            package/HesWireless/HesWcn7850Fw.c package/HesWireless/HesWcn7850BtFw.c \
+            -o /tmp/test_hes_wcn7850_proto
           /tmp/test_hes_wcn7850_proto
           gcc $flags -DHES_TEST_XHCI -Ipackage/HesUsbHost tests/test_hes_usb_host_proto.c \
             package/HesUsbHost/HesUsbHostProto.c package/HesUsbHost/HesUcsiProto.c \
@@ -94,11 +96,13 @@ jobs:
           /tmp/test_hes_usb_host_proto
           gcc $flags -DHES_TEST_GENI_I2C -Ipackage/HesAudioHaptics tests/test_hes_audio_haptics_proto.c \
             package/HesAudioHaptics/HesAw8693xProto.c package/HesAudioHaptics/HesFs192xProbe.c \
-            package/HesAudioHaptics/HesAudioGeniI2c.c -o /tmp/test_hes_audio_haptics_proto
+            package/HesAudioHaptics/HesWcd939xProto.c package/HesAudioHaptics/HesAudioGeniI2c.c \
+            -o /tmp/test_hes_audio_haptics_proto
           /tmp/test_hes_audio_haptics_proto
           gcc $flags -DHES_TEST_SOCCP -Ipackage/HesPower tests/test_hes_power_proto.c \
             package/HesPower/HesPowerProto.c package/HesPower/HesFanProto.c \
-            package/HesPower/HesSoccpGlink.c -o /tmp/test_hes_power_proto
+            package/HesPower/HesSoccpGlink.c package/HesPower/HesBatteryOcv.c \
+            -o /tmp/test_hes_power_proto
           /tmp/test_hes_power_proto
           gcc $flags -Ipackage/HesCamera tests/test_hes_camera_proto.c \
             package/HesCamera/HesCameraProto.c -o /tmp/test_hes_camera_proto

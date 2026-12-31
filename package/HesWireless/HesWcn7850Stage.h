@@ -39,8 +39,13 @@ struct hes_wcn_bt_stage {
 #ifdef __cplusplus
 extern "C" {
 #endif
+#ifdef HES_WCN_STAGE_IMPL
+struct hes_wcn_wifi_stage *hes_wcn_staged_kiwi_v2(void);
+const struct hes_wcn_bt_stage *hes_wcn_staged_hmtbtfw20(void);
+#else
 struct hes_wcn_wifi_stage *hes_wcn_staged_kiwi_v2(void) __attribute__((weak_import));
 const struct hes_wcn_bt_stage *hes_wcn_staged_hmtbtfw20(void) __attribute__((weak_import));
+#endif
 #ifdef __cplusplus
 }
 #endif

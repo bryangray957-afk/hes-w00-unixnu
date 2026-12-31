@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
-#include <kern/locks.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/errno.h>
 
+#define HES_WCN_STAGE_IMPL 1
 #include "HesWcn7850BtUart.h"
 #include "HesWcn7850Stage.h"
 #include "HesWcn7850StageProto.h"
@@ -86,9 +86,12 @@ bool allocDmaBuffer(IOBufferMemoryDescriptor *&out, size_t bytes, uint64_t *phys
 	const size_t aligned = pageRoundUp(bytes);
 	if (!aligned || aligned > HES_WCN_POOL_SIZE)
 		return false;
+	const IOOptionBits options =
+	    static_cast<IOOptionBits>(kIODirectionInOut) |
+	    static_cast<IOOptionBits>(kIOMemoryMapperNone) |
+	    static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous);
 	IOBufferMemoryDescriptor *desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-	    kernel_task, kIODirectionInOut | kIOMemoryPhysicallyContiguous,
-	    aligned, 0x000000FFFFFFFFFFULL);
+	    kernel_task, options, aligned, 0x0000000FFFFFF000ULL);
 	if (!desc || desc->prepare() != kIOReturnSuccess) {
 		OSSafeReleaseNULL(desc);
 		return false;

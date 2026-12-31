@@ -71,15 +71,20 @@ struct hes_wcn_stage_owner {
 	uint64_t se5_root_hz; /* verified fixed root throughout download, or zero */
 	/* On success both streams are quiesced, clocks held, the BDF verified
 	 * for this board and only the pinned arena mapped at its proposed IOVA.
-	 * The owner retains its cleaned 4K tables and exclusive bank/ASID.
+	 * Stage's arena is CPU-mapped Normal NC. All arena leaves must use
+	 * AttrIndx 0 (Normal NC, MAIR0=0x44) and SH=2 (Outer Shareable), matching
+	 * the patched XNU WCOMB map, without cached aliases. Never clean shared
+	 * context cache lines. The owner retains its separately cleaned
+	 * WB 4K page tables and exclusive bank/ASID.
 	 * On refusal no mapping or reservation may be retained. */
 	bool (*reserve)(void *, const struct hes_wcn_image *arena,
 	                const struct hes_wcn_wifi_stage *, struct hes_wcn_stage_grant *);
 	/* Publish the BHI/BHIe plans and MHI contexts, then supply observed
-	 * MHISTATUS. All waits must be bounded. Doorbells publish DMA writes,
-	 * producer is a nonblocking snapshot of the selected ER0/ER1 and syncs
-	 * that context, ring and completed RX data for CPU. Empty is successful
-	 * and returns the host RP. The complete arena includes all contexts,
+	 * MHISTATUS. All waits must be bounded. Stage drains NC DMA stores before
+	 * launch/doorbell and fences after a successful producer snapshot. The
+	 * provider supplies ordered, bounded MMIO; producer reads the selected
+	 * ER0/ER1 context through the same NC mapping, without cache maintenance.
+	 * Empty is successful and returns the host RP. The complete arena includes all contexts,
 	 * rings and IPCR buffers described by stage.dma_layout. */
 	bool (*launch)(void *, const struct hes_wcn_fw_plan *);
 	bool (*transition)(void *, enum hes_wcn_mhi_state, uint32_t *status);

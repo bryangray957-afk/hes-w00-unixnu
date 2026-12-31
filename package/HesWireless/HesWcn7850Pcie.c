@@ -254,7 +254,9 @@ hes_wcn_smmu_stage1(const struct hes_wcn_pcie_io *io, const struct hes_wcn_stage
 	    !read_reg(io, cb + tlbstatus, &v) || (v & 1U))
 		return false;
 
-	/* AArch64 S1, S2 bypass, TTBR1 walks disabled, 40-bit PA, Attr0 WB. */
+	/* AArch64 S1, S2 bypass, TTBR1 walks disabled, 40-bit PA. Attr0 is
+	 * Normal NC to match Stage's CPU mapping of shared DMA data. Page-table
+	 * walks still use WB; their separate pinned pool is owner-cleaned. */
 	const struct { uint64_t address; uint32_t value; } setup[] = {
 		{ base + 0x1800 + 4 * s->bank, 1 },
 		{ base + 0x1000 + 4 * s->bank, (1U << 16) | (15U << 12) | (3U << 8) },
@@ -263,7 +265,7 @@ hes_wcn_smmu_stage1(const struct hes_wcn_pcie_io *io, const struct hes_wcn_stage
 		{ cb + 0x20, (uint32_t)s->ttbr0 },
 		{ cb + 0x24, (uint32_t)(s->ttbr0 >> 32) | (s->asid << 16) },
 		{ cb + 0x28, 0 }, { cb + 0x2c, 0 },
-		{ cb + 0x38, 0xff }, { cb + 0x3c, 0 }
+		{ cb + 0x38, 0x44 }, { cb + 0x3c, 0 }
 	};
 	for (size_t i = 0; i < sizeof(setup) / sizeof(setup[0]); ++i)
 		if (!io->write(io->ctx, setup[i].address, setup[i].value) ||

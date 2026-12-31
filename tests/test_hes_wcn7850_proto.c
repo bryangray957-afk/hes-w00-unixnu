@@ -631,6 +631,7 @@ static void test_smmu(void)
 	s.busy = 999;
 	assert(hes_wcn_smmu_stage1(&io, &t) && s.polls == 1000 && s.writes == 13);
 	assert(s.regs[(CB + 0x20)/4] == 0xfffff000 && s.regs[(CB + 0x24)/4] == 0xff00ff);
+	assert(s.regs[(CB + 0x38)/4] == 0x44 && !s.regs[(CB + 0x3c)/4]);
 	assert(s.regs[TLBIASID/4] == t.asid && s.regs[TLBSYNC/4] == 1);
 	assert(!hes_wcn_smmu_stage1(&io, &t) && s.writes == 13);
 	s = initial;

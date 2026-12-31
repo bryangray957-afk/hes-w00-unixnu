@@ -14,6 +14,7 @@ import unittest
 COMMON = r"""
 #pragma once
 #include <stdint.h>
+#include <assert.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -23,11 +24,13 @@ using IOByteCount = size_t;
 inline unsigned hostAlive, hostReleased, hostComplete;
 inline bool hostFailPrepare;
 constexpr IOOptionBits kIODirectionInOut=1, kIOMemoryMapperNone=2, kIOMemoryPhysicallyContiguous=4;
+constexpr IOOptionBits kIOMapWriteCombineCache=0x400;
 constexpr int kIOReturnSuccess=0;
 constexpr void *kernel_task=nullptr;
 struct IOBufferMemoryDescriptor {
   void *p; size_t n;
-  static IOBufferMemoryDescriptor *inTaskWithPhysicalMask(void *,IOOptionBits,size_t n,uint64_t) {
+  static IOBufferMemoryDescriptor *inTaskWithPhysicalMask(void *,IOOptionBits options,size_t n,uint64_t) {
+    assert(options==(kIODirectionInOut | kIOMemoryMapperNone | kIOMemoryPhysicallyContiguous | kIOMapWriteCombineCache));
     auto *d=new IOBufferMemoryDescriptor; d->p=aligned_alloc(4096,n); d->n=n;
     if(!d->p) { delete d; return nullptr; } ++hostAlive; return d;
   }

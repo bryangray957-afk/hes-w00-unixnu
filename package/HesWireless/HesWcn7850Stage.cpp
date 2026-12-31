@@ -89,7 +89,13 @@ bool allocDmaBuffer(IOBufferMemoryDescriptor *&out, size_t bytes, uint64_t *phys
 	const IOOptionBits options =
 	    static_cast<IOOptionBits>(kIODirectionInOut) |
 	    static_cast<IOOptionBits>(kIOMemoryMapperNone) |
-	    static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous);
+	    static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
+	    static_cast<IOOptionBits>(kIOMapWriteCombineCache);
+	/* ARM64 Outer Shareable Normal NC, not Device memory (patched XNU WCOMB):
+	 * the 44-byte MHI contexts have
+	 * unaligned fields and share cache lines between host and device writers.
+	 * Per-context cache-line clean/invalidate can overwrite device progress.
+	 * The owner must map the same NC attributes and create no cached alias. */
 	IOBufferMemoryDescriptor *desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
 	    kernel_task, options, aligned, 0x0000000FFFFFF000ULL);
 	if (!desc || desc->prepare() != kIOReturnSuccess) {
@@ -165,16 +171,35 @@ bool stageClaim(void *ctx)
 	return true;
 }
 
+void dmaFence()
+{
+#if defined(__aarch64__)
+	/* Drain Normal NC stores before MMIO publication and order completed
+	 * DMA reads before subsequent descriptor/payload loads. */
+	__asm__ volatile("dsb sy" ::: "memory");
+#else
+	/* Host substitutes only; this is not evidence of ARM DMA ordering. */
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
+
 bool stageDoorbell(void *ctx, hes_wcn_ring_id id, uint64_t wp)
 {
 	auto *sc = static_cast<StageContext *>(ctx);
-	return sc->claimed && !sc->quarantined && sc->owner.doorbell(sc->owner.ctx, id, wp);
+	if (!sc || !sc->claimed || sc->quarantined)
+		return false;
+	dmaFence();
+	return sc->owner.doorbell(sc->owner.ctx, id, wp);
 }
 
 bool stageProducer(void *ctx, hes_wcn_ring_id id, uint64_t *next)
 {
 	auto *sc = static_cast<StageContext *>(ctx);
-	return sc->claimed && !sc->quarantined && sc->owner.producer(sc->owner.ctx, id, next);
+	if (!sc || !sc->claimed || sc->quarantined || !next ||
+	    !sc->owner.producer(sc->owner.ctx, id, next))
+		return false;
+	dmaFence();
+	return true;
 }
 
 uint64_t stageNow(void *)
@@ -198,6 +223,7 @@ size_t stageBoot(void *ctx, const hes_wcn_fw_plan *plan, hes_wcn_runtime *rt)
 	if (!hes_wcn_transport_init(&sc->stage.transport, rt, &sc->stage.dma_layout,
 	        static_cast<uint8_t *>(sc->arena->getBytesNoCopy()), sc->arena->getLength(), &io))
 		return 0;
+	dmaFence();
 	if (!sc->owner.launch(sc->owner.ctx, plan))
 		return 0;
 	uint32_t mhiStatus = 0;

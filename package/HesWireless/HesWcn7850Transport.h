@@ -34,11 +34,12 @@ bool hes_wcn_dma_plan(size_t amss_bytes, size_t m3_bytes, uint64_t base,
 
 struct hes_wcn_transport_io {
 	void *ctx;
-	/* Nonblocking, with a bounded device access. Clean host DMA writes and
-	 * publish the already updated context WP before the MMIO doorbell. */
+	/* Nonblocking, bounded, ordered device access. Publish the already
+	 * updated WP and host writes before MMIO, using the arena's cache policy.
+	 * Stage uses Normal NC plus barriers; never clean its shared cache lines. */
 	bool (*doorbell)(void *, enum hes_wcn_ring_id, uint64_t);
-	/* Nonblocking. Sync the chosen event context/ring and completed RX data
-	 * for CPU before returning the device's next-event pointer. Empty is
+	/* Nonblocking. Acquire the chosen event context/ring and completed RX
+	 * before returning the device's next-event pointer. Empty is
 	 * a successful snapshot equal to the host RP; false is an I/O failure. */
 	bool (*producer)(void *, enum hes_wcn_ring_id, uint64_t *);
 	uint64_t (*now_ms)(void *);

@@ -36,14 +36,20 @@ bool hes_wcn_fw_prepare(const struct hes_wcn_fw_layout *layout, struct hes_wcn_f
 bool hes_wcn_fw_chunk(const struct hes_wcn_fw_plan *plan, size_t index, struct hes_wcn_image *out);
 
 enum hes_wcn_ring_id {
-	HES_RING_COMMAND, HES_RING_EVENT, HES_RING_TX, HES_RING_RX, HES_RING_COUNT
+	HES_RING_COMMAND, HES_RING_CONTROL_EVENT, HES_RING_DATA_EVENT,
+	HES_RING_TX, HES_RING_RX, HES_RING_COUNT
 };
+
+#define HES_MHI_COMMAND_ENTRIES 128U
+#define HES_MHI_CONTROL_ENTRIES 32U
+#define HES_MHI_DATA_ENTRIES    256U
 
 struct hes_wcn_runtime {
 	enum hes_wcn_mhi_state state;
 	struct hes_wcn_ring rings[HES_RING_COUNT];
 	uint32_t starting; /* one outstanding START_CH */
-	bool tx_started, rx_started;
+	bool tx_started, rx_started, mission;
+	uint16_t tx_bytes, rx_bytes; /* one outstanding datagram per direction */
 	struct hes_wcn_qmi qmi; /* owns the single pending IPCR transaction */
 };
 
@@ -57,10 +63,23 @@ bool hes_wcn_fw_start(struct hes_wcn_runtime *rt, uint32_t channel,
 bool hes_wcn_fw_transfer(struct hes_wcn_runtime *rt, uint32_t channel,
                          uint64_t dma, size_t len, uint8_t *tre, size_t cap,
                          struct hes_wcn_post *out);
-/* Consume one successful command completion or IPCR EOT at the current event
- * head. producer is the device's next event pointer, not a host index. */
-bool hes_wcn_fw_event(struct hes_wcn_runtime *rt, uint64_t producer,
-                      const uint8_t *event, size_t len, uint64_t *recycle_db);
+enum hes_wcn_completion_kind {
+	HES_WCN_COMPLETE_COMMAND, HES_WCN_COMPLETE_TX, HES_WCN_COMPLETE_RX,
+	HES_WCN_NOTIFY_STATE, HES_WCN_NOTIFY_EE
+};
+struct hes_wcn_completion {
+	enum hes_wcn_completion_kind kind;
+	uint32_t channel, bytes, value;
+	uint64_t recycle_db;
+};
+/* Control events use ER0, IPCR completions ER1. producer is the device's
+ * next event pointer. Command completions identify the submitted command
+ * by its pointer, not an event CHID (which is reserved for this type).
+ * Unsupported states, failed completions and invalid lengths fail closed
+ * without consuming either ring. Callers must quiesce DMA on failure. */
+bool hes_wcn_fw_event(struct hes_wcn_runtime *rt, enum hes_wcn_ring_id er,
+                      uint64_t producer, const uint8_t *event, size_t len,
+                      struct hes_wcn_completion *out);
 
 struct hes_wcn_ipcr {
 	void *ctx;

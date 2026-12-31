@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
+#include <kern/clock.h>
+#include <mach/mach_time.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/errno.h>
@@ -33,13 +35,11 @@ struct StageContext {
 	hes_wcn_wifi_stage stage;
 	hes_wcn_bt_stage bt;
 	IOBufferMemoryDescriptor *arena;
-	IOBufferMemoryDescriptor *ipcrTx;
-	IOBufferMemoryDescriptor *ipcrRx;
-	IOBufferMemoryDescriptor *eventBuf;
 	uint8_t mac[6];
 	uint64_t se5RootHz;
 	bool ownerBound;
 	bool claimed;
+	bool quarantined;
 	bool wifiReady;
 	bool btReady;
 	bool linkUp;
@@ -118,10 +118,9 @@ bool allocDmaBuffer(IOBufferMemoryDescriptor *&out, size_t bytes, uint64_t *phys
 
 void resetWifiStageLocked()
 {
+	if (gCtx.claimed || gCtx.quarantined)
+		return; /* An unsuccessful teardown must retain every DMA reference. */
 	releaseBuffer(gCtx.arena);
-	releaseBuffer(gCtx.ipcrTx);
-	releaseBuffer(gCtx.ipcrRx);
-	releaseBuffer(gCtx.eventBuf);
 	memset(&gCtx.stage, 0, sizeof(gCtx.stage));
 	memset(&gCtx.grant, 0, sizeof(gCtx.grant));
 	gCtx.claimed = false;
@@ -134,10 +133,12 @@ bool stageClaim(void *ctx)
 	auto *sc = static_cast<StageContext *>(ctx);
 	if (!sc || !sc->ownerBound || !sc->owner.reserve || sc->claimed)
 		return false;
-	if (!sc->arena)
+	if (!sc->arena || sc->quarantined)
 		return false;
 	IOByteCount segLen = 0;
 	const uint64_t phys = sc->arena->getPhysicalSegment(0, &segLen, kIOMemoryMapperNone);
+	if (!phys || segLen < sc->arena->getLength())
+		return false;
 	const hes_wcn_image arenaImg = {
 		static_cast<const uint8_t *>(sc->arena->getBytesNoCopy()),
 		static_cast<size_t>(sc->arena->getLength()),
@@ -146,10 +147,13 @@ bool stageClaim(void *ctx)
 	hes_wcn_stage_grant grant = {};
 	if (!sc->owner.reserve(sc->owner.ctx, &arenaImg, &sc->stage, &grant))
 		return false;
+	sc->claimed = true;
 	hes_wcn_stage1 validated = {};
 	if (!hes_wcn_stage_plan(&grant.reservation, &validated)) {
-		if (sc->owner.shutdown)
-			(void)sc->owner.shutdown(sc->owner.ctx);
+		if (sc->owner.shutdown(sc->owner.ctx))
+			sc->claimed = false;
+		else
+			sc->quarantined = true;
 		return false;
 	}
 	sc->grant = grant;
@@ -158,14 +162,41 @@ bool stageClaim(void *ctx)
 	sc->stage.client.port = grant.port;
 	sc->stage.client.instance = grant.instance;
 	sc->stage.client.file_id = grant.file_id;
-	sc->claimed = true;
 	return true;
+}
+
+bool stageDoorbell(void *ctx, hes_wcn_ring_id id, uint64_t wp)
+{
+	auto *sc = static_cast<StageContext *>(ctx);
+	return sc->claimed && !sc->quarantined && sc->owner.doorbell(sc->owner.ctx, id, wp);
+}
+
+bool stageProducer(void *ctx, hes_wcn_ring_id id, uint64_t *next)
+{
+	auto *sc = static_cast<StageContext *>(ctx);
+	return sc->claimed && !sc->quarantined && sc->owner.producer(sc->owner.ctx, id, next);
+}
+
+uint64_t stageNow(void *)
+{
+	uint64_t ns = 0;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	return ns / 1000000U;
+}
+
+void stageSleep(void *, unsigned ms)
+{
+	IOSleep(ms);
 }
 
 size_t stageBoot(void *ctx, const hes_wcn_fw_plan *plan, hes_wcn_runtime *rt)
 {
 	auto *sc = static_cast<StageContext *>(ctx);
-	if (!sc || !sc->claimed || !plan || !rt || !sc->owner.launch || !sc->owner.transition)
+	if (!sc || !sc->claimed || sc->quarantined || !plan || rt != &sc->stage.runtime)
+		return 0;
+	const hes_wcn_transport_io io = {sc, stageDoorbell, stageProducer, stageNow, stageSleep};
+	if (!hes_wcn_transport_init(&sc->stage.transport, rt, &sc->stage.dma_layout,
+	        static_cast<uint8_t *>(sc->arena->getBytesNoCopy()), sc->arena->getLength(), &io))
 		return 0;
 	if (!sc->owner.launch(sc->owner.ctx, plan))
 		return 0;
@@ -176,9 +207,7 @@ size_t stageBoot(void *ctx, const hes_wcn_fw_plan *plan, hes_wcn_runtime *rt)
 	if (!sc->owner.transition(sc->owner.ctx, HES_MHI_M0, &mhiStatus) ||
 	    !hes_wcn_fw_transition(rt, mhiStatus))
 		return 0;
-	// Channel activation and NEW_SERVER discovery are driven by the owner once
-	// MHI enters M0; fail closed if no valid datagram is supplied.
-	return 0;
+	return hes_wcn_transport_open(&sc->stage.transport, &sc->stage.client);
 }
 
 void stageFinish(void *ctx, bool attached)
@@ -187,12 +216,15 @@ void stageFinish(void *ctx, bool attached)
 	if (!sc)
 		return;
 	if (!attached) {
-		if (sc->owner.shutdown)
-			(void)sc->owner.shutdown(sc->owner.ctx);
+		if (sc->claimed && !sc->owner.shutdown(sc->owner.ctx)) {
+			sc->quarantined = true;
+			printf("HES WIFI: teardown unconfirmed; retaining pinned DMA arena\n");
+		} else {
+			sc->claimed = false;
+		}
 		if (baldur_ethernet_wifi_link)
 			baldur_ethernet_wifi_link(false);
 		sc->linkUp = false;
-		sc->claimed = false;
 		return;
 	}
 	if (baldur_ethernet_wifi_speed)
@@ -204,18 +236,10 @@ void stageFinish(void *ctx, bool attached)
 size_t stageIpcrExchange(void *ctx, hes_wcn_runtime *rt, size_t txBytes)
 {
 	auto *sc = static_cast<StageContext *>(ctx);
-	if (!sc || !rt || !sc->owner.doorbell || !sc->owner.producer || !txBytes ||
+	if (!sc || !sc->claimed || sc->quarantined || rt != &sc->stage.runtime || !txBytes ||
 	    txBytes > sc->stage.ipcr.tx_cap || !sc->stage.ipcr.rx)
 		return 0;
-	// Without a live WLFW transport ring mapping, refuse speculative TX.
-	(void)sc->stage.ipcr.tx;
-	return 0;
-}
-
-int stageOutput(mbuf_t)
-{
-	// WMI/HTT data path is not yet active; keep TX fail-closed.
-	return ENETDOWN;
+	return hes_wcn_transport_exchange(&sc->stage.transport, txBytes);
 }
 
 int stageKernelRequest(unsigned long cmd, void *req, void *data, uint32_t len)
@@ -276,6 +300,10 @@ extern "C" bool hes_wcn_stage_bind(const struct hes_wcn_stage_owner *owner)
 		return false;
 	if (__atomic_exchange_n(&gBusy, 1U, __ATOMIC_ACQ_REL))
 		return false;
+	if (gCtx.ownerBound) {
+		__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
+		return false; /* Never replace an owner under a live DMA grant or UART. */
+	}
 	gCtx.owner = *owner;
 	gCtx.se5RootHz = owner->se5_root_hz;
 	gCtx.ownerBound = true;
@@ -289,6 +317,11 @@ extern "C" struct hes_wcn_wifi_stage *hes_wcn_staged_kiwi_v2(void)
 		return nullptr;
 	if (__atomic_exchange_n(&gBusy, 1U, __ATOMIC_ACQ_REL))
 		return nullptr;
+	if (gCtx.claimed || gCtx.quarantined || gCtx.wifiReady) {
+		auto *ready = !gCtx.claimed && !gCtx.quarantined && gCtx.wifiReady ? &gCtx.stage : nullptr;
+		__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
+		return ready;
+	}
 
 	const uint8_t *amss = nullptr, *m3 = nullptr, *bdf = nullptr;
 	uint32_t amssLen = 0, m3Len = 0, bdfLen = 0;
@@ -303,41 +336,33 @@ extern "C" struct hes_wcn_wifi_stage *hes_wcn_staged_kiwi_v2(void)
 		return nullptr;
 	}
 
-	const size_t amssAligned = pageRoundUp(amssLen);
-	const size_t m3Aligned = pageRoundUp(m3Len);
-	const size_t vecBytes = HES_WCN_DMA_PAGE;
-	const size_t total = amssAligned + m3Aligned + vecBytes;
-	if (total > HES_WCN_POOL_SIZE) {
+	const uint64_t iovaBase = HES_WCN_IOVA_BASE + HES_WCN_MSI_SIZE;
+	hes_wcn_dma_layout layout = {};
+	if (!hes_wcn_dma_plan(amssLen, m3Len, iovaBase, &layout)) {
 		resetWifiStageLocked();
 		__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
 		return nullptr;
 	}
 
-	uint64_t arenaPhys = 0, txPhys = 0, rxPhys = 0, evPhys = 0;
-	if (!allocDmaBuffer(gCtx.arena, total, &arenaPhys) ||
-	    !allocDmaBuffer(gCtx.ipcrTx, HES_WCN_DATA_MAX, &txPhys) ||
-	    !allocDmaBuffer(gCtx.ipcrRx, HES_WCN_DATA_MAX, &rxPhys) ||
-	    !allocDmaBuffer(gCtx.eventBuf, HES_WCN_DMA_PAGE, &evPhys)) {
+	if (!allocDmaBuffer(gCtx.arena, layout.bytes, nullptr)) {
 		resetWifiStageLocked();
 		__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
 		return nullptr;
 	}
-	(void)txPhys;
-	(void)rxPhys;
-	(void)evPhys;
-
 	uint8_t *base = static_cast<uint8_t *>(gCtx.arena->getBytesNoCopy());
 	memcpy(base, amss, amssLen);
-	memcpy(base + amssAligned, m3, m3Len);
+	memcpy(base + layout.region[HES_DMA_M3].offset, m3, m3Len);
 
 	// Use reserved aperture offset past MSI page; owner maps arena at this IOVA.
-	const uint64_t iovaBase = HES_WCN_IOVA_BASE + HES_WCN_MSI_SIZE;
 	memset(&gCtx.stage, 0, sizeof(gCtx.stage));
+	gCtx.stage.dma_layout = layout;
+	memcpy(gCtx.stage.rings, layout.rings, sizeof(layout.rings));
 	gCtx.stage.images.amss = {base, amssLen, iovaBase};
-	gCtx.stage.images.m3 = {base + amssAligned, m3Len, iovaBase + amssAligned};
-	gCtx.stage.images.vectors = base + amssAligned + m3Aligned;
-	gCtx.stage.images.vector_cap = vecBytes;
-	gCtx.stage.images.vector_dma = iovaBase + amssAligned + m3Aligned;
+	gCtx.stage.images.m3 = {base + layout.region[HES_DMA_M3].offset, m3Len,
+	                       iovaBase + layout.region[HES_DMA_M3].offset};
+	gCtx.stage.images.vectors = base + layout.region[HES_DMA_VECTORS].offset;
+	gCtx.stage.images.vector_cap = layout.region[HES_DMA_VECTORS].bytes;
+	gCtx.stage.images.vector_dma = iovaBase + layout.region[HES_DMA_VECTORS].offset;
 	gCtx.stage.images.sequence = 1U;
 
 	hes_wcn_fw_plan plan = {};
@@ -346,7 +371,6 @@ extern "C" struct hes_wcn_wifi_stage *hes_wcn_staged_kiwi_v2(void)
 		__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
 		return nullptr;
 	}
-	(void)arenaPhys;
 
 	gCtx.stage.client.bdf = bdf;
 	gCtx.stage.client.bdf_size = bdfLen;
@@ -354,16 +378,17 @@ extern "C" struct hes_wcn_wifi_stage *hes_wcn_staged_kiwi_v2(void)
 	gCtx.stage.client.m3_size = gCtx.stage.images.m3.size;
 
 	gCtx.stage.ipcr.ctx = &gCtx;
-	gCtx.stage.ipcr.tx = static_cast<uint8_t *>(gCtx.ipcrTx->getBytesNoCopy());
-	gCtx.stage.ipcr.tx_cap = HES_WCN_DATA_MAX;
-	gCtx.stage.ipcr.rx = static_cast<uint8_t *>(gCtx.ipcrRx->getBytesNoCopy());
-	gCtx.stage.ipcr.rx_cap = HES_WCN_DATA_MAX;
+	gCtx.stage.ipcr.tx = base + layout.region[HES_DMA_TX_BUFFER].offset;
+	gCtx.stage.ipcr.tx_cap = layout.region[HES_DMA_TX_BUFFER].bytes;
+	gCtx.stage.ipcr.rx = base + layout.region[HES_DMA_RX_BUFFER].offset;
+	gCtx.stage.ipcr.rx_cap = layout.region[HES_DMA_RX_BUFFER].bytes;
 	gCtx.stage.ipcr.exchange = stageIpcrExchange;
 
 	gCtx.stage.claim = stageClaim;
 	gCtx.stage.boot = stageBoot;
 	gCtx.stage.finish = stageFinish;
-	gCtx.stage.output = stageOutput;
+	// WMI/HTT is not implemented. Control-plane completion cannot attach en0.
+	gCtx.stage.output = nullptr;
 	gCtx.stage.request = stageRequest;
 	gCtx.stage.kernel_request = stageKernelRequest;
 	gCtx.wifiReady = true;

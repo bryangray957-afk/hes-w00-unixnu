@@ -105,6 +105,11 @@ jobs:
             package/HesWireless/HesWcn7850StageProto.c \
             -o /tmp/test_hes_wcn7850_proto
           /tmp/test_hes_wcn7850_proto
+          gcc $flags -Ipackage/HesWireless tests/test_hes_wcn7850_transport.c \
+            package/HesWireless/HesWcn7850Proto.c package/HesWireless/HesWcn7850Qmi.c \
+            package/HesWireless/HesWcn7850Fw.c package/HesWireless/HesWcn7850Transport.c \
+            -o /tmp/test_hes_wcn7850_transport
+          /tmp/test_hes_wcn7850_transport
           gcc $flags -DHES_TEST_XHCI -Ipackage/HesUsbHost tests/test_hes_usb_host_proto.c \
             package/HesUsbHost/HesUsbHostProto.c package/HesUsbHost/HesUcsiProto.c \
             package/HesUsbHost/HesUsbHostXhci.c -o /tmp/test_hes_usb_host_proto

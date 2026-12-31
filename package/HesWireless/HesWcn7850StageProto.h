@@ -77,11 +77,14 @@ struct hes_wcn_stage_owner {
 	                const struct hes_wcn_wifi_stage *, struct hes_wcn_stage_grant *);
 	/* Publish the BHI/BHIe plans and MHI contexts, then supply observed
 	 * MHISTATUS. All waits must be bounded. Doorbells publish DMA writes,
-	 * producer waits for an event and syncs the event and RX data for CPU. */
+	 * producer is a nonblocking snapshot of the selected ER0/ER1 and syncs
+	 * that context, ring and completed RX data for CPU. Empty is successful
+	 * and returns the host RP. The complete arena includes all contexts,
+	 * rings and IPCR buffers described by stage.dma_layout. */
 	bool (*launch)(void *, const struct hes_wcn_fw_plan *);
 	bool (*transition)(void *, enum hes_wcn_mhi_state, uint32_t *status);
 	bool (*doorbell)(void *, enum hes_wcn_ring_id, uint64_t);
-	bool (*producer)(void *, uint64_t *next);
+	bool (*producer)(void *, enum hes_wcn_ring_id, uint64_t *next);
 	/* Synchronously quiesce both streams. True only after full teardown,
 	 * including context disable and removal of all DMA references. */
 	bool (*shutdown)(void *);

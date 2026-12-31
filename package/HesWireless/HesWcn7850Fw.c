@@ -107,11 +107,15 @@ hes_wcn_fw_init(struct hes_wcn_runtime *rt, const struct hes_wcn_fw_plan *p,
 	    !hes_wcn_iova_span(p->bhie.addr_low, p->bhie.size))
 		return false;
 	struct hes_wcn_runtime tmp = { .state = HES_MHI_BHI };
+	const uint32_t counts[HES_RING_COUNT] = {
+		HES_MHI_COMMAND_ENTRIES, HES_MHI_CONTROL_ENTRIES, HES_MHI_DATA_ENTRIES,
+		HES_MHI_IPCR_ENTRIES, HES_MHI_IPCR_ENTRIES
+	};
 	for (unsigned i = 0; i < HES_RING_COUNT; ++i) {
 		const struct hes_wcn_ring *r = &rings[i];
 		struct hes_wcn_post post;
 		uint64_t bytes = ring_bytes(r);
-		if (r->rp || r->wp || (i >= HES_RING_TX && r->entries != HES_MHI_IPCR_ENTRIES) ||
+		if (r->rp || r->wp || r->entries != counts[i] ||
 		    !hes_wcn_mhi_post(r, &post) || !hes_wcn_iova_span(r->base, bytes) ||
 		    overlap(r->base, bytes, p->amss.dma, p->amss.size) ||
 		    overlap(r->base, bytes, p->m3.dma, p->m3.size) ||
@@ -121,6 +125,8 @@ hes_wcn_fw_init(struct hes_wcn_runtime *rt, const struct hes_wcn_fw_plan *p,
 			if (overlap(r->base, bytes, rings[j].base, ring_bytes(&rings[j])))
 				return false;
 		tmp.rings[i] = *r;
+		if (i == HES_RING_CONTROL_EVENT || i == HES_RING_DATA_EVENT)
+			tmp.rings[i].wp = r->entries - 1; /* advertise all but one event slot */
 	}
 	*rt = tmp;
 	return true;
@@ -142,7 +148,8 @@ bool
 hes_wcn_fw_start(struct hes_wcn_runtime *rt, uint32_t channel,
                  uint8_t *tre, size_t cap, struct hes_wcn_post *out)
 {
-	if (!rt || !out || rt->state != HES_MHI_M0 || rt->starting ||
+	if (!rt || !out || rt->state != HES_MHI_M0 || !rt->mission || rt->starting ||
+	    (channel != HES_MHI_IPCR_TX && channel != HES_MHI_IPCR_RX) ||
 	    (channel == HES_MHI_IPCR_TX ? rt->tx_started : rt->rx_started))
 		return false;
 	struct hes_wcn_ring *r = &rt->rings[HES_RING_COMMAND];
@@ -162,7 +169,8 @@ hes_wcn_fw_transfer(struct hes_wcn_runtime *rt, uint32_t channel,
                     struct hes_wcn_post *out)
 {
 	bool tx = channel == HES_MHI_IPCR_TX;
-	if (!rt || !out || rt->state != HES_MHI_M0 || (!tx && channel != HES_MHI_IPCR_RX) ||
+	if (!rt || !out || rt->state != HES_MHI_M0 || !rt->mission ||
+	    (!tx && channel != HES_MHI_IPCR_RX) ||
 	    !(tx ? rt->tx_started : rt->rx_started) || !hes_wcn_iova_span(dma, len))
 		return false;
 	for (unsigned i = 0; i < HES_RING_COUNT; ++i)
@@ -170,41 +178,67 @@ hes_wcn_fw_transfer(struct hes_wcn_runtime *rt, uint32_t channel,
 			return false;
 	struct hes_wcn_ring *r = &rt->rings[tx ? HES_RING_TX : HES_RING_RX];
 	struct hes_wcn_post post;
-	if (!hes_wcn_mhi_post(r, &post) || !hes_wcn_mhi_tre(tre, cap, dma, len, HES_MHI_IEOT))
+	if (r->rp != r->wp || !hes_wcn_mhi_post(r, &post) ||
+	    !hes_wcn_mhi_tre(tre, cap, dma, len, HES_MHI_IEOT))
 		return false;
 	r->wp = post.next_wp;
+	if (tx)
+		rt->tx_bytes = (uint16_t)len;
+	else
+		rt->rx_bytes = (uint16_t)len;
 	*out = post;
 	return true;
 }
 
 bool
-hes_wcn_fw_event(struct hes_wcn_runtime *rt, uint64_t producer,
-                 const uint8_t *event, size_t len, uint64_t *recycle_db)
+hes_wcn_fw_event(struct hes_wcn_runtime *rt, enum hes_wcn_ring_id er_id,
+                 uint64_t producer, const uint8_t *event, size_t len,
+                 struct hes_wcn_completion *out)
 {
-	if (!rt || !event || !recycle_db || rt->state != HES_MHI_M0 || len != HES_MHI_TRE_BYTES)
+	if (!rt || !event || !out || rt->state != HES_MHI_M0 || len != HES_MHI_TRE_BYTES ||
+	    (er_id != HES_RING_CONTROL_EVENT && er_id != HES_RING_DATA_EVENT))
 		return false;
-	struct hes_wcn_ring *er = &rt->rings[HES_RING_EVENT];
+	struct hes_wcn_ring *er = &rt->rings[er_id];
 	if (producer < er->base || producer - er->base >= ring_bytes(er) ||
 	    (producer - er->base) % HES_MHI_TRE_BYTES || er->rp >= er->entries ||
 	    er->wp >= er->entries)
 		return false;
 	uint32_t wp = (uint32_t)((producer - er->base) / HES_MHI_TRE_BYTES);
 	uint32_t mask = er->entries - 1;
-	if (wp == er->rp || ((wp - er->rp) & mask) < ((er->wp - er->rp) & mask))
+	if (wp == er->rp || er->wp != ((er->rp - 1) & mask))
 		return false;
 	const uint8_t code = event[11], type = event[14], channel = event[15];
-	enum hes_wcn_ring_id id;
-	if (type == 0x21 && code == 1 && rt->starting) {
+	enum hes_wcn_ring_id id = HES_RING_COUNT;
+	struct hes_wcn_completion result = {0};
+	if (type == 0x21 && code == 1 && rt->starting && er_id == HES_RING_CONTROL_EVENT) {
 		id = HES_RING_COMMAND;
+		result.kind = HES_WCN_COMPLETE_COMMAND;
+		result.channel = rt->starting;
 	} else if (type == 0x22 && code == 2 &&
+	           er_id == HES_RING_DATA_EVENT &&
 	           (channel == HES_MHI_IPCR_TX || channel == HES_MHI_IPCR_RX)) {
 		id = channel == HES_MHI_IPCR_TX ? HES_RING_TX : HES_RING_RX;
+		result.kind = id == HES_RING_TX ? HES_WCN_COMPLETE_TX : HES_WCN_COMPLETE_RX;
+		result.channel = channel;
+		result.bytes = get16(event + 8);
+		uint16_t posted = id == HES_RING_TX ? rt->tx_bytes : rt->rx_bytes;
+		if (!result.bytes || result.bytes > posted ||
+		    (id == HES_RING_TX && result.bytes != posted))
+			return false;
+	} else if (er_id == HES_RING_CONTROL_EVENT && (type == 0x20 || type == 0x40)) {
+		if (get64(event) || get16(event + 8) || event[10] || channel ||
+		    (type == 0x20 ? (code != HES_MHI_M0 &&
+		                       !(code == HES_MHI_READY && !rt->mission)) :
+		                      (code != 2 && !(code == 1 && !rt->mission))))
+			return false;
+		result.kind = type == 0x20 ? HES_WCN_NOTIFY_STATE : HES_WCN_NOTIFY_EE;
+		result.value = code;
 	} else {
 		return false;
 	}
-	struct hes_wcn_ring *r = &rt->rings[id];
-	if (r->rp >= r->entries || r->wp >= r->entries || r->rp == r->wp ||
-	    get64(event) != r->base + (uint64_t)r->rp * HES_MHI_TRE_BYTES)
+	struct hes_wcn_ring *r = id < HES_RING_COUNT ? &rt->rings[id] : NULL;
+	if (r && (r->rp >= r->entries || r->wp >= r->entries || r->rp == r->wp ||
+	          get64(event) != r->base + (uint64_t)r->rp * HES_MHI_TRE_BYTES))
 		return false;
 	if (id == HES_RING_COMMAND) {
 		if (rt->starting == HES_MHI_IPCR_TX)
@@ -213,11 +247,19 @@ hes_wcn_fw_event(struct hes_wcn_runtime *rt, uint64_t producer,
 			rt->rx_started = true;
 		rt->starting = 0;
 	}
-	r->rp = (r->rp + 1) & (r->entries - 1);
-	/* Return the consumed event slot. The device retains one empty slot. */
-	*recycle_db = er->base + (uint64_t)er->rp * HES_MHI_TRE_BYTES;
+	if (r)
+		r->rp = (r->rp + 1) & (r->entries - 1);
+	if (id == HES_RING_TX)
+		rt->tx_bytes = 0;
+	if (id == HES_RING_RX)
+		rt->rx_bytes = 0;
+	if (result.kind == HES_WCN_NOTIFY_EE && code == 2)
+		rt->mission = true;
+	/* Advance the host's last available event slot, not the producer head. */
+	er->wp = (er->wp + 1) & mask;
+	result.recycle_db = er->base + (uint64_t)er->wp * HES_MHI_TRE_BYTES;
 	er->rp = (er->rp + 1) & mask;
-	er->wp = wp;
+	*out = result;
 	return true;
 }
 
@@ -225,7 +267,7 @@ bool
 hes_wcn_fw_wlfw(struct hes_wcn_runtime *rt, const struct hes_wcn_qmi_config *config,
                 const struct hes_wcn_ipcr *io, size_t server_len)
 {
-	if (!rt || rt->state != HES_MHI_M0 || !rt->tx_started || !rt->rx_started ||
+	if (!rt || rt->state != HES_MHI_M0 || !rt->mission || !rt->tx_started || !rt->rx_started ||
 	    rt->qmi.txn || !io || !io->exchange || !io->tx || !io->rx || server_len > io->rx_cap ||
 	    !hes_wcn_qmi_init(&rt->qmi, config, io->rx, server_len, 1))
 		return false;

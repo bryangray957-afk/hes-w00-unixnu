@@ -265,6 +265,10 @@ bool wifiBoot(hes_wcn_wifi_stage &stage)
 		       unsigned(stage.runtime.qmi.phase), unsigned(stage.runtime.qmi.error));
 		return false;
 	}
+	if (!stage.output) {
+		printf("HES WIFI: WLFW control ready; WMI/HTT data path unavailable\n");
+		return false;
+	}
 	return baldur_ethernet_wifi_attach(stage.output, stage.request, stage.kernel_request);
 }
 
@@ -279,8 +283,8 @@ void wifi(uint32_t level)
 		printf("HES WIFI: no kiwi_v2 firmware stage linked or available\n");
 		return;
 	}
-	if (!baldur_ethernet_wifi_attach || !stage->output) {
-		printf("HES WIFI: Ethernet attach hook or Wi-Fi output unavailable\n");
+	if (!baldur_ethernet_wifi_attach) {
+		printf("HES WIFI: Ethernet attach hook unavailable\n");
 		return;
 	}
 	if (!stage->claim || !stage->boot || !stage->finish || !stage->ipcr.exchange ||

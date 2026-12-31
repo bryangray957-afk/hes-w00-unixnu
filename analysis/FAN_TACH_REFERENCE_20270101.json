@@ -1,0 +1,15 @@
+{
+  "verified_local": "2027-01-01T05:15:22+08:00",
+  "scope": "read-only loaded GNU note comparison and local thermal-module analysis; no RPM sampling or fan requests",
+  "device_attribute_writes": 0,
+  "loaded_note_matches_local_file": true,
+  "module_sha256": "82e76e65dd9404051b8ca4f3550c59e8499f71cd52251ef48616cd4d4947578a",
+  "note_sha256": "8981fa3d23b593cb2e17cf1f46349bbd3ea9630039edf2cf5d56760cfd48caa8",
+  "disassembly_sha256": "5e7bd6bf0cda5b7f035045854116783c0efac3e6a51110e101d00536f5134ae1",
+  "nominal_rpm_formula": "count * 60000000000 / (2 * elapsed_ns)",
+  "irq_flags": "0x00200001",
+  "irq_reference": "https://raw.githubusercontent.com/torvalds/linux/v6.18/include/linux/interrupt.h",
+  "irq_reference_sha256": "01921816058304e8ec9bfb12f20ae929989ee0fbc6f41281b3d7d9edf81ac4bf",
+  "nominal_pulses_per_revolution": 2,
+  "limit": "Stock arithmetic uses divisor 2. This is a nominal software reference, not an external physical calibration or validated macOS tach. Stock fixed-count windows appear to count the first timestamp edge as well; do not copy their boundary arithmetic."
+}

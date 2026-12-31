@@ -75,6 +75,10 @@ jobs:
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_fan_*analysis.py' -v
 
+      - name: verify RAM boot menus and joint acceptance profile
+        working-directory: device
+        run: python3 -m unittest discover -s tests -p 'test_hes_ram_menu.py' -v
+
       - name: host-test display, touch, and stage4c2 protocol code
         working-directory: device
         run: |

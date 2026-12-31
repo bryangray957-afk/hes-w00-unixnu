@@ -79,6 +79,10 @@ jobs:
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_ram_menu.py' -v
 
+      - name: host-test production wireless Stage lifetime and DMA retention
+        working-directory: device
+        run: python3 -m unittest discover -s tests -p 'test_hes_wcn7850_stage.py' -v
+
       - name: host-test display, touch, and stage4c2 protocol code
         working-directory: device
         run: |

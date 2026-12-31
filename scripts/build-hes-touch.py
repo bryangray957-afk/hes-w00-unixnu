@@ -23,7 +23,7 @@ ARCHIVE_NAME = "libHesTouch.a"
 HID_ABI = "scripts/hid-device-26C5035r.json"
 
 # Merged load/store pairs are not safe on SM8850P device memory.
-MMIO_SOURCES = {"HesTouchBoard", "HesTouchDma"}
+MMIO_SOURCES = {"HesTouchBoard", "HesTouchDma", "HesButtonsBoard"}
 MMIO_FLAGS = ["-mllvm", "-aarch64-enable-ldst-opt=false"]
 
 
@@ -68,6 +68,7 @@ def main() -> None:
         output,
         touch_dir,
         device / "package",
+        device / "package/HesSpmi",
         geni_spi_dir,
         tree / ".cache/xnu-work/osfmk",
         tree / ".cache/xnu-work/libkern",
@@ -76,9 +77,11 @@ def main() -> None:
         geni_spi_dir / "GeniSpi.c",
         touch_dir / "HesTouchProto.c",
         touch_dir / "HesTouchTrack.c",
+        touch_dir / "HesButtonsProto.c",
         touch_dir / "HesQcomRpmh.c",
         touch_dir / "HesTouchDma.cpp",
         touch_dir / "HesTouchHid.cpp",
+        touch_dir / "HesButtonsBoard.cpp",
         touch_dir / "HesTouchBoard.cpp",
     ]
 

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../package/HesTouch/HesButtonsProto.h"
 #include "../package/HesTouch/HesTouchProto.h"
 #include "../package/HesTouch/HesTouchTrack.h"
 
@@ -931,6 +932,55 @@ static void test_smmu(void)
 	}
 }
 
+static void test_buttons(void)
+{
+	uint8_t desc[HES_BTN_DESCRIPTOR_BYTES];
+	assert(hes_buttons_build_descriptor(NULL, sizeof(desc)) == 0U);
+	assert(hes_buttons_build_descriptor(desc, sizeof(desc) - 1U) == 0U);
+	assert(hes_buttons_build_descriptor(desc, sizeof(desc)) == HES_BTN_DESCRIPTOR_BYTES);
+	assert(desc[0] == 0x05 && desc[1] == 0x0C && desc[6] == 0x85 && desc[7] == HES_BTN_REPORT_ID);
+	assert(desc[HES_BTN_DESCRIPTOR_BYTES - 1U] == 0xC0);
+
+	/* Raw decode: Vol+ active-low bit 0, PON KPDPWR=0x80, RESIN=0x40. */
+	assert(hes_buttons_decode_raw(1U, 0xC0U, false) == 0U);
+	assert(hes_buttons_decode_raw(0U, 0x00U, false) == HES_BTN_VOL_UP);
+	assert(hes_buttons_decode_raw(1U, HES_BTN_PON_PWR_BIT, true) == HES_BTN_POWER);
+	assert(hes_buttons_decode_raw(1U, HES_BTN_PON_RESIN_BIT, true) == HES_BTN_VOL_DOWN);
+	assert(hes_buttons_decode_raw(0U, 0xC0U, true) ==
+	       (HES_BTN_VOL_UP | HES_BTN_POWER | HES_BTN_VOL_DOWN));
+
+	/* 2-sample debounce + awake Vol+/Vol-/Power transitions. */
+	struct hes_buttons_state st = {0};
+	uint8_t mask = 0U;
+	bool changed = false, wake = false;
+	hes_buttons_step(&st, HES_BTN_VOL_UP, false, &mask, &changed, &wake);
+	assert(!changed && !wake && mask == 0U);
+	hes_buttons_step(&st, HES_BTN_VOL_UP, false, &mask, &changed, &wake);
+	assert(changed && !wake && mask == HES_BTN_VOL_UP);
+	hes_buttons_step(&st, 0U, false, &mask, &changed, &wake);
+	assert(!changed && mask == HES_BTN_VOL_UP);
+	hes_buttons_step(&st, 0U, false, &mask, &changed, &wake);
+	assert(changed && mask == 0U);
+
+	/* Dark-panel Power press wakes and stays suppressed until debounced release. */
+	hes_buttons_step(&st, HES_BTN_POWER, true, &mask, &changed, &wake);
+	assert(!changed && !wake && mask == 0U);
+	hes_buttons_step(&st, HES_BTN_POWER, true, &mask, &changed, &wake);
+	assert(!changed && wake && mask == 0U);
+	hes_buttons_step(&st, HES_BTN_POWER, false, &mask, &changed, &wake);
+	assert(!changed && !wake && mask == 0U);
+	hes_buttons_step(&st, 0U, false, &mask, &changed, &wake);
+	assert(!changed && !wake && mask == 0U);
+	hes_buttons_step(&st, 0U, false, &mask, &changed, &wake);
+	assert(!changed && !wake && mask == 0U);
+
+	/* Awake Power press passes through cleanly after release. */
+	hes_buttons_step(&st, HES_BTN_POWER, false, &mask, &changed, &wake);
+	assert(!changed && !wake);
+	hes_buttons_step(&st, HES_BTN_POWER, false, &mask, &changed, &wake);
+	assert(changed && !wake && mask == HES_BTN_POWER);
+}
+
 int main(void)
 {
 	test_read();
@@ -958,6 +1008,7 @@ int main(void)
 	test_clock();
 	test_dma();
 	test_smmu();
-	puts("test_hes_touch_proto: all 25 test groups passed");
+	test_buttons();
+	puts("test_hes_touch_proto: all 26 test groups passed");
 	return 0;
 }

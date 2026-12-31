@@ -62,6 +62,7 @@ archives = [
   "device:scripts/build-baldur-a840.py",
   "device:scripts/build-baldur-macos27-services.py",
   "device:scripts/build-hes-dpu-display.py",
+  "device:scripts/build-hes-spmi.py",
   "device:scripts/build-hes-touch.py",
   "device:scripts/build-hes-power.py",
   "device:scripts/build-hes-usb-host.py",

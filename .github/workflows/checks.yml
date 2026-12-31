@@ -39,6 +39,7 @@ jobs:
             device/scripts/pack-m4-ram-chain.py \
             device/scripts/build-hes-early-console.py \
             device/scripts/build-hes-dpu-display.py \
+            device/scripts/build-hes-spmi.py \
             device/scripts/build-hes-touch.py \
             device/scripts/build-hes-power.py \
             device/scripts/build-hes-usb-host.py \
@@ -76,8 +77,12 @@ jobs:
           gcc $flags tests/test_hes_dpu_proto.c package/HesDpuDisplay/HesDpuProto.c \
             -o /tmp/test_hes_dpu_proto
           /tmp/test_hes_dpu_proto
+          gcc $flags -Ipackage/HesSpmi tests/test_hes_spmi_proto.c \
+            package/HesSpmi/HesSpmiProto.c -o /tmp/test_hes_spmi_proto
+          /tmp/test_hes_spmi_proto
           gcc $flags tests/test_hes_touch_proto.c package/HesTouch/HesTouchProto.c \
-            package/HesTouch/HesTouchTrack.c -o /tmp/test_hes_touch_proto
+            package/HesTouch/HesTouchTrack.c package/HesTouch/HesButtonsProto.c \
+            -o /tmp/test_hes_touch_proto
           /tmp/test_hes_touch_proto
           gcc $flags -DHES_TEST_DRIVERS -Ipackage/HesWireless tests/test_hes_wcn7850_proto.c \
             package/HesWireless/HesWcn7850Proto.c package/HesWireless/HesWcn7850Pcie.c \

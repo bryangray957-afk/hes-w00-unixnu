@@ -40,6 +40,7 @@ def main() -> None:
         output,
         power_dir,
         device / "package",
+        device / "package/HesSpmi",
         tree / ".cache/xnu-work/osfmk",
         tree / ".cache/xnu-work/libkern",
     ]

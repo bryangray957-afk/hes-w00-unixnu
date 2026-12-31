@@ -49,15 +49,23 @@ static const struct hes_tsens_bank hes_tsens_banks[HES_TSENS_BANK_COUNT] = {
 #define HES_SPMI1_CFG_BASE            0x0C437000U
 #define HES_PMIC_GPIO_REG             0x8800U
 #define HES_FAN_PWM_PHANDLE           0x80EU
+#define HES_FAN_PWM_BUS               0U
+#define HES_FAN_PWM_PPID              0x1EBU  /* PMH0101 pwms@eb00, SPMI0 */
 #define HES_FAN_PWM_CHANNEL           3U
 #define HES_FAN_PWM_PERIOD_NS         40000U
 #define HES_FAN_PWM_GPIO_CONTROLLER   0x507U  /* PMH0101, SPMI0 */
+#define HES_FAN_PWM_GPIO_BUS          0U
+#define HES_FAN_PWM_GPIO_PPID         0x190U  /* PMH0101 pinctrl@8800 gpio9 */
 #define HES_FAN_PWM_SID               1U
 #define HES_FAN_PWM_GPIO              9U
 #define HES_FAN_POWER_GPIO_CONTROLLER 0x527U  /* PMIH010X, SPMI1 */
+#define HES_FAN_PWR_GPIO_BUS          1U
+#define HES_FAN_PWR_GPIO_PPID         0x792U  /* PMIH010X pinctrl@8800 gpio11 */
 #define HES_FAN_POWER_SID             7U
 #define HES_FAN_POWER_GPIO            11U
 #define HES_FAN_FG_GPIO_CONTROLLER    0x516U  /* PMH0110, SPMI0 */
+#define HES_FAN_FG_GPIO_BUS           0U
+#define HES_FAN_FG_GPIO_PPID          0x391U  /* PMH0110 pinctrl@8800 gpio10 */
 #define HES_FAN_FG_SID                3U
 #define HES_FAN_FG_GPIO               10U
 #define HES_FAN_FG_IRQ_PARENT         0x75U

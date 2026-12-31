@@ -26,11 +26,13 @@ extern "C" IOService *native_aes_allocate(void);
 extern "C" IOService *native_soft_gpu_allocate(void) __attribute__((weak_import));
 extern "C" void baldur_ethernet_probe(void) __attribute__((weak_import));
 extern "C" void baldur_fp_publish_platform_properties(void) __attribute__((weak_import));
+extern "C" void hes_spmi_start(void) __attribute__((weak_import));
 extern "C" void baldur_platform_ipc_start(void) __attribute__((weak_import));
 extern "C" size_t baldur_get_boot_reset_reason(char *buf, size_t cap) __attribute__((weak_import));
 extern "C" size_t baldur_get_last_flight(char *buf, size_t cap) __attribute__((weak_import));
 extern "C" void baldur_dpu_display_init(void) __attribute__((weak_import));
 extern "C" void baldur_touch_start(void) __attribute__((weak_import));
+extern "C" void hes_buttons_start(void) __attribute__((weak_import));
 extern "C" void baldur_wifi_start(void) __attribute__((weak_import));
 extern "C" void baldur_bt_start(void) __attribute__((weak_import));
 extern "C" void baldur_audio_start(void) __attribute__((weak_import));
@@ -211,8 +213,11 @@ extern "C" void native_baldur_services_start(void)
      * and frees /chosen/memory-map/GpuAddon. */
     (void)baldur_addon_fw_precache_a840();
 
-    /* 0. Bring up shared SM8850P platform IPC, power/SMMU/TLMM/I2C locks, and
+    /* 0. Bring up shared SM8850P SPMI PMIC Arbiter, platform IPC, power/SMMU/TLMM/I2C locks, and
      * Oryon dual-cluster SCMI CPUFreq before any peripheral driver starts. */
+    if (hes_spmi_start) {
+        hes_spmi_start();
+    }
     if (baldur_platform_ipc_start) {
         baldur_platform_ipc_start();
     }
@@ -306,6 +311,10 @@ extern "C" void native_baldur_services_start(void)
 
     if (baldur_touch_start) {
         baldur_touch_start();
+    }
+
+    if (hes_buttons_start) {
+        hes_buttons_start();
     }
 
     if (baldur_wifi_start) {

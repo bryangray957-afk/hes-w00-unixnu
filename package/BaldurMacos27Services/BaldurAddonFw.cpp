@@ -224,7 +224,7 @@ struct CachedA840Blob {
     uint32_t len;
 };
 
-CachedA840Blob gA840Cache[7] = {
+CachedA840Blob gA840Cache[13] = {
     {"firmware/gen80200_gmu.bin", "gen80200_gmu.bin", nullptr, 0},
     {"firmware/gen80200_sqe.fw", "gen80200_sqe.fw", nullptr, 0},
     {"firmware/gen80200_aqe.fw", "gen80200_aqe.fw", nullptr, 0},
@@ -232,6 +232,12 @@ CachedA840Blob gA840Cache[7] = {
     {"firmware/novatek_ts_fw.bin", "novatek_ts_fw.bin", nullptr, 0},
     {"firmware/aw882xx_acf.bin", "aw882xx_acf.bin", nullptr, 0},
     {"firmware/vpu40_2v.mbn", "vpu40_2v.mbn", nullptr, 0},
+    {"firmware/amss.bin", "amss.bin", nullptr, 0},
+    {"firmware/m3.bin", "m3.bin", nullptr, 0},
+    {"firmware/bdwlan.elf", "bdwlan.elf", nullptr, 0},
+    {"firmware/board-2.bin", "board-2.bin", nullptr, 0},
+    {"firmware/hmtbtfw20.tlv", "hmtbtfw20.tlv", nullptr, 0},
+    {"firmware/hmtnv20.bin", "hmtnv20.bin", nullptr, 0},
 };
 uint32_t gA840PrecacheStarted = 0;
 
@@ -271,7 +277,7 @@ extern "C" unsigned baldur_addon_fw_precache_a840(void)
             ++count;
         }
     }
-    IOLog("BALDUR AddonFw: precached %u/7 blobs (gmu=%u sqe=%u aqe=%u zap=%u touch=%u acf=%u vpu=%u)\n",
+    IOLog("BALDUR AddonFw: precached %u/13 blobs (gmu=%u sqe=%u aqe=%u zap=%u touch=%u acf=%u vpu=%u amss=%u m3=%u bdf=%u b2=%u bt=%u nvm=%u)\n",
           count,
           gA840Cache[0].len,
           gA840Cache[1].len,
@@ -279,7 +285,13 @@ extern "C" unsigned baldur_addon_fw_precache_a840(void)
           gA840Cache[3].len,
           gA840Cache[4].len,
           gA840Cache[5].len,
-          gA840Cache[6].len);
+          gA840Cache[6].len,
+          gA840Cache[7].len,
+          gA840Cache[8].len,
+          gA840Cache[9].len,
+          gA840Cache[10].len,
+          gA840Cache[11].len,
+          gA840Cache[12].len);
     return count;
 }
 

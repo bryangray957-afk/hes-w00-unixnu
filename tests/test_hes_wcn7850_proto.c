@@ -373,15 +373,17 @@ test_h4(void)
 }
 
 #ifdef HES_TEST_DRIVERS
+#include <errno.h>
 #include "HesWcn7850BtFw.h"
 #include "HesWcn7850BtUart.h"
 #include "HesWcn7850Fw.h"
 #include "HesWcn7850Pcie.h"
 #include "HesWcn7850Qmi.h"
+#include "HesWcn7850StageProto.h"
 #include "HesWcn7850Wire.h"
 
-/* The existing CI command links only Proto, Pcie and BtUart. Keep those
- * tests runnable and report explicitly when the firmware objects are absent. */
+/* Keep earlier driver-only and firmware-only link commands runnable.
+ * Report explicitly when an optional group is absent. */
 #ifdef __GNUC__
 #pragma weak hes_wcn_qmi_tlv_encode
 #pragma weak hes_wcn_qmi_tlv_decode
@@ -405,6 +407,11 @@ test_h4(void)
 #pragma weak hes_wcn_bt_fw_next
 #pragma weak hes_wcn_bt_fw_ack
 #pragma weak hes_wcn_bt_download
+#pragma weak hes_wcn_stage_plan
+#pragma weak hes_wcn_stage_blob
+#pragma weak hes_wcn_stage_prepare
+#pragma weak hes_wcn_apple80211
+#pragma weak hes_wcn_uart_divider
 #endif
 
 struct fake_wcn_mmio {
@@ -727,6 +734,242 @@ static void patch_image(uint8_t *file, size_t n)
 	put32(file + 8, (uint32_t)n - 28);
 	for (size_t i = 28; i < n; ++i)
 		file[i] = (uint8_t)i;
+}
+
+static void test_stage_plan(void)
+{
+	struct hes_wcn_reservation r = {
+		.ncb = 128, .rc_sid = HES_WCN_RC_SID, .ep_sid = HES_WCN_EP_SID,
+		.context = { UINT64_C(0xfffffff000), 0, 255 }
+	};
+	struct hes_wcn_stage1 plan = {0};
+	assert(!hes_wcn_stage_plan(NULL, &plan) && !hes_wcn_stage_plan(&r, NULL));
+	for (unsigned i = 0; i < 128; ++i) {
+		r.context.bank = i;
+		assert(hes_wcn_stage_plan(&r, &plan) == (i < 126));
+		if (i < 126)
+			assert(plan.bank == i && plan.asid == 255 && plan.ttbr0 == r.context.ttbr0);
+		r.shared[i / 64] = UINT64_C(1) << (i % 64);
+		assert(!hes_wcn_stage_plan(&r, &plan));
+		r.reserved[i / 64] = r.shared[i / 64];
+		r.shared[i / 64] = 0;
+		assert(!hes_wcn_stage_plan(&r, &plan));
+		r.reserved[i / 64] = 0;
+	}
+	assert(plan.bank == 125);
+	r.ncb = 3;
+	r.context.bank = 0;
+	assert(hes_wcn_stage_plan(&r, &plan));
+	for (unsigned asid = 1; asid <= 255; ++asid) {
+		r.context.asid = asid;
+		assert(hes_wcn_stage_plan(&r, &plan));
+		r.used_asids[asid / 64] = UINT64_C(1) << (asid % 64);
+		assert(!hes_wcn_stage_plan(&r, &plan));
+		r.used_asids[asid / 64] = 0;
+	}
+	const uint32_t bad_counts[] = {0, 1, 2, 129, UINT32_MAX};
+	for (size_t i = 0; i < COUNT(bad_counts); ++i) {
+		r.ncb = bad_counts[i];
+		assert(!hes_wcn_stage_plan(&r, &plan));
+	}
+	r.ncb = 8;
+	const struct hes_wcn_stage1 bad[] = {
+		{4096, 6, 1}, {4096, 7, 1}, {4096, 8, 1}, {4096, UINT32_MAX, 1},
+		{4096, 5, 0}, {4096, 5, 256}, {0, 5, 1}, {4097, 5, 1}, {UINT64_C(1) << 40, 5, 1}
+	};
+	for (size_t i = 0; i < COUNT(bad); ++i) {
+		r.context = bad[i];
+		assert(!hes_wcn_stage_plan(&r, &plan));
+	}
+	r.context = (struct hes_wcn_stage1){4096, 5, 1};
+	const uint32_t sid[][2] = {
+		{0x1401, 0x1400}, {0x1400, 0x1400}, {0x1401, 0x1401}, {0x1400, 0x1402},
+		{0x9400, 0x1401}, {0x1400, 0x9401}, {0x1001400, 0x1401}, {0x1400, UINT32_MAX}
+	};
+	for (size_t i = 0; i < COUNT(sid); ++i) {
+		r.rc_sid = sid[i][0];
+		r.ep_sid = sid[i][1];
+		assert(!hes_wcn_stage_plan(&r, &plan));
+	}
+	assert(plan.bank == 0 && plan.asid == 255);
+}
+
+static void test_stage_blobs(void)
+{
+	_Alignas(4096) static uint8_t pages[3][4096];
+	uint8_t *elf = pages[0], patch[30] = {0}, board[2] = {0};
+	const uint64_t base = HES_WCN_IOVA_BASE + HES_WCN_POOL_ALIGN;
+	const struct hes_wcn_fw_layout layout = {
+		{elf, 85, base}, {pages[1], 7, base + 4096}, pages[2], 4096, base + 8192, 1
+	};
+	/* Synthetic ELF32 with one 1-byte load segment after the program header. */
+	memcpy(elf, "\177ELF\1\1\1", 7);
+	put32(elf + 20, 1);
+	put32(elf + 28, 52);
+	put16(elf + 40, 52);
+	put16(elf + 42, 32);
+	put16(elf + 44, 1);
+	put32(elf + 52, 1);
+	put32(elf + 56, 84);
+	put32(elf + 68, 1);
+	put32(elf + 72, 1);
+	patch_image(patch + 1, 29);
+	const struct { enum hes_wcn_blob_kind kind; const uint8_t *data; size_t len, cap; } blobs[] = {
+		{HES_WCN_AMSS, elf, 85, HES_WCN_POOL_SIZE}, {HES_WCN_M3, pages[1], 7, HES_WCN_M3_MAX},
+		{HES_WCN_BDF, board + 1, 1, HES_WCN_BDF_MAX}, {HES_WCN_BT_PATCH, patch + 1, 29, HES_WCN_BT_MAX}
+	};
+	for (size_t i = 0; i < COUNT(blobs); ++i) {
+		enum hes_wcn_blob_kind kind = blobs[i].kind;
+		const uint8_t *p = blobs[i].data;
+		assert(hes_wcn_stage_blob(kind, p, blobs[i].len));
+		assert(!hes_wcn_stage_blob(kind, NULL, blobs[i].len));
+		assert(!hes_wcn_stage_blob(kind, p, 0));
+		assert(!hes_wcn_stage_blob(kind, p, blobs[i].cap + 1));
+		assert(!hes_wcn_stage_blob(kind, p, SIZE_MAX));
+	}
+	assert(!hes_wcn_stage_blob(99, elf, 85));
+	assert(!hes_wcn_stage_blob(HES_WCN_AMSS, elf, 84));
+	assert(!hes_wcn_stage_blob(HES_WCN_BT_PATCH, patch + 1, 28));
+	uint8_t nvm[17] = {HES_BT_NVM, 13, 0, 0, 1, 0, 1};
+	assert(!hes_wcn_stage_blob(HES_WCN_BT_PATCH, nvm, sizeof(nvm)));
+
+	struct hes_wcn_fw_plan plan;
+	assert(hes_wcn_stage_prepare(&layout, board, 2, &plan));
+	assert(plan.chunks == 1 && get64(pages[2]) == base && get64(pages[2] + 8) == 85);
+	assert(!hes_wcn_stage_prepare(NULL, board, 2, &plan));
+	assert(!hes_wcn_stage_prepare(&layout, board, 2, NULL));
+	assert(!hes_wcn_stage_prepare(&layout, NULL, 2, &plan));
+	assert(!hes_wcn_stage_prepare(&layout, board, 0, &plan));
+	assert(!hes_wcn_stage_prepare(&layout, pages[2], 1, &plan));
+	pages[2][0] = 0xcc;
+	for (unsigned i = 0; i < 20; ++i) {
+		struct hes_wcn_fw_layout bad = layout;
+		switch (i) {
+		case 0: ++bad.amss.data; break;
+		case 1: ++bad.m3.data; break;
+		case 2: ++bad.vectors; break;
+		case 3: ++bad.amss.dma; break;
+		case 4: ++bad.m3.dma; break;
+		case 5: ++bad.vector_dma; break;
+		case 6: bad.amss.dma = HES_WCN_IOVA_BASE; break;
+		case 7: bad.m3.dma = HES_WCN_IPA_IOVA; break;
+		case 8: bad.m3.dma = base; break;
+		case 9: bad.vector_dma = bad.m3.dma; break;
+		case 10: bad.m3.data = elf; break;
+		case 11: bad.vectors = pages[1]; break;
+		case 12: bad.amss.data = NULL; break;
+		case 13: bad.m3.data = NULL; break;
+		case 14: bad.vectors = NULL; break;
+		case 15: bad.amss.size = SIZE_MAX; break;
+		case 16: bad.m3.size = 0; break;
+		case 17: bad.vector_cap = 15; break;
+		case 18: bad.vector_cap = SIZE_MAX; break;
+		case 19: bad.sequence = 0; break;
+		}
+		assert(!hes_wcn_stage_prepare(&bad, board, 2, &plan) && pages[2][0] == 0xcc);
+	}
+}
+
+static void test_stage_ioctl(void)
+{
+	const unsigned long get = 0xc02869c9UL, set = 0x802869c8UL;
+	uint8_t storage[41] = {0}, *req = storage + 1;
+	const uint8_t mac[6] = {2, 0, 0, 0, 0, 1}, zero[40] = {0};
+	struct hes_wcn_ioctl_reply reply;
+	put64(req + 32, UINT64_MAX); /* formatter must never follow this */
+	const struct { uint32_t selector, value, bytes; } scalar[] = {
+		{13, 0, 8}, {19, 0, 24}, {21, 0xffff, 8}, {50, 1, 8}
+	};
+	for (size_t i = 0; i < COUNT(scalar); ++i) {
+		put32(req + 16, scalar[i].selector);
+		for (unsigned n = 0; n <= scalar[i].bytes + 1; ++n) {
+			put32(req + 24, n);
+			int err = hes_wcn_apple80211(get, req, 40, n, NULL, &reply);
+			if (n && n != 4 && n < scalar[i].bytes) {
+				assert(err == EINVAL);
+				continue;
+			}
+			assert(!err && reply.value == scalar[i].value);
+			assert(reply.length == (n < 5 ? n : scalar[i].bytes));
+			if (n == 4)
+				assert(get32(reply.data) == reply.value);
+			if (n >= 8) {
+				assert(get32(reply.data) == 1);
+				assert(get32(reply.data + 4) == (scalar[i].selector == 19 ? 1 : reply.value));
+				assert(!memcmp(reply.data + 8, zero, sizeof(reply.data) - 8));
+			}
+		}
+	}
+	put32(req + 16, HES_WCN_IOC_MAC);
+	put32(req + 24, 6);
+	assert(!hes_wcn_apple80211(get, req, 40, 6, mac, &reply));
+	assert(reply.length == 6 && !memcmp(reply.data, mac, 6));
+	assert(hes_wcn_apple80211(get, req, 40, 6, NULL, &reply) == ENETDOWN);
+	assert(hes_wcn_apple80211(get, req, 40, 6, zero, &reply) == ENETDOWN);
+	assert(hes_wcn_apple80211(get, req, 40, 6, (uint8_t[6]){1}, &reply) == ENETDOWN);
+	put32(req + 24, 12);
+	assert(!hes_wcn_apple80211(get, req, 40, 12, mac, &reply));
+	assert(reply.length == 12 && get32(reply.data) == 1 && !memcmp(reply.data + 4, mac, 6));
+	assert(!get16(reply.data + 10));
+	put32(req + 16, 9);
+	assert(!hes_wcn_apple80211(get, req, 40, 12, mac, &reply));
+	assert(reply.length == 12 && !memcmp(reply.data + 4, zero, 8));
+	put32(req + 16, 1);
+	put32(req + 24, HES_WCN_DATA_MAX);
+	assert(!hes_wcn_apple80211(get, req, 40, HES_WCN_DATA_MAX, mac, &reply));
+	assert(reply.length == 40 && get32(reply.data) == 1 && !memcmp(reply.data + 4, zero, 36));
+
+	struct hes_wcn_ioctl_reply saved = reply;
+	for (size_t n = 0; n < 40; ++n)
+		assert(hes_wcn_apple80211(get, req, n, HES_WCN_DATA_MAX, mac, &reply) == EINVAL);
+	assert(hes_wcn_apple80211(get, NULL, 40, 0, mac, &reply) == EINVAL);
+	assert(hes_wcn_apple80211(get, req, 40, 0, mac, NULL) == EINVAL);
+	assert(hes_wcn_apple80211(get, req, 41, 0, mac, &reply) == EINVAL);
+	assert(hes_wcn_apple80211(get, req, 40, SIZE_MAX, mac, &reply) == EINVAL);
+	assert(hes_wcn_apple80211(get, req, 40, 39, mac, &reply) == EINVAL);
+	put32(req + 24, UINT32_MAX);
+	assert(hes_wcn_apple80211(set, req, 40, HES_WCN_DATA_MAX, mac, &reply) == EINVAL);
+	put32(req + 24, 39);
+	assert(hes_wcn_apple80211(get, req, 40, 40, mac, &reply) == EINVAL);
+	put32(req + 16, 19);
+	put32(req + 24, 5);
+	assert(hes_wcn_apple80211(set, req, 40, 5, mac, &reply) == EINVAL);
+	put32(req + 24, 24);
+	assert(hes_wcn_apple80211(set, req, 40, 24, mac, &reply) == EOPNOTSUPP);
+	put32(req + 16, 10);
+	assert(hes_wcn_apple80211(set, req, 40, 24, mac, &reply) == ENETDOWN);
+	put32(req + 16, 20);
+	assert(hes_wcn_apple80211(set, req, 40, 24, mac, &reply) == ENETDOWN);
+	put32(req + 24, 0);
+	assert(hes_wcn_apple80211(set, req, 40, 0, mac, &reply) == EINVAL);
+	put32(req + 16, UINT32_MAX);
+	assert(hes_wcn_apple80211(get, req, 40, 0, mac, &reply) == EOPNOTSUPP);
+	assert(hes_wcn_apple80211(set, req, 40, 0, mac, &reply) == EOPNOTSUPP);
+	assert(hes_wcn_apple80211(0, req, 40, 0, mac, &reply) == EOPNOTSUPP);
+	assert(!memcmp(&reply, &saved, sizeof(saved)) && get64(req + 32) == UINT64_MAX);
+}
+
+static void test_uart_divider(void)
+{
+	uint32_t cfg;
+	assert(hes_wcn_uart_divider(1843200, 115200, &cfg) && cfg == 0x11);
+	assert(hes_wcn_uart_divider(7372800, 115200, &cfg) && cfg == 0x41);
+	assert(hes_wcn_uart_divider(48000000, 115200, &cfg) && cfg == 0x1a1);
+	assert(hes_wcn_uart_divider(48000000, 3000000, &cfg) && cfg == 0x11);
+	assert(hes_wcn_uart_divider(96000000, 3000000, &cfg) && cfg == 0x21);
+	assert(hes_wcn_uart_divider(47040000, 3000000, &cfg) && cfg == 0x11);
+	assert(hes_wcn_uart_divider(48960000, 3000000, &cfg) && cfg == 0x11);
+	assert(hes_wcn_uart_divider(UINT64_C(1843200) * 4095, 115200, &cfg) && cfg == 0xfff1);
+	assert(!hes_wcn_uart_divider(48000000, 3000000, NULL));
+	assert(!hes_wcn_uart_divider(0, 115200, &cfg));
+	assert(!hes_wcn_uart_divider(1, 3000000, &cfg));
+	assert(!hes_wcn_uart_divider(48000000, 0, &cfg));
+	assert(!hes_wcn_uart_divider(48000000, 9600, &cfg));
+	assert(!hes_wcn_uart_divider(19200000, 115200, &cfg));
+	assert(!hes_wcn_uart_divider(47039999, 3000000, &cfg));
+	assert(!hes_wcn_uart_divider(48960001, 3000000, &cfg));
+	assert(!hes_wcn_uart_divider(UINT64_C(1843200) * 4096, 115200, &cfg));
+	assert(!hes_wcn_uart_divider(UINT64_MAX, 3000000, &cfg) && cfg == 0xfff1);
 }
 
 static void test_bt_tlv(void)
@@ -1055,6 +1298,15 @@ main(void)
 	test_smmu();
 	test_uart();
 	puts("HES-W00 WCN7850: SMMU Stage-1 and QUP3 SE5 UART passed");
+	if (hes_wcn_stage_plan) {
+		test_stage_plan();
+		test_stage_blobs();
+		test_stage_ioctl();
+		test_uart_divider();
+		puts("HES-W00 WCN7850: reservations, staged blobs, Apple80211 and UART dividers passed");
+	} else {
+		puts("Staging tests skipped (link HesWcn7850StageProto.c)");
+	}
 	if (hes_wcn_qmi_init) {
 		test_qmi_tlv();
 		test_qmi();

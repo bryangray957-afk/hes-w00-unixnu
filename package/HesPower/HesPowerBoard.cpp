@@ -23,6 +23,7 @@ int baldur_spmi_read8(uint32_t bus, uint32_t ppid, uint8_t reg, uint8_t *val_out
 int baldur_spmi_write8(uint32_t bus, uint32_t ppid, uint8_t reg, uint8_t val) __attribute__((weak_import));
 int hes_spmi_channel_info(uint32_t bus, uint32_t ppid, uint32_t *apid_out, uint32_t *owner_out) __attribute__((weak_import));
 void baldur_platform_ipc_start(void);
+void hes_sleep_board_start(void);
 int baldur_power_source_state(void);
 int32_t baldur_cpu_temp_dc(void);
 uint32_t baldur_cpu_thermal_tier(void);
@@ -562,6 +563,7 @@ extern "C" void baldur_platform_ipc_start(void)
 {
 	if (__atomic_exchange_n(&started, 1U, __ATOMIC_ACQ_REL))
 		return;
+	hes_sleep_board_start();
 	(void)PE_parse_boot_argn("hes-power", &level, sizeof(level));
 	(void)PE_parse_boot_argn("hes-fan", &fanLevel, sizeof(fanLevel));
 	(void)PE_parse_boot_argn("hes-fan-ppr", &fanPpr, sizeof(fanPpr));

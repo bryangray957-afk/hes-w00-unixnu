@@ -1,0 +1,95 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+#ifndef HES_WCN7850_STAGE_PROTO_H
+#define HES_WCN7850_STAGE_PROTO_H
+
+#include "HesWcn7850BtFw.h"
+#include "HesWcn7850Fw.h"
+#include "HesWcn7850Pcie.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Validate an owner's proposed reservation. A free-looking SMR or disabled
+ * context alone never establishes ownership. Bit 0 of word 1 is bank 64. */
+struct hes_wcn_reservation {
+	uint32_t ncb, rc_sid, ep_sid;
+	struct hes_wcn_stage1 context;
+	uint64_t reserved[2], shared[2], used_asids[4];
+};
+bool hes_wcn_stage_plan(const struct hes_wcn_reservation *r, struct hes_wcn_stage1 *out);
+
+enum hes_wcn_blob_kind { HES_WCN_AMSS, HES_WCN_M3, HES_WCN_BDF, HES_WCN_BT_PATCH };
+#define HES_WCN_M3_MAX    (4U << 20)
+#define HES_WCN_BDF_MAX   (8U << 20)
+#define HES_WCN_BT_MAX    (4U << 20)
+#define HES_WCN_DMA_PAGE  4096U
+
+/* Cached sources can be unaligned. Only AMSS, M3 and the BHIe vectors
+ * require DMA storage. BDF travels in QMI messages, BT over the UART. */
+bool hes_wcn_stage_blob(enum hes_wcn_blob_kind kind, const uint8_t *data, size_t size);
+bool hes_wcn_stage_prepare(const struct hes_wcn_fw_layout *images,
+                           const uint8_t *bdf, size_t size, struct hes_wcn_fw_plan *out);
+
+#define HES_WCN_SIOCGA80211 0xc02869c9UL
+#define HES_WCN_SIOCSA80211 0x802869c8UL
+#define HES_WCN_REQ_BYTES   40U
+#define HES_WCN_DATA_MAX    0x3c00U
+enum hes_wcn_selector {
+	HES_WCN_IOC_SSID = 1, HES_WCN_IOC_BSSID = 9, HES_WCN_IOC_SCAN = 10,
+	HES_WCN_IOC_STATE = 13, HES_WCN_IOC_POWER = 19, HES_WCN_IOC_ASSOCIATE = 20,
+	HES_WCN_IOC_ASSOC_RESULT = 21, HES_WCN_IOC_ASSOC_STATUS = 50,
+	/* Local en0 address extension. BSSID is the remote AP, never our MAC. */
+	HES_WCN_IOC_MAC = 0x48455301
+};
+
+struct hes_wcn_ioctl_reply {
+	uint32_t value, length;
+	uint8_t data[40]; /* largest supported record is version + length + SSID */
+};
+/* Format only. Never follow the address in a caller's 64-bit request.
+ * Capacity is the separate data buffer's limit. Zero length selects the
+ * inline scalar ABI. On error leave the entire reply untouched. */
+int hes_wcn_apple80211(unsigned long command, const void *request, size_t request_size,
+                       size_t capacity, const uint8_t mac[6], struct hes_wcn_ioctl_reply *out);
+
+/* QUP >= 2.5, 16 samples per bit, 12-bit integer divider and SER_CLK_EN. */
+bool hes_wcn_uart_divider(uint64_t root_hz, uint32_t baud, uint32_t *cfg);
+
+#ifdef KERNEL
+/* Optional, kernel-lifetime handoff from the exclusive platform owner.
+ * No MMIO addresses, firmware pointers or clock rates from boot arguments.
+ * Wi-Fi and BT can be provisioned independently. */
+struct hes_wcn_wifi_stage;
+struct hes_wcn_stage_grant {
+	struct hes_wcn_reservation reservation;
+	uint32_t node, port, instance, file_id;
+};
+
+struct hes_wcn_stage_owner {
+	void *ctx;
+	uint64_t se5_root_hz; /* verified fixed root throughout download, or zero */
+	/* On success both streams are quiesced, clocks held, the BDF verified
+	 * for this board and only the pinned arena mapped at its proposed IOVA.
+	 * The owner retains its cleaned 4K tables and exclusive bank/ASID.
+	 * On refusal no mapping or reservation may be retained. */
+	bool (*reserve)(void *, const struct hes_wcn_image *arena,
+	                const struct hes_wcn_wifi_stage *, struct hes_wcn_stage_grant *);
+	/* Publish the BHI/BHIe plans and MHI contexts, then supply observed
+	 * MHISTATUS. All waits must be bounded. Doorbells publish DMA writes,
+	 * producer waits for an event and syncs the event and RX data for CPU. */
+	bool (*launch)(void *, const struct hes_wcn_fw_plan *);
+	bool (*transition)(void *, enum hes_wcn_mhi_state, uint32_t *status);
+	bool (*doorbell)(void *, enum hes_wcn_ring_id, uint64_t);
+	bool (*producer)(void *, uint64_t *next);
+	/* Synchronously quiesce both streams. True only after full teardown,
+	 * including context disable and removal of all DMA references. */
+	bool (*shutdown)(void *);
+};
+bool hes_wcn_stage_bind(const struct hes_wcn_stage_owner *owner);
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+#endif

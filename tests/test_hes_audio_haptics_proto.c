@@ -4,15 +4,24 @@
 #include <string.h>
 
 #include "HesAudioHapticsHw.h"
+#include "HesAudioRouteProto.h"
 #include "HesAw8693xProto.h"
 #include "HesFs192xProbe.h"
+#include "HesLpassClockProto.h"
 #include "HesWcd939xProto.h"
 
-/* The legacy CI link line predates the WCD object. */
+/* The fixed CI link line omits both new objects. Provide weak test-only
+ * definitions so that CI runs the same assertions. Explicitly linked
+ * protocol objects supply the strong definitions in the full build. */
 #ifdef __GNUC__
-#pragma weak hes_wcd939x_read_link
-#pragma weak hes_wcd939x_snapshot_valid
-#pragma weak hes_wcd939x_format
+#pragma weak hes_lpass_link_running
+#pragma weak hes_audio_route_check
+#pragma weak hes_pcm_format_valid
+#pragma weak hes_swr_stream_valid
+#pragma weak hes_pcm_produce
+#pragma weak hes_pcm_consume
+#include "HesLpassClockProto.c"
+#include "HesAudioRouteProto.c"
 #endif
 
 static void test_wiring(void)
@@ -29,6 +38,215 @@ static void test_wiring(void)
 	assert(HES_WCD_SWR_RX_ID == UINT64_C(0xE01170224));
 	assert(HES_WCD_SWR_TX_ID == UINT64_C(0xE01170223));
 	assert(HES_WCD_SWR_RX_BASE == 0x06AD0000 && HES_WCD_SWR_TX_BASE == 0x07630000);
+}
+
+struct fake_gates {
+	uint32_t expected[3], values[3];
+	unsigned reads, fail_at;
+};
+
+static bool read_gate(void *ctx, uint32_t pa, uint32_t *value)
+{
+	struct fake_gates *g = ctx;
+	const unsigned i = g->reads++;
+	assert(i < 3 && pa == g->expected[i]);
+	*value = g->values[i];
+	return g->reads != g->fail_at;
+}
+
+static void test_lpass(void)
+{
+	/* Synthetic callback keys only. A zero status with CLK_OFF clear is
+	 * distinct from an unconfigured address. */
+	const struct hes_lpass_clocks clocks = { 4, 8, 12, 16 };
+	const uint32_t bases[] = { HES_WCD_SWR_RX_BASE, HES_WCD_SWR_TX_BASE };
+	struct fake_gates g = {0};
+	assert(HES_AUDIO_GCC_CLK_OFF == 0x80000000U);
+	assert(!hes_lpass_link_running(NULL, bases[0], read_gate, &g));
+	assert(!hes_lpass_link_running(&clocks, bases[0], NULL, &g));
+	assert(!hes_lpass_link_running(&clocks, 0, read_gate, &g));
+	assert(!hes_lpass_link_running(&clocks, HES_LPASS_RX_BASE, read_gate, &g));
+	assert(!hes_lpass_link_running(&clocks, bases[1] + 4, read_gate, &g));
+	assert(!hes_lpass_link_running(&clocks, UINT32_MAX, read_gate, &g));
+	assert(!g.reads);
+
+	for (unsigned tx = 0; tx < 2; ++tx) {
+		const uint32_t base = bases[tx];
+		const struct fake_gates on = {
+			.expected = { 4, 8, tx ? 16U : 12U }, .values = { 0, 1, 0x7FFFFFFF }
+		};
+		struct hes_lpass_clocks aliased = clocks;
+		aliased.swr_tx_cbcr = aliased.swr_rx_cbcr;
+		g = on;
+		assert(!hes_lpass_link_running(&aliased, base, read_gate, &g) && !g.reads);
+		g = on;
+		assert(hes_lpass_link_running(&clocks, base, read_gate, &g) && g.reads == 3);
+		struct hes_lpass_clocks link = clocks;
+		if (tx)
+			link.swr_rx_cbcr = 0;
+		else
+			link.swr_tx_cbcr = 0;
+		g = on;
+		assert(hes_lpass_link_running(&link, base, read_gate, &g) && g.reads == 3);
+		for (unsigned i = 0; i < 3; ++i) {
+			struct hes_lpass_clocks bad = link;
+			uint32_t *required[] = {
+				&bad.aon_cbcr, &bad.core_cbcr, tx ? &bad.swr_tx_cbcr : &bad.swr_rx_cbcr
+			};
+			const uint32_t invalid[] = {
+				0, UINT32_MAX, on.expected[i] + 1, on.expected[i] + 2, on.expected[(i + 1) % 3]
+			};
+			g = on;
+			for (size_t j = 0; j < sizeof(invalid) / sizeof(invalid[0]); ++j) {
+				*required[i] = invalid[j];
+				assert(!hes_lpass_link_running(&bad, base, read_gate, &g));
+				assert(!g.reads);
+			}
+			g = on;
+			g.values[i] = 0x80000000U;
+			assert(!hes_lpass_link_running(&link, base, read_gate, &g) && g.reads == i + 1);
+			g = on;
+			g.values[i] = UINT32_MAX;
+			assert(!hes_lpass_link_running(&link, base, read_gate, &g) && g.reads == i + 1);
+			g = on;
+			g.fail_at = i + 1;
+			assert(!hes_lpass_link_running(&link, base, read_gate, &g) && g.reads == i + 1);
+		}
+	}
+}
+
+static void test_routes(void)
+{
+	assert(hes_audio_route_check(HES_AUDIO_ROUTE_FS192X_SPEAKER, NULL) ==
+	       HES_AUDIO_ROUTE_BLOCKED_SAFETY);
+	assert(hes_audio_route_check(HES_AUDIO_ROUTE_USB_AUDIO, NULL) == HES_AUDIO_ROUTE_INVALID);
+	for (unsigned flags = 0; flags < 32; ++flags) {
+		const struct hes_audio_route_state state = {
+			.usb_ready = flags & 1U, .a2dp_ready = flags & 2U,
+			.wcd_headphone_ready = flags & 4U, .swr_rx_ready = flags & 8U,
+			.blocked = flags & 16U
+		};
+		assert(hes_audio_route_check(HES_AUDIO_ROUTE_FS192X_SPEAKER, &state) ==
+		       HES_AUDIO_ROUTE_BLOCKED_SAFETY);
+		assert(hes_audio_route_check((enum hes_audio_route)0, &state) == HES_AUDIO_ROUTE_INVALID);
+		assert(hes_audio_route_check((enum hes_audio_route)-1, &state) == HES_AUDIO_ROUTE_INVALID);
+		const struct { enum hes_audio_route route; unsigned needs; } paths[] = {
+			{ HES_AUDIO_ROUTE_USB_AUDIO, 1 }, { HES_AUDIO_ROUTE_BT_A2DP, 2 },
+			{ HES_AUDIO_ROUTE_WCD939X_HEADPHONE, 12 }
+		};
+		for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+			const bool ready = (flags & paths[i].needs) == paths[i].needs;
+			const enum hes_audio_route_status expected = state.blocked ?
+				HES_AUDIO_ROUTE_BLOCKED_SAFETY : (ready ? HES_AUDIO_ROUTE_OK : HES_AUDIO_ROUTE_NOT_READY);
+			assert(hes_audio_route_check(paths[i].route, &state) == expected);
+		}
+	}
+}
+
+static void test_streams(void)
+{
+	const struct hes_pcm_format mono = { 48000, 16, 1 }, stereo = { 48000, 24, 2 };
+	const struct hes_swr_dp pair[] = { { 1, 1 }, { 14, 2 } };
+	assert(!hes_pcm_format_valid(NULL));
+	assert(!hes_swr_stream_valid(NULL, pair, 1));
+	assert(!hes_swr_stream_valid(&mono, NULL, 1));
+	assert(!hes_swr_stream_valid(&mono, pair, 0));
+	assert(!hes_swr_stream_valid(&mono, pair, 2));
+	assert(!hes_swr_stream_valid(&stereo, pair, SIZE_MAX));
+	assert(hes_swr_stream_valid(&mono, pair, 1));
+	assert(!hes_swr_stream_valid(&stereo, pair, 1));
+	assert(hes_swr_stream_valid(&stereo, pair, 2));
+	const struct hes_pcm_format invalid[] = {
+		{ 0, 16, 1 }, { 44100, 16, 1 }, { 47999, 24, 2 }, { 48001, 24, 2 },
+		{ 96000, 24, 2 }, { UINT32_MAX, 16, 1 }, { 48000, 0, 1 }, { 48000, 8, 1 },
+		{ 48000, 20, 2 }, { 48000, 32, 2 }, { 48000, 0x110, 1 },
+		{ 48000, 16, 0 }, { 48000, 16, 3 }, { 48000, 24, UINT32_MAX }
+	};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+		assert(!hes_pcm_format_valid(&invalid[i]));
+		assert(!hes_swr_stream_valid(&invalid[i], pair, 1));
+	}
+	for (uint32_t bits = 16; bits <= 24; bits += 8) {
+		for (uint32_t channels = 1; channels <= 2; ++channels) {
+			const struct hes_pcm_format pcm = { 48000, bits, channels };
+			assert(hes_pcm_format_valid(&pcm));
+			for (uint32_t p = 0; p <= 16; ++p) {
+				for (uint32_t mask = 0; mask <= UINT8_MAX; ++mask) {
+					const struct hes_swr_dp dp = { p, mask };
+					const bool valid = p >= 1 && p <= 14 && mask == (channels == 1 ? 1U : 3U);
+					assert(hes_swr_stream_valid(&pcm, &dp, 1) == valid);
+				}
+			}
+		}
+	}
+	const struct hes_swr_dp bad_second[] = {
+		{ 0, 2 }, { 1, 2 }, { 15, 2 }, { UINT32_MAX, 2 }, { 2, 0 }, { 2, 1 },
+		{ 2, 3 }, { 2, 4 }, { 2, 0x102 }, { 2, UINT32_MAX }
+	};
+	for (size_t i = 0; i < sizeof(bad_second) / sizeof(bad_second[0]); ++i) {
+		const struct hes_swr_dp split[] = { pair[0], bad_second[i] };
+		assert(!hes_swr_stream_valid(&stereo, split, 2));
+	}
+}
+
+static void check_ring(struct hes_pcm_ring r, uint32_t frames)
+{
+	/* Independent widened reference for both cursors and occupancy. */
+	const struct hes_pcm_ring before = r;
+	const uint64_t total = (uint64_t)before.used + frames;
+	const bool over = total > before.capacity;
+	assert(hes_pcm_produce(&r, frames) == (over ? HES_PCM_RING_OVERRUN : HES_PCM_RING_OK));
+	assert(r.capacity == before.capacity && r.read_pos == before.read_pos);
+	assert(r.used == (over ? before.used : total));
+	assert(r.write_pos == (over ? before.write_pos :
+	       ((uint64_t)before.write_pos + frames) % before.capacity));
+
+	r = before;
+	const bool under = frames > before.used;
+	assert(hes_pcm_consume(&r, frames) == (under ? HES_PCM_RING_UNDERRUN : HES_PCM_RING_OK));
+	assert(r.capacity == before.capacity && r.write_pos == before.write_pos);
+	assert(r.used == (under ? before.used : before.used - frames));
+	assert(r.read_pos == (under ? before.read_pos :
+	       ((uint64_t)before.read_pos + frames) % before.capacity));
+}
+
+static void test_pcm_ring(void)
+{
+	assert(hes_pcm_produce(NULL, 0) == HES_PCM_RING_INVALID);
+	assert(hes_pcm_consume(NULL, 1) == HES_PCM_RING_INVALID);
+	const struct hes_pcm_ring invalid[] = {
+		{ 0, 0, 0, 0 }, { 4, 4, 0, 0 }, { 4, 0, 4, 0 },
+		{ 4, 0, 1, 5 }, { 4, 0, 0, 1 }, { 4, 3, 2, 4 }
+	};
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+		struct hes_pcm_ring r = invalid[i];
+		assert(hes_pcm_produce(&r, 1) == HES_PCM_RING_INVALID);
+		assert(hes_pcm_consume(&r, 1) == HES_PCM_RING_INVALID);
+		assert(r.capacity == invalid[i].capacity && r.used == invalid[i].used);
+		assert(r.read_pos == invalid[i].read_pos && r.write_pos == invalid[i].write_pos);
+	}
+	for (uint32_t cap = 1; cap <= 9; ++cap) {
+		for (uint32_t pos = 0; pos < cap; ++pos) {
+			for (uint32_t used = 0; used <= cap; ++used) {
+				const struct hes_pcm_ring r = { cap, pos, (pos + used) % cap, used };
+				for (uint32_t n = 0; n <= cap + 1; ++n)
+					check_ring(r, n);
+				check_ring(r, UINT32_MAX);
+			}
+		}
+	}
+	const uint32_t max = UINT32_MAX;
+	struct hes_pcm_ring r = { max, max - 1, max - 1, 0 };
+	check_ring(r, max);
+	assert(hes_pcm_produce(&r, max) == HES_PCM_RING_OK);
+	assert(r.used == max && r.write_pos == max - 1);
+	check_ring(r, max);
+	assert(hes_pcm_consume(&r, max - 2) == HES_PCM_RING_OK);
+	assert(r.used == 2 && r.read_pos == max - 3);
+	check_ring(r, max - 2);
+	check_ring(r, max - 1);
+	assert(hes_pcm_produce(&r, 2) == HES_PCM_RING_OK && r.write_pos == 1);
+	assert(hes_pcm_consume(&r, 4) == HES_PCM_RING_OK && r.read_pos == 1 && !r.used);
 }
 
 struct fake_swr {
@@ -771,6 +989,10 @@ static void test_geni_stereo(void)
 int main(void)
 {
 	test_wiring();
+	test_lpass();
+	test_routes();
+	test_streams();
+	test_pcm_ring();
 	test_wcd();
 	test_fs_reads();
 	test_status();

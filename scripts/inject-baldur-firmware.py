@@ -29,6 +29,12 @@ BOARD_FW_NAMES = (
     "novatek_ts_fw.bin",
     "aw882xx_acf.bin",
     "vpu40_2v.mbn",
+    "amss.bin",
+    "m3.bin",
+    "bdwlan.elf",
+    "board-2.bin",
+    "hmtbtfw20.tlv",
+    "hmtnv20.bin",
 )
 
 

@@ -21,7 +21,7 @@ ARCHIVE_DIR = Path("build/hes-power")
 ARCHIVE_NAME = "libHesPower.a"
 
 # Merged load/store pairs are not safe on SM8850P device memory.
-MMIO_SOURCES = {"HesPowerBoard", "HesSoccpGlink"}
+MMIO_SOURCES = {"HesPowerBoard", "HesSleepBoard", "HesSoccpGlink"}
 MMIO_FLAGS = ["-mllvm", "-aarch64-enable-ldst-opt=false"]
 
 
@@ -40,17 +40,21 @@ def main() -> None:
         output,
         power_dir,
         device / "package",
+        device / "package/BaldurArmCpu",
         device / "package/HesSpmi",
         tree / ".cache/xnu-work/osfmk",
         tree / ".cache/xnu-work/libkern",
     ]
     sources = [
         power_dir / "HesPowerProto.c",
+        power_dir / "HesSleepProto.c",
+        power_dir / "HesAdspBattProto.c",
         power_dir / "HesBatteryOcv.c",
         power_dir / "HesFanProto.c",
         power_dir / "HesSoccpGlink.c",
         power_dir / "HesPowerBattery.cpp",
         power_dir / "HesPowerBoard.cpp",
+        power_dir / "HesSleepBoard.cpp",
     ]
 
     objects: list[Path] = []

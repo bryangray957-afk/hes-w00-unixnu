@@ -6,11 +6,21 @@
 #include "HesFanProto.h"
 #include "HesPowerProto.h"
 #include "HesBatteryOcv.h"
+#include "HesSleepProto.h"
+#include "HesAdspBattProto.h"
+#include "../package/BaldurArmCpu/ArmCpuSleep.h"
 
-/* The legacy CI link line predates the OCV object. */
+/* Keep older host link lines working when optional objects are omitted. */
 #ifdef __GNUC__
 #pragma weak hes_battery_ocv_percent
 #pragma weak hes_battery_ocv_estimate
+#pragma weak hes_sleep_keys_sample
+#pragma weak hes_sleep_thermal_ok
+#pragma weak hes_sleep_fan_prepare
+#pragma weak hes_sleep_fan_restore
+#pragma weak hes_sleep_ss3_ready
+#pragma weak hes_adsp_batt_valid
+#pragma weak hes_adsp_batt_decode
 #endif
 
 static void test_wire(void)
@@ -299,6 +309,181 @@ static void test_ocv(void)
 	feed(&p, HES_BAT_CURRENT, 30000);
 	assert(hes_battery_ocv_estimate(&s, &p, 390, &bat) && bat.percent == 100);
 	puts("HES-W00 OCV tests passed");
+}
+
+static void test_sleep_keys(void)
+{
+	struct hes_sleep_keys keys = {0};
+	const uint32_t both = HES_SLEEP_WAKE_POWER | HES_SLEEP_WAKE_VOL_UP;
+	assert(!hes_sleep_keys_sample(NULL, 1, true, 1, 0));
+	/* Both buttons already down. Neither a long hold nor a one-sample
+	 * release can cause a wake. Ignore unrelated PON and GPIO bits. */
+	for (unsigned i = 0; i < 1024; ++i)
+		assert(!hes_sleep_keys_sample(&keys, 0xc0, true, 0x80, 0x02));
+	assert(!hes_sleep_keys_sample(&keys, 0x40, true, 0x80, 0x03));
+	assert(!hes_sleep_keys_sample(&keys, 0x80, true, 0x80, 0));
+	assert(!hes_sleep_keys_sample(&keys, 0x80, true, 0x80, 0));
+	for (unsigned i = 0; i < 2; ++i)
+		assert(!hes_sleep_keys_sample(&keys, 0x41, true, 0x80, 1));
+	assert(!hes_sleep_keys_sample(&keys, 0x80, true, 0x80, 0));
+	assert(hes_sleep_keys_sample(&keys, 0xc0, true, 0x80, 2) == both);
+	assert(!hes_sleep_keys_sample(&keys, 0x80, true, 0x80, 0));
+
+	/* A failed PON read interrupts a power press, but Vol+ can still wake. */
+	keys = (struct hes_sleep_keys){0};
+	assert(!hes_sleep_keys_sample(&keys, 0, true, 1, 1));
+	assert(!hes_sleep_keys_sample(&keys, 1, true, 1, 0));
+	assert(hes_sleep_keys_sample(&keys, 0, false, 1, 0) == HES_SLEEP_WAKE_VOL_UP);
+	assert(!hes_sleep_keys_sample(&keys, 1, true, 1, 1));
+	assert(!hes_sleep_keys_sample(&keys, 0, true, 1, 1));
+	assert(!hes_sleep_keys_sample(&keys, 1, true, 1, 0));
+	assert(hes_sleep_keys_sample(&keys, 1, true, 1, 1) == HES_SLEEP_WAKE_POWER);
+	assert(!hes_sleep_keys_sample(&keys, 1, true, 1, 0));
+	assert(hes_sleep_keys_sample(&keys, 1, true, 1, 0) == HES_SLEEP_WAKE_VOL_UP);
+
+	/* Unknown entry level must seed on the first good read. Missing
+	 * samples do not re-arm a held key. */
+	keys = (struct hes_sleep_keys){0};
+	assert(!hes_sleep_keys_sample(&keys, 0, false, 1, 1));
+	for (unsigned i = 0; i < 2; ++i) {
+		assert(!hes_sleep_keys_sample(&keys, 1, true, 1, 1));
+		assert(!hes_sleep_keys_sample(&keys, 1, true, 1, 1));
+		assert(!hes_sleep_keys_sample(&keys, 0, false, 1, 1));
+		assert(!hes_sleep_keys_sample(&keys, 0, false, 1, 1));
+	}
+}
+
+static void test_sleep_policy(void)
+{
+	assert(hes_sleep_thermal_ok(-400, false) && hes_sleep_thermal_ok(749, false));
+	assert(!hes_sleep_thermal_ok(350, true));
+	const int32_t unsafe[] = { INT32_MIN, -1000, -401, 750, 751, 1500, INT32_MAX };
+	struct hes_sleep_fan state = {0};
+	struct hes_sleep_fan_target target = { 61, true };
+	for (size_t i = 0; i < sizeof(unsafe) / sizeof(unsafe[0]); ++i) {
+		assert(!hes_sleep_thermal_ok(unsafe[i], false));
+		assert(!hes_sleep_fan_prepare(&state, &target, unsafe[i], false));
+		assert(!state.parked && target.enabled && target.duty_pct == 61);
+	}
+	assert(!hes_sleep_fan_prepare(&state, &target, 420, true));
+	assert(!hes_sleep_fan_prepare(NULL, &target, 420, false));
+	assert(!hes_sleep_fan_prepare(&state, NULL, 420, false));
+	assert(!hes_sleep_fan_restore(&state, &target));
+	assert(hes_sleep_fan_prepare(&state, &target, 749, false));
+	assert(state.parked && !target.enabled && !target.duty_pct);
+	assert(!hes_sleep_fan_prepare(&state, &target, 420, false));
+	assert(!hes_sleep_fan_restore(&state, NULL));
+	assert(!hes_sleep_thermal_ok(750, false)); /* wake */
+	assert(hes_sleep_fan_restore(&state, &target));
+	assert(!state.parked && target.enabled && target.duty_pct == 61);
+	assert(!hes_sleep_fan_restore(&state, &target) && target.duty_pct == 61);
+
+	target = (struct hes_sleep_fan_target){ 20, false };
+	assert(hes_sleep_fan_prepare(&state, &target, 420, false));
+	assert(!target.enabled && !target.duty_pct);
+	assert(hes_sleep_fan_restore(&state, &target));
+	assert(!target.enabled && target.duty_pct == 20);
+	target.duty_pct = 19;
+	assert(!hes_sleep_fan_prepare(&state, &target, 420, false));
+	target.duty_pct = 101;
+	assert(!hes_sleep_fan_prepare(&state, &target, 420, false));
+	for (unsigned i = 0; i < 2; ++i) {
+		target = (struct hes_sleep_fan_target){ 0, i != 0 };
+		assert(hes_sleep_fan_prepare(&state, &target, 420, false));
+		state.saved.duty_pct = UINT32_MAX;
+		assert(!hes_sleep_fan_restore(&state, &target));
+		assert(!state.parked && target.enabled == (i != 0));
+		assert(target.duty_pct == (i ? HES_FAN_FALLBACK_PCT : 0));
+	}
+
+	assert(HES_SLEEP_KAANAPALI_SS3 == ARMCPU_KAANAPALI_SS3);
+	assert(hes_sleep_ss3_ready(0x0200c354U, 0, 12, false, 0));
+	/* Compare all combinations of the five readiness gates with ArmCpu. */
+	for (unsigned i = 0; i < 32; ++i) {
+		uint32_t psci = (i & 1) ? 0 : HES_SLEEP_KAANAPALI_SS3;
+		int32_t osi = (i & 2) ? -1 : 0;
+		uint64_t deadline = (i & 4) ? UINT64_MAX : UINT64_MAX - 1;
+		bool tick = (i & 8) != 0;
+		uint32_t failures = (i & 16) ? 1 : 0;
+		bool ready = hes_sleep_ss3_ready(psci, osi, deadline, tick, failures);
+		assert(ready == (i == 0));
+		assert(ready == armcpu_sleep_ss3_ready(psci, osi, deadline, tick, failures));
+	}
+	assert(!hes_sleep_ss3_ready(HES_SLEEP_KAANAPALI_SS3, 1, 0, false, 0));
+	puts("HES-W00 sleep policy tests passed");
+}
+
+static void put_adsp_word(uint8_t *p, int32_t value)
+{
+	for (unsigned i = 0; i < 4; ++i)
+		p[i] = (uint8_t)((uint32_t)value >> (8U * i));
+}
+
+static void test_adsp_batt(void)
+{
+	/* Hand-encoded LE record with signed temperature/current and a high
+	 * timestamp word. Decode at an unaligned address. */
+	const uint8_t record[] = {
+		85, 0, 0, 0,           0x97, 0xff, 0xff, 0xff,
+		0x50, 0x1f, 0x45, 0,   0x79, 0x29, 0xed, 0xff,
+		0x40, 0, 0, 0,         1, 0, 0, 0
+	};
+	const uint64_t now = UINT64_C(0x100000040);
+	const size_t n = sizeof(record);
+	uint8_t buffer[HES_ADSP_BATT_FRAME_BYTES + 2] = {0};
+	uint8_t *p = buffer + 1;
+	assert(n == HES_ADSP_BATT_FRAME_BYTES);
+	struct hes_adsp_batt sample = {0};
+	assert(!hes_adsp_batt_decode(p, n, now, &sample)); /* all zero */
+	memcpy(p, record, n);
+	assert(hes_adsp_batt_decode(p, n, now, &sample));
+	assert(sample.capacity == 85 && sample.temp_dc == -105 && sample.voltage_uv == 4530000);
+	assert(sample.current_ua == -1234567 && sample.sampled_ms == now);
+	assert(hes_adsp_batt_valid(&sample, now + 14999));
+	assert(!hes_adsp_batt_valid(NULL, now));
+	const struct hes_adsp_batt saved = sample;
+	assert(!hes_adsp_batt_decode(NULL, n, now, &sample));
+	assert(!hes_adsp_batt_decode(p, n, now, NULL));
+	for (size_t i = 0; i < n; ++i)
+		assert(!hes_adsp_batt_decode(p, i, now, &sample));
+	assert(!hes_adsp_batt_decode(p, n + 1, now, &sample));
+	assert(!hes_adsp_batt_decode(p, SIZE_MAX, now, &sample));
+	assert(!hes_adsp_batt_decode(p, n, now - 1, &sample));
+	assert(!hes_adsp_batt_decode(p, n, now + 15000, &sample));
+	assert(!hes_adsp_batt_decode(p, n, UINT64_MAX, &sample));
+	memset(p + 16, 0, 8);
+	assert(!hes_adsp_batt_decode(p, n, 10, &sample));
+
+	const struct { unsigned offset; int32_t value; } bad[] = {
+		{0, -1}, {0, 101}, {0, INT32_MAX}, {4, -201}, {4, 851},
+		{8, 0}, {8, 2499999}, {8, 4650001}, {8, INT32_MIN},
+		{12, -30000001}, {12, 30000001}, {12, INT32_MIN}, {12, INT32_MAX}
+	};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+		memcpy(p, record, n);
+		put_adsp_word(p + bad[i].offset, bad[i].value);
+		assert(!hes_adsp_batt_decode(p, n, now, &sample));
+	}
+	memcpy(p, record, n);
+	put_adsp_word(p, 5000);
+	put_adsp_word(p + 4, 2700);
+	assert(!hes_adsp_batt_decode(p, n, now, &sample));
+	put_adsp_word(p, 50);
+	put_adsp_word(p + 4, 270);
+	assert(!hes_adsp_batt_decode(p, n, now, &sample));
+	assert(!memcmp(&sample, &saved, sizeof(saved)));
+	put_adsp_word(p + 4, 271);
+	put_adsp_word(p + 12, 0);
+	assert(hes_adsp_batt_decode(p, n, now, &sample) && sample.current_ua == 0);
+	for (unsigned i = 0; i < 2; ++i) {
+		put_adsp_word(p, i ? 100 : 0);
+		put_adsp_word(p + 4, i ? 850 : -200);
+		put_adsp_word(p + 8, i ? 4650000 : 2500000);
+		put_adsp_word(p + 12, i ? 30000000 : -30000000);
+		assert(hes_adsp_batt_decode(p, n, now, &sample));
+		assert(sample.current_ua == (i ? 30000000 : -30000000));
+	}
+	puts("HES-W00 ADSP battery tests passed");
 }
 
 static void test_tsens(void)
@@ -678,6 +863,16 @@ int main(void)
 		test_ocv();
 	else
 		puts("OCV tests skipped (link HesBatteryOcv.c)");
+	if (hes_sleep_keys_sample) {
+		test_sleep_keys();
+		test_sleep_policy();
+	} else {
+		puts("Sleep tests skipped (link HesSleepProto.c)");
+	}
+	if (hes_adsp_batt_decode)
+		test_adsp_batt();
+	else
+		puts("ADSP battery tests skipped (link HesAdspBattProto.c)");
 	test_tsens();
 	test_curve();
 	test_thermal_faults();

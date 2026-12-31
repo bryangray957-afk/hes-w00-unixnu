@@ -11,18 +11,18 @@
 #include "HesAudioGeniI2c.h"
 #include "HesAudioHapticsHw.h"
 #include "HesAw8693xProto.h"
+#include "HesLpassClockProto.h"
 #include "HesWcd939xProto.h"
 
 extern "C" bool hes_display_first_flip_seen(void);
 extern "C" void baldur_audio_start(void);
-// The HES DT supplies LPASS core/audio votes, not readable GCC branch
-// offsets. Only a passive platform check of both domains and the specific
-// RX/VA link clock may authorize a load. No provider means no SWR mapping.
-extern "C" bool hes_lpass_swr_clocks_running(uint32_t base) __attribute__((weak_import));
+extern "C" bool hes_lpass_swr_clocks_running(uint32_t base);
 
 namespace {
 uint32_t started, probe, haptics;
 uint32_t triggerReady, triggerBusy;
+hes_lpass_clocks lpassClocks = {};
+uint32_t lpassConfigured;
 
 struct Window {
 	IOMemoryMap *map = nullptr;
@@ -141,6 +141,26 @@ bool censusSE(const char *name, uint32_t pa, const uint32_t *cbcrs, size_t count
 	return hes_geni_is_i2c(fw) && clk != UINT32_MAX && (clk & 1U);
 }
 
+// Accept only absolute addresses in the first MiB of the GCC window.
+// A clock vote or a SWR master register cannot qualify a branch.
+uint32_t cbcrArg(const char *name)
+{
+	uint64_t pa = 0;
+	if (!PE_parse_boot_argn(name, &pa, sizeof(pa)) || pa < HES_AUDIO_GCC_BASE ||
+	    pa >= HES_AUDIO_GCC_BASE + 0x100000U)
+		return 0;
+	return static_cast<uint32_t>(pa);
+}
+
+bool readLpassCbcr(void *, uint32_t pa, uint32_t *value)
+{
+	Window gate;
+	if (!mapWindow(gate, pa, sizeof(*value), false))
+		return false;
+	*value = read32(&gate, 0);
+	return true;
+}
+
 struct SwrWindow {
 	Window master;
 	uint32_t base;
@@ -151,7 +171,7 @@ constexpr uint32_t kSwrSize = 0x1094U; // through slave status
 bool readSwr(void *ctx, uint32_t offset, uint32_t *value)
 {
 	SwrWindow &swr = *static_cast<SwrWindow *>(ctx);
-	if ((offset & 3U) || offset >= kSwrSize || !hes_lpass_swr_clocks_running ||
+	if ((offset & 3U) || offset >= kSwrSize ||
 	    !hes_lpass_swr_clocks_running(swr.base))
 		return false;
 	*value = read32(&swr.master, offset);
@@ -160,7 +180,7 @@ bool readSwr(void *ctx, uint32_t offset, uint32_t *value)
 
 bool censusSwr(uint32_t base, hes_wcd939x_link &link)
 {
-	if (!hes_lpass_swr_clocks_running || !hes_lpass_swr_clocks_running(base)) {
+	if (!hes_lpass_swr_clocks_running(base)) {
 		printf("HES AUDIO: SWR @%08x skipped (LPASS clocks off or unknown)\n", base);
 		return false;
 	}
@@ -302,6 +322,12 @@ void worker(void *, wait_result_t)
 }
 } // namespace
 
+extern "C" bool hes_lpass_swr_clocks_running(uint32_t base)
+{
+	return __atomic_load_n(&lpassConfigured, __ATOMIC_ACQUIRE) &&
+	       hes_lpass_link_running(&lpassClocks, base, readLpassCbcr, nullptr);
+}
+
 extern "C" int hes_haptics_trigger(uint32_t channel_mask, uint8_t waveform_id, uint8_t gain,
                                     uint32_t duration_ms)
 {
@@ -325,6 +351,13 @@ extern "C" void baldur_audio_start(void)
 	(void)PE_parse_boot_argn("hes-haptics", &haptics, sizeof(haptics));
 	if (probe != 1 && haptics != 1 && haptics != 2 && haptics != 3)
 		return;
+	if (probe == 1) {
+		lpassClocks.aon_cbcr = cbcrArg("hes-lpass-aon-cbcr");
+		lpassClocks.core_cbcr = cbcrArg("hes-lpass-core-cbcr");
+		lpassClocks.swr_rx_cbcr = cbcrArg("hes-swr-rx-cbcr");
+		lpassClocks.swr_tx_cbcr = cbcrArg("hes-swr-tx-cbcr");
+		__atomic_store_n(&lpassConfigured, 1U, __ATOMIC_RELEASE);
+	}
 	thread_t thread = THREAD_NULL;
 	if (kernel_thread_start(&worker, nullptr, &thread) == KERN_SUCCESS)
 		thread_deallocate(thread);

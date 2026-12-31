@@ -21,7 +21,7 @@ ARCHIVE_DIR = Path("build/hes-audio-haptics")
 ARCHIVE_NAME = "libHesAudioHaptics.a"
 
 # Merged load/store pairs are not safe on SM8850P device memory.
-MMIO_SOURCES = {"HesAudioGeniI2c", "HesWcd939xProto", "HesAudioHapticsBoard"}
+MMIO_SOURCES = {"HesAudioGeniI2c", "HesWcd939xProto", "HesLpassClockProto", "HesAudioHapticsBoard"}
 MMIO_FLAGS = ["-mllvm", "-aarch64-enable-ldst-opt=false"]
 
 
@@ -47,6 +47,8 @@ def main() -> None:
         audio_dir / "HesAw8693xProto.c",
         audio_dir / "HesFs192xProbe.c",
         audio_dir / "HesWcd939xProto.c",
+        audio_dir / "HesLpassClockProto.c",
+        audio_dir / "HesAudioRouteProto.c",
         audio_dir / "HesAudioGeniI2c.c",
         audio_dir / "HesAudioHapticsBoard.cpp",
     ]

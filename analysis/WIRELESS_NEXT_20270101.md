@@ -1,0 +1,21 @@
+<!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
+# 无线实机资源与实现缺口
+
+日期：2027-01-01（UTC+08:00）。本轮仅在 MagicOS 读取现有 PCI/MHI sysfs 元数据及过滤后的时钟摘要，没有切换无线开关、驱动绑定、直接 MMIO/配置空间访问或重启。数据见 STOCK_WIRELESS_RESOURCES_20270101.json。
+
+确认端点 0000:01:00.0 为 17cb:1107、class 028000，原厂 cnss_pci 驱动，BAR0 为 40400000..405fffff，DMA mask 为 36 位。这与现有硬件常量一致。采样时端点 runtime_status=suspended、根端口 active；当前速度/宽度没有返回值，max_link_width=255 不作为有效宽度，不能据此判断链路速率或已唤醒。时钟筛选没有取得数据，不据此推断时钟开关或速率。
+
+MHI 现有 IPCR 设备由 qcom_mhi_qrtr 驱动；ADSP_0..3 由 mhi_satellite 驱动，DIAG 和 LOOPBACK 由 mhi_uci 驱动。名称仅证明原系统枚举状态，不证明 macOS 的 MHI 事件环、通道参数或 WLFW 已可用。
+
+| 当前源码位置 | 缺口及实际后果 |
+| --- | --- |
+| HesWcn7850Stage.cpp: hes_wcn_stage_bind | package/scripts/patches 只找到定义与声明，没有实际 owner 的绑定调用；staged getter 因 ownerBound=false 返回空 |
+| StageContext / stageClaim | 尚需实际独占资源提供者，确认流、上下文 bank、ASID、DMA arena 的归属与退出恢复 |
+| stageBoot | READY/M0 之后仍返回 0，没有启动通道和提供 NEW_SERVER 数据报 |
+| stageIpcrExchange | 没有真实 WLFW 收发环映射，返回 0；并非已经能交换 QMI |
+| stageOutput | 始终 ENETDOWN；WMI/HTT 数据面未实现 |
+| setUartRate / BT staging | 仍依赖真实 owner、SE5 根时钟、下载与 NVM、macOS HCI 接入 |
+
+固件本地注入应继续保留，但仅注入 amss/m3/BDF 或蓝牙 patch/NVM 无法补齐这些缺口。下一阶段须先实现有边界的资源提供者和可关闭的 MHI 通道/事件传输，再接 WLFW 服务发现；随后才是 WMI/HTT 与真实联网。不得以返回假成功、置 link-up 或强接 macOS 网口代替该路径。
+
+无线目标继续保留。当前先完成 #40 风扇受限接入构建和用户在场的日用联合验收，未将无线框架或协议模型计作修好。

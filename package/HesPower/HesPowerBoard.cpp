@@ -378,9 +378,14 @@ void sweep(bool report)
 			uint32_t addr;
 			if (!regs || !hes_tsens_status_address(b, s, &addr))
 				continue;
-			const uint32_t status = readMmio32(&regs[(addr - hes_tsens_banks[0].tm_base) / 4]);
+			const volatile uint32_t *reg = &regs[(addr - hes_tsens_banks[0].tm_base) / 4U];
 			int32_t mc;
-			if (!hes_tsens_status_to_mc(status, &mc))
+			bool ok = hes_tsens_status_to_mc(readMmio32(reg), &mc);
+			for (unsigned retry = 0; !ok && retry < 5U; ++retry) {
+				IODelay(10);
+				ok = hes_tsens_status_to_mc(readMmio32(reg), &mc);
+			}
+			if (!ok)
 				continue;
 			++valid;
 			if (mc > hottest) {
@@ -450,14 +455,14 @@ void battery(const hes_power_poll &poll)
 		// sweep() invalidates temperature on any missing or faulted sensor.
 		if (battOcv == 1 && !fan.thermal_fault &&
 		    hes_battery_ocv_estimate(&ocvState, &poll, baldur_cpu_temp_dc(), &bat)) {
-			printf("HES POWER: estimated OCV %u%% filtered_uV=%u TSENS_dC=%d\n",
+			printf("HES POWER: estimated OCV %u%% filtered_uV=%u temp_dC=%d\n",
 			       bat.percent, ocvState.ema_uv, bat.temp_deci_c);
 			hes_battery_publish(bat, usbOK ? &usb : nullptr);
 			return;
 		}
 		if (!placeholderLogged) {
 			placeholderLogged = true;
-			printf("HES POWER: placeholder gauge (cap=5000 temp=2700); suppressing fake 50%% publication\n");
+			printf("HES POWER: placeholder gauge (cap=5000); suppressing fake 50%% publication\n");
 		}
 		return;
 	}

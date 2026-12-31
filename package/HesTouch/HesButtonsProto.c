@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * Clean-room HID Consumer Control descriptor, raw input decoder, and
+ * Clean-room HID Consumer and System Control descriptor, raw input decoder, and
  * per-button debounce/wake state machine for HES-W00 physical buttons.
  */
 #include "HesButtonsProto.h"
@@ -24,11 +24,26 @@ static const uint8_t kButtonsDesc[] = {
 	0x75, 0x04,       /*   Report Size (4) */
 	0x95, 0x01,       /*   Report Count (1) */
 	0x81, 0x03,       /*   Input (Const, Var, Abs) */
+	0xC0,             /* End Collection */
+
+	0x05, 0x01,       /* Usage Page (Generic Desktop) */
+	0x09, 0x80,       /* Usage (System Control) */
+	0xA1, 0x01,       /* Collection (Application) */
+	0x85, HES_BTN_SLEEP_REPORT_ID, /* Report ID (3) */
+	0x09, 0x82,       /*   Usage (System Sleep) bit 0 */
+	0x15, 0x00,       /*   Logical Minimum (0) */
+	0x25, 0x01,       /*   Logical Maximum (1) */
+	0x75, 0x01,       /*   Report Size (1) */
+	0x95, 0x01,       /*   Report Count (1) */
+	0x81, 0x02,       /*   Input (Data, Var, Abs) */
+	0x75, 0x07,       /*   Report Size (7) */
+	0x95, 0x01,       /*   Report Count (1) */
+	0x81, 0x03,       /*   Input (Const, Var, Abs) */
 	0xC0              /* End Collection */
 };
 
 _Static_assert(sizeof(kButtonsDesc) == HES_BTN_DESCRIPTOR_BYTES,
-               "HES_BTN_DESCRIPTOR_BYTES must match Consumer Control descriptor length");
+               "HES_BTN_DESCRIPTOR_BYTES must match buttons descriptor length");
 
 size_t hes_buttons_build_descriptor(uint8_t *dst, size_t cap)
 {

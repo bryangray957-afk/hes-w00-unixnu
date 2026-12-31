@@ -73,7 +73,7 @@ bool thermalOk()
 	if (!baldur_cpu_temp_dc || !hes_sleep_thermal_ok(baldur_cpu_temp_dc(), false))
 		return false;
 	// The worker cannot refresh its cache while asleep. Check every live
-	// sensor and fail closed on the first invalid status or hot reading.
+	// sensor and fail closed on a persistent invalid status or hot reading.
 	for (uint32_t bank = 0; bank < HES_TSENS_BANK_COUNT; ++bank) {
 		for (uint32_t sensor = 0; sensor < hes_tsens_banks[bank].sensors; ++sensor) {
 			uint32_t pa;
@@ -81,8 +81,12 @@ bool thermalOk()
 				return false;
 			const uint32_t index = (pa - hes_tsens_banks[0].tm_base) / 4U;
 			int32_t mc;
-			if (!hes_tsens_status_to_mc(read32(tsens.words + index), &mc) ||
-			    !hes_sleep_thermal_ok(mc / 100, false))
+			bool ok = hes_tsens_status_to_mc(read32(tsens.words + index), &mc);
+			for (unsigned retry = 0; !ok && retry < 5U; ++retry) {
+				IODelay(10);
+				ok = hes_tsens_status_to_mc(read32(tsens.words + index), &mc);
+			}
+			if (!ok || !hes_sleep_thermal_ok(mc / 100, false))
 				return false;
 		}
 	}
@@ -166,8 +170,10 @@ extern "C" void hes_sleep_board_start(void)
 		ponReady = readPon(&pon);
 		// Publish the poll first so a board is never armed without its timer.
 		if (armcpu_sleep_register_poll(&poll_wake, kPollMs) == 0) {
-			if (armcpu_sleep_register(&board) == 0)
+			if (armcpu_sleep_register(&board) == 0) {
+				printf("HES SLEEP: registered (pon=%d poll=%ums)\n", ponReady ? 1 : 0, kPollMs);
 				return;
+			}
 			(void)armcpu_sleep_register_poll(nullptr, 0U);
 		}
 	}

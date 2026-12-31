@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
- * Clean-room HID Consumer Control protocol and debounce state machine for
+ * Clean-room HID Consumer and System Control protocol and debounce logic for
  * HES-W00 physical buttons (Vol+ TLMM GPIO101, Vol-/Power PMK8850 PON 0x013).
  */
 #ifndef HES_BUTTONS_PROTO_H
@@ -16,7 +16,9 @@ extern "C" {
 
 #define HES_BTN_REPORT_ID         2U
 #define HES_BTN_REPORT_BYTES      2U
-#define HES_BTN_DESCRIPTOR_BYTES  33U
+#define HES_BTN_SLEEP_REPORT_ID   3U
+#define HES_BTN_SLEEP_REPORT_BYTES 2U
+#define HES_BTN_DESCRIPTOR_BYTES  60U
 
 #define HES_BTN_MENU              0x01U
 #define HES_BTN_POWER             0x02U
@@ -37,7 +39,7 @@ struct hes_buttons_state {
 	bool    suppress_power;
 };
 
-/* Writes the 33-byte USB HID Consumer Control report descriptor. Returns 0 if cap is too small. */
+/* Writes the Consumer Control and System Control descriptor. Returns 0 if cap is too small. */
 size_t hes_buttons_build_descriptor(uint8_t *dst, size_t cap);
 
 /* Decodes raw TLMM GPIO101 IO (active-low bit 0) and PMK8850 PON RT_STS (0x10). */

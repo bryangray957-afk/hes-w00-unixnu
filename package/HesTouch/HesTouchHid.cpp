@@ -687,6 +687,24 @@ hes_buttons_hid_publish(uint8_t mask, uint64_t timestamp)
 }
 
 extern "C" int
+hes_buttons_hid_publish_sleep(bool pressed, uint64_t timestamp)
+{
+	static_assert(HES_BTN_SLEEP_REPORT_BYTES == HES_BTN_REPORT_BYTES, "shared button report buffers");
+	HesHidObj *dev = __atomic_load_n(&gBtnDev, __ATOMIC_ACQUIRE);
+	if (!dev) {
+		return -ENODEV;
+	}
+	if (timestamp == 0ULL) {
+		timestamp = mach_absolute_time();
+	}
+	if (pressed) {
+		requestActive(dev, "hes button");
+	}
+	const uint8_t report[HES_BTN_SLEEP_REPORT_BYTES] = { HES_BTN_SLEEP_REPORT_ID, (uint8_t)(pressed ? 1U : 0U) };
+	return dispatchReport(dev, report, sizeof(report), timestamp);
+}
+
+extern "C" int
 hes_touch_hid_publish(const struct hes_touch_contacts *contacts, uint64_t timestamp)
 {
 	if (!gDev) {

@@ -207,12 +207,13 @@ static void test_power(void)
 	assert(!hes_power_read_battery(&poll, &fmt, NULL));
 	assert(!hes_power_read_usb(NULL, &usb) && !hes_power_read_usb(&poll, NULL));
 
-	/* Live HES-W00 Boot #2: mA units, discharge positive, placeholder 50%/27C rejected. */
+	/* Live HES-W00: mA units, discharge positive, frozen 50% rejected. */
 	struct hes_power_poll live = {0};
 	struct hes_battery_format live_fmt = {100, 100, 1, HES_NEGATIVE_CHARGES};
+	feed(&live, HES_BAT_CAPACITY, 5000);
+	assert(hes_power_is_placeholder_gauge(&live));
 	feed(&live, HES_BAT_STATUS, HES_BAT_CHARGING);
 	feed(&live, HES_BAT_PRESENT, 1);
-	feed(&live, HES_BAT_CAPACITY, 5000);
 	feed(&live, HES_BAT_VOLTAGE, 4298000);
 	feed(&live, HES_BAT_CURRENT, 1175);
 	feed(&live, HES_BAT_TEMP, 2700);
@@ -221,14 +222,16 @@ static void test_power(void)
 	feed(&live, HES_BAT_STATUS, HES_BAT_DISCHARGING);
 	assert(!hes_power_read_battery(&live, &live_fmt, &bat)); /* still placeholder */
 	feed(&live, HES_BAT_TEMP, 2450);
-	assert(!hes_power_is_placeholder_gauge(&live));
-	feed(&live, HES_BAT_CAPACITY, 9800);
-	assert(hes_power_read_battery(&live, &live_fmt, &bat));
-	assert(bat.percent == 98 && bat.voltage_mv == 4298 && bat.net_ma == -1175 && bat.temp_deci_c == 245);
+	assert(hes_power_is_placeholder_gauge(&live));
+	assert(!hes_power_read_battery(&live, &live_fmt, &bat));
 	struct hes_power_poll partial_ph = live;
-	partial_ph.valid &= ~(1U << HES_BAT_TEMP);
+	partial_ph.valid &= ~(1U << HES_BAT_CAPACITY);
 	assert(!hes_power_is_placeholder_gauge(&partial_ph));
 	assert(!hes_power_is_placeholder_gauge(NULL));
+	feed(&live, HES_BAT_CAPACITY, 9800);
+	assert(!hes_power_is_placeholder_gauge(&live));
+	assert(hes_power_read_battery(&live, &live_fmt, &bat));
+	assert(bat.percent == 98 && bat.voltage_mv == 4298 && bat.net_ma == -1175 && bat.temp_deci_c == 245);
 	live_fmt.units_per_ma = 0;
 	assert(!hes_power_read_battery(&live, &live_fmt, &bat));
 	live_fmt.units_per_ma = 10;
@@ -255,20 +258,46 @@ static void test_ocv(void)
 	feed(&p, HES_BAT_STATUS, HES_BAT_CHARGING);
 	feed(&p, HES_BAT_PRESENT, 1);
 	feed(&p, HES_BAT_CAPACITY, 5000);
+
+	/* Boot #5: live pack temperature and a 33 milliohm load step. */
+	feed(&p, HES_BAT_TEMP, 3100);
+	feed(&p, HES_BAT_VOLTAGE, 3875000);
+	feed(&p, HES_BAT_CURRENT, 1439);
+	assert(hes_power_is_placeholder_gauge(&p));
+	assert(hes_battery_ocv_estimate(&s, &p, 417, &bat));
+	assert(s.ema_uv == 3875000 + 1439 * 33 && bat.percent == 53 && bat.temp_deci_c == 310);
+	s = (struct hes_battery_ocv){0};
+	feed(&p, HES_BAT_VOLTAGE, 3915000);
+	feed(&p, HES_BAT_CURRENT, 214);
+	p.valid &= ~(1U << HES_BAT_TEMP);
+	assert(hes_battery_ocv_estimate(&s, &p, 417, &bat));
+	assert(s.ema_uv == 3915000 + 214 * 33 && bat.percent == 53 && bat.temp_deci_c == 417);
+	const struct { int32_t raw, expected_dc; } temps[] = {
+		{-2001, 417}, {-2000, -200}, {2701, 270}, {8500, 850}, {8501, 417}
+	};
+	for (size_t i = 0; i < sizeof(temps) / sizeof(temps[0]); ++i) {
+		feed(&p, HES_BAT_TEMP, temps[i].raw);
+		assert(hes_battery_ocv_estimate(&s, &p, 417, &bat));
+		assert(bat.temp_deci_c == temps[i].expected_dc);
+	}
+
+	s = (struct hes_battery_ocv){0};
 	feed(&p, HES_BAT_TEMP, 2700);
 	feed(&p, HES_BAT_VOLTAGE, 4298000);
 	feed(&p, HES_BAT_CURRENT, 1175);
 	assert(hes_battery_ocv_estimate(&s, &p, 417, &bat));
 	assert(bat.voltage_mv == 4298 && bat.net_ma == -1175 && bat.temp_deci_c == 417);
-	assert(bat.status == HES_BAT_DISCHARGING && bat.percent == 90 && s.ema_uv == 4345000);
+	assert(bat.status == HES_BAT_DISCHARGING && bat.percent == 90 && s.ema_uv == 4336775);
 	for (unsigned i = 0; i < HES_USB_ONLINE; ++i) {
+		if (i == HES_BAT_TEMP)
+			continue;
 		struct hes_power_poll partial = p;
 		partial.valid &= ~(1U << i);
 		assert(!hes_battery_ocv_estimate(&s, &partial, 400, &bat));
 	}
 	const struct { enum hes_power_field field; int32_t value; } bad[] = {
 		{HES_BAT_STATUS, 0}, {HES_BAT_PRESENT, 0}, {HES_BAT_CAPACITY, 4999},
-		{HES_BAT_TEMP, 2701}, {HES_BAT_VOLTAGE, 3399999}, {HES_BAT_VOLTAGE, 4530001},
+		{HES_BAT_VOLTAGE, 3399999}, {HES_BAT_VOLTAGE, 4530001},
 		{HES_BAT_CURRENT, INT32_MIN}, {HES_BAT_CURRENT, 30001}
 	};
 	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
@@ -281,26 +310,26 @@ static void test_ocv(void)
 	assert(!hes_battery_ocv_estimate(NULL, &p, 400, &bat));
 	assert(!hes_battery_ocv_estimate(&s, NULL, 400, &bat));
 	assert(!hes_battery_ocv_estimate(&s, &p, 400, NULL));
-	assert(s.ema_uv == 4345000 && s.percent == 90 && bat.temp_deci_c == 417);
+	assert(s.ema_uv == 4336775 && s.percent == 90 && bat.temp_deci_c == 417);
 
 	for (unsigned i = 0; i < 32; ++i) {
 		feed(&p, HES_BAT_VOLTAGE, i % 2 ? 4288000 : 4335000);
 		feed(&p, HES_BAT_CURRENT, i % 2 ? 1284 : 202);
 		assert(hes_battery_ocv_estimate(&s, &p, 420, &bat) && bat.percent == 90);
 	}
-	feed(&p, HES_BAT_VOLTAGE, 3940000);
+	feed(&p, HES_BAT_VOLTAGE, 3933000);
 	feed(&p, HES_BAT_CURRENT, -1000);
 	for (unsigned i = 0; i < 128; ++i)
 		assert(hes_battery_ocv_estimate(&s, &p, 390, &bat));
 	assert(bat.net_ma == 1000 && bat.status == HES_BAT_CHARGING && bat.percent == 50);
 	assert(s.ema_uv >= 3900000 && s.ema_uv <= 3900004);
 	/* Repeated samples just over 50.5% must not toggle the display. */
-	feed(&p, HES_BAT_VOLTAGE, 3945000);
+	feed(&p, HES_BAT_VOLTAGE, 3938000);
 	for (unsigned i = 0; i < 80; ++i)
 		assert(hes_battery_ocv_estimate(&s, &p, 390, &bat) && bat.percent == 50);
 	s = (struct hes_battery_ocv){0};
 	feed(&p, HES_BAT_CURRENT, -30000);
-	assert(hes_battery_ocv_estimate(&s, &p, 390, &bat) && s.ema_uv == 3745000);
+	assert(hes_battery_ocv_estimate(&s, &p, 390, &bat) && s.ema_uv == 3738000);
 	s = (struct hes_battery_ocv){0};
 	feed(&p, HES_BAT_VOLTAGE, 3400000);
 	assert(hes_battery_ocv_estimate(&s, &p, 390, &bat) && bat.percent == 0);

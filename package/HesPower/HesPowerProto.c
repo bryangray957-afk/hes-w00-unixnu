@@ -118,10 +118,9 @@ bool hes_power_decode_response(const uint8_t *src, size_t size, enum hes_power_f
 
 bool hes_power_is_placeholder_gauge(const struct hes_power_poll *poll)
 {
-	const uint32_t required = FIELD_BIT(HES_BAT_CAPACITY) | FIELD_BIT(HES_BAT_TEMP);
-	return poll && (poll->valid & required) == required &&
-	       poll->raw[HES_BAT_CAPACITY] == 5000 &&
-	       poll->raw[HES_BAT_TEMP] == 2700;
+	/* Boot #5: capacity stays frozen even when temperature updates. */
+	return poll && (poll->valid & FIELD_BIT(HES_BAT_CAPACITY)) != 0U &&
+	       poll->raw[HES_BAT_CAPACITY] == 5000;
 }
 
 bool hes_power_read_battery(const struct hes_power_poll *poll,

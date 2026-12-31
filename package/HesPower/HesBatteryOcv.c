@@ -3,9 +3,8 @@
 
 /* BXCZGA_10000_4530, 1S 10000 mAh. Provisional resting-voltage curve.
  * 4.53 V is the terminal limit. Allow headroom above the full resting point.
- * Boot #2's 47 mV / 1082 mA spread suggests an order of 40 milliohms.
- * The extrema are not paired measurements. Refine with rested load steps. */
-#define PACK_MOHM       40
+ * Live Boot #5: 40 mV / 1225 mA gives about 33 milliohms. */
+#define PACK_MOHM       33
 #define MAX_IR_UV       200000
 #define EMPTY_UV        3400000U
 #define FULL_UV         4480000U
@@ -79,6 +78,13 @@ bool hes_battery_ocv_estimate(struct hes_battery_ocv *state, const struct hes_po
 	if (first || pct >= prior + 80U || pct + 80U <= prior)
 		state->percent = (pct + 50U) / 100U;
 
+	int32_t temp_dc = tsens_dc;
+	if ((poll->valid & (1U << HES_BAT_TEMP)) != 0U) {
+		const int32_t temp = poll->raw[HES_BAT_TEMP];
+		if (temp != 2700 && temp >= -2000 && temp <= 8500)
+			temp_dc = temp / 10;
+	}
+
 	/* Boot #2 can report CHARGING under net discharge. Use measured flow
 	 * for this fallback only, independent of USB connection state. */
 	*out = (struct hes_battery){
@@ -87,7 +93,7 @@ bool hes_battery_ocv_estimate(struct hes_battery_ocv *state, const struct hes_po
 		.percent = state->percent,
 		.voltage_mv = (uint32_t)uv / 1000U,
 		.net_ma = -ma,
-		.temp_deci_c = tsens_dc
+		.temp_deci_c = temp_dc
 	};
 	return true;
 }

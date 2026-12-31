@@ -934,12 +934,25 @@ static void test_smmu(void)
 
 static void test_buttons(void)
 {
+	static const uint8_t expected[] = {
+		/* Consumer Control, report 2 */
+		0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x02,
+		0x09, 0x40, 0x09, 0x30, 0x09, 0xE9, 0x09, 0xEA,
+		0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x04,
+		0x81, 0x02, 0x75, 0x04, 0x95, 0x01, 0x81, 0x03, 0xC0,
+		/* Generic Desktop System Control, report 3, System Sleep */
+		0x05, 0x01, 0x09, 0x80, 0xA1, 0x01, 0x85, 0x03,
+		0x09, 0x82, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
+		0x95, 0x01, 0x81, 0x02, 0x75, 0x07, 0x95, 0x01, 0x81, 0x03, 0xC0
+	};
 	uint8_t desc[HES_BTN_DESCRIPTOR_BYTES];
+	assert(HES_BTN_REPORT_ID == 2U && HES_BTN_REPORT_BYTES == 2U);
+	assert(HES_BTN_SLEEP_REPORT_ID == 3U && HES_BTN_SLEEP_REPORT_BYTES == 2U);
+	assert(sizeof(desc) == sizeof(expected));
 	assert(hes_buttons_build_descriptor(NULL, sizeof(desc)) == 0U);
 	assert(hes_buttons_build_descriptor(desc, sizeof(desc) - 1U) == 0U);
 	assert(hes_buttons_build_descriptor(desc, sizeof(desc)) == HES_BTN_DESCRIPTOR_BYTES);
-	assert(desc[0] == 0x05 && desc[1] == 0x0C && desc[6] == 0x85 && desc[7] == HES_BTN_REPORT_ID);
-	assert(desc[HES_BTN_DESCRIPTOR_BYTES - 1U] == 0xC0);
+	assert(memcmp(desc, expected, sizeof(expected)) == 0);
 
 	/* Raw decode: Vol+ active-low bit 0, PON KPDPWR=0x80, RESIN=0x40. */
 	assert(hes_buttons_decode_raw(1U, 0xC0U, false) == 0U);

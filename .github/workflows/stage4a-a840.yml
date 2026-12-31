@@ -6,7 +6,7 @@ on:
       runner:
         description: "GitHub macOS runner image"
         type: choice
-        options: ["macos-26", "macos-15", "macos-14"]
+        options: ["macos-26", "macos-15", "macos-15-intel", "macos-14"]
         default: "macos-26"
       unixnu_ref:
         description: "UniXNU/UniXNU commit or ref"

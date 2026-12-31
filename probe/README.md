@@ -15,7 +15,7 @@
 ## 在 WSL2 (`Ubuntu-24.04`) 中重新构建与审计
 
 ```bash
-cd /mnt/c/Users/XOS/.gemini/antigravity/scratch/honor-win-macos/hes-w00/probe
+cd <repo>/probe
 bash build.sh
 python3 audit-probe.py
 ```

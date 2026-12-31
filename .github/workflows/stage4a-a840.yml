@@ -45,6 +45,8 @@ jobs:
     timeout-minutes: 180
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
     steps:
       - name: checkout device repo
         uses: actions/checkout@v4
@@ -122,12 +124,65 @@ jobs:
 
       - name: install build tools
         run: |
-          brew install dtc mtools cmake ninja bison unifdef zstd pkgconf xz age blacktop/tap/ipsw llvm lld openssl@3
-          BISON_PREFIX=$(brew --prefix bison)
-          echo "$BISON_PREFIX/bin" >> "$GITHUB_PATH"
-          for t in clang xcodebuild make git ninja cmake dtc fdtget mformat mcopy ipsw unifdef zstd age aea; do
+          set -euo pipefail
+          BIN_DIR="$RUNNER_TEMP/hes-tools/bin"
+          mkdir -p "$BIN_DIR"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+          export PATH="$BIN_DIR:$PATH"
+
+          for tool in cmake ninja; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              brew install "$tool"
+            fi
+          done
+
+          if ! command -v unifdef >/dev/null 2>&1; then
+            XCODE_UNIFDEF="$(xcrun --find unifdef 2>/dev/null || true)"
+            if [ -n "$XCODE_UNIFDEF" ] && [ -x "$XCODE_UNIFDEF" ]; then
+              ln -sf "$XCODE_UNIFDEF" "$BIN_DIR/unifdef"
+            else
+              brew install unifdef
+            fi
+          fi
+
+          if ! command -v dtc >/dev/null 2>&1; then
+            if [ "$(uname -m)" = "arm64" ]; then
+              brew install dtc
+            else
+              rm -rf "$RUNNER_TEMP/dtc-src"
+              git clone --depth 1 --branch v1.7.2 https://github.com/dgibson/dtc.git "$RUNNER_TEMP/dtc-src"
+              make -C "$RUNNER_TEMP/dtc-src" -j"$(sysctl -n hw.ncpu)" NO_PYTHON=1 NO_YAML=1 NO_VALGRIND=1 WARNINGS="" EXTRA_CFLAGS="-Wno-error" dtc
+              install -m 0755 "$RUNNER_TEMP/dtc-src/dtc" "$BIN_DIR/dtc"
+              rm -rf "$RUNNER_TEMP/dtc-src"
+            fi
+          fi
+
+          OSSL=""
+          for cand in \
+            /opt/homebrew/opt/openssl@3/bin/openssl \
+            /usr/local/opt/openssl@3/bin/openssl \
+            /opt/homebrew/opt/openssl@1.1/bin/openssl \
+            /usr/local/opt/openssl@1.1/bin/openssl \
+            "$(command -v openssl 2>/dev/null || true)"; do
+            if [ -n "$cand" ] && [ -x "$cand" ]; then
+              VER="$("$cand" version 2>/dev/null || true)"
+              if [[ "$VER" =~ ^OpenSSL\ (1\.1\.1|[3-9]\.) ]]; then
+                OSSL="$cand"
+                break
+              fi
+            fi
+          done
+          if [ -z "$OSSL" ]; then
+            brew install openssl@3
+            OSSL="$(brew --prefix openssl@3)/bin/openssl"
+          fi
+          echo "HES_OPENSSL=$OSSL" >> "$GITHUB_ENV"
+
+          for t in clang xcodebuild make git ninja cmake dtc unifdef; do
             command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 1; }
           done
+          "$OSSL" version
+          dtc --version
 
       - name: validate artifact encryption policy early
         env:
@@ -144,11 +199,14 @@ jobs:
             echo "::error::Refusing to upload unencrypted Stage 4A kernel in public repo; pass artifact_pubkey_b64." >&2
             exit 1
           fi
-          OSSL="$(brew --prefix openssl@3)/bin/openssl"
+          OSSL="${HES_OPENSSL:?HES_OPENSSL not set}"
           printf '%s' "$PUBKEY_B64" | base64 --decode > /tmp/hes-pub-check.der
           "$OSSL" pkey -pubin -inform DER -in /tmp/hes-pub-check.der -noout
-          rm -f /tmp/hes-pub-check.der
-          echo "Public-key SPKI validated with OpenSSL 3."
+          "$OSSL" rand -hex 32 > /tmp/hes-sym-check.key
+          "$OSSL" pkeyutl -encrypt -pubin -inkey /tmp/hes-pub-check.der -keyform DER -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in /tmp/hes-sym-check.key -out /dev/null
+          printf 'hes-smoke' | "$OSSL" enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass file:/tmp/hes-sym-check.key -out /dev/null
+          rm -f /tmp/hes-pub-check.der /tmp/hes-sym-check.key
+          echo "Public-key SPKI and OpenSSL encryption smoke check passed ($("$OSSL" version))."
 
       - name: resolve platform seed
         id: seed
@@ -240,7 +298,7 @@ jobs:
           PY
 
           if [ "$ENCRYPT" = "true" ]; then
-            OSSL="$(brew --prefix openssl@3)/bin/openssl"
+            OSSL="${HES_OPENSSL:?HES_OPENSSL not set}"
             printf '%s' "$PUBKEY_B64" | base64 --decode > "$RUNNER_TEMP/pub.der"
             "$OSSL" pkey -pubin -inform DER -in "$RUNNER_TEMP/pub.der" -noout
             "$OSSL" rand -hex 32 > "$RUNNER_TEMP/sym.key"

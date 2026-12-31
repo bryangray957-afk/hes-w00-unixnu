@@ -16,6 +16,9 @@ struct fake_arb {
 	uint8_t  chnl_regs[2048][256];
 	uint8_t  obs_rdata[8192];
 	uint8_t  chnl_rdata[2048];
+	uint32_t chnl_wdata[2048];
+	uint32_t last_chnl_cmd;
+	uint32_t wdata_writes;
 	uint32_t obs_status_override;
 	uint32_t chnl_status_override;
 	uint32_t obs_timeout_polls;
@@ -96,17 +99,25 @@ static void fake_wr(void *ctx, enum hes_spmi_region rgn, uint32_t off, uint32_t 
 		const uint32_t reg = off % HES_SPMI_RW_STRIDE_V8;
 		assert(apid < 2048U);
 		if (reg == HES_SPMI_REG_WDATA0) {
-			f->chnl_rdata[apid] = (uint8_t)(val & 0xFFU);
+			f->chnl_wdata[apid] = val;
+			++f->wdata_writes;
 			return;
 		}
 		assert(reg == HES_SPMI_REG_CMD);
 		const uint32_t opc = val >> 27;
 		const uint8_t pmic_reg = (uint8_t)((val >> 4) & 0xFFU);
+		const unsigned count = (val & 7U) + 1U;
+		f->last_chnl_cmd = val;
 		if (opc == HES_SPMI_OPC_EXT_READL) {
+			assert(count == 1U);
 			f->chnl_rdata[apid] = f->chnl_regs[apid][pmic_reg];
 		} else if (opc == HES_SPMI_OPC_EXT_WRITEL) {
-			f->chnl_regs[apid][pmic_reg] = f->chnl_rdata[apid];
-			f->obs_regs[apid][pmic_reg] = f->chnl_rdata[apid];
+			assert(count <= 2U && (unsigned)pmic_reg + count <= 256U);
+			for (unsigned i = 0U; i < count; ++i) {
+				const uint8_t byte = (uint8_t)(f->chnl_wdata[apid] >> (8U * i));
+				f->chnl_regs[apid][pmic_reg + i] = byte;
+				f->obs_regs[apid][pmic_reg + i] = byte;
+			}
 		} else {
 			assert(!"unexpected opcode");
 		}
@@ -253,6 +264,77 @@ static void test_find_and_rw(void)
 	assert(hes_spmi_verify_channel_identity(&io, &info, 12U, &type, &sub) == HES_SPMI_EIO);
 }
 
+static void test_contiguous_write16(void)
+{
+	static struct fake_arb f;
+	f = make_v8_arb();
+	const struct hes_spmi_mmio io = { &f, fake_rd, fake_wr };
+	struct hes_spmi_info info;
+	assert(hes_spmi_probe(&io, &info) == HES_SPMI_OK);
+
+	/* Every two-byte value must travel as one CMD after one packed WDATA.
+	 * Sentinels catch an extra byte, reversed order, and stale high bytes. */
+	f.chnl_regs[12][0x43] = 0x39U;
+	f.chnl_regs[12][0x46] = 0xA7U;
+	for (uint32_t value = 0U; value <= UINT16_MAX; ++value) {
+		const uint32_t cmds = f.chnl_writes, data = f.wdata_writes, polls = f.poll_calls;
+		assert(hes_spmi_chnl_write16le(&io, &info, 12U, 0x44U, (uint16_t)value) == HES_SPMI_OK);
+		assert(f.chnl_writes == cmds + 1U && f.wdata_writes == data + 1U);
+		assert(f.poll_calls == polls + 1U && f.last_chnl_cmd == 0x441U);
+		assert(f.chnl_wdata[12] == value);
+		assert(f.chnl_regs[12][0x44] == (value & 0xFFU));
+		assert(f.chnl_regs[12][0x45] == (value >> 8));
+		assert(f.chnl_regs[12][0x43] == 0x39U && f.chnl_regs[12][0x46] == 0xA7U);
+	}
+	uint8_t byte = 0U;
+	assert(hes_spmi_obs_read8(&io, &info, 12U, 0x44U, &byte) == HES_SPMI_OK && byte == 0xFFU);
+	assert(hes_spmi_obs_read8(&io, &info, 12U, 0x45U, &byte) == HES_SPMI_OK && byte == 0xFFU);
+
+	/* Peripheral endpoints, and an 8-bit write following a wide one. */
+	assert(hes_spmi_chnl_write16le(&io, &info, 12U, 0U, 0xA501U) == HES_SPMI_OK);
+	assert(f.chnl_regs[12][0] == 1U && f.chnl_regs[12][1] == 0xA5U);
+	assert(hes_spmi_chnl_write16le(&io, &info, 12U, 0xFEU, 0x3AC7U) == HES_SPMI_OK);
+	assert(f.chnl_regs[12][0xFE] == 0xC7U && f.chnl_regs[12][0xFF] == 0x3AU);
+	assert(hes_spmi_chnl_write8(&io, &info, 12U, 0xFEU, 0x19U) == HES_SPMI_OK);
+	assert(f.last_chnl_cmd == 0xFE0U && f.chnl_wdata[12] == 0x19U);
+	assert(f.chnl_regs[12][0xFE] == 0x19U && f.chnl_regs[12][0xFF] == 0x3AU);
+	assert(hes_spmi_chnl_write8(&io, &info, 12U, 0xFFU, 0x28U) == HES_SPMI_OK);
+	assert(f.chnl_regs[12][0xFF] == 0x28U);
+
+	/* Reject malformed requests without data, commands, or even status reads. */
+	const uint32_t cmds = f.chnl_writes, data = f.wdata_writes, polls = f.poll_calls;
+	assert(hes_spmi_chnl_write16le(NULL, &info, 12U, 0x44U, 1U) == HES_SPMI_EINVAL);
+	assert(hes_spmi_chnl_write16le(&io, NULL, 12U, 0x44U, 1U) == HES_SPMI_EINVAL);
+	struct hes_spmi_mmio bad = io;
+	bad.read32 = NULL;
+	assert(hes_spmi_chnl_write16le(&bad, &info, 12U, 0x44U, 1U) == HES_SPMI_EINVAL);
+	bad = io;
+	bad.write32 = NULL;
+	assert(hes_spmi_chnl_write16le(&bad, &info, 12U, 0x44U, 1U) == HES_SPMI_EINVAL);
+	assert(hes_spmi_chnl_write16le(&io, &info, 12U, 0xFFU, 1U) == HES_SPMI_ERANGE);
+	assert(hes_spmi_chnl_write16le(&io, &info, HES_SPMI_CHNLS_SIZE / info.rw_stride,
+	                              0x44U, 1U) == HES_SPMI_ERANGE);
+	assert(hes_spmi_chnl_write16le(&io, &info, UINT32_MAX, 0x44U, 1U) == HES_SPMI_ERANGE);
+	struct hes_spmi_info malformed = info;
+	malformed.rw_stride = 0x10U;
+	assert(hes_spmi_chnl_write16le(&io, &malformed, 0U, 0x44U, 1U) == HES_SPMI_ERANGE);
+	assert(f.chnl_writes == cmds && f.wdata_writes == data && f.poll_calls == polls);
+
+	/* Report a failed or indeterminate transfer; never split or retry it.
+	 * This model deliberately allows the write to take effect before error. */
+	f.chnl_err = true;
+	assert(hes_spmi_chnl_write16le(&io, &info, 12U, 0x44U, 0x0180U) == HES_SPMI_EIO);
+	assert(f.chnl_writes == cmds + 1U && f.wdata_writes == data + 1U);
+	assert(f.chnl_regs[12][0x44] == 0x80U && f.chnl_regs[12][0x45] == 1U);
+	f.chnl_err = false;
+	f.force_timeout = true;
+	const uint32_t before_timeout = f.poll_calls;
+	assert(hes_spmi_chnl_write16le(&io, &info, 12U, 0x44U, 0x003FU) == HES_SPMI_ETIMEDOUT);
+	assert(f.poll_calls - before_timeout == HES_SPMI_POLL_LIMIT);
+	assert(f.chnl_writes == cmds + 2U && f.wdata_writes == data + 2U);
+	assert(f.chnl_regs[12][0x44] == 0x3FU && f.chnl_regs[12][0x45] == 0U);
+}
+
 static void test_gpio_and_pwm(void)
 {
 	assert(hes_pmic_gpio_is_valid(HES_PMIC_TYPE_GPIO, 0x10U));
@@ -338,6 +420,7 @@ int main(void)
 {
 	test_probe();
 	test_find_and_rw();
+	test_contiguous_write16();
 	test_gpio_and_pwm();
 	test_fan_pwm_readback();
 	puts("test_hes_spmi_proto: all tests passed");

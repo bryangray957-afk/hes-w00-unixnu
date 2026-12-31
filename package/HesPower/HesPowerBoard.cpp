@@ -211,8 +211,13 @@ bool spmiWriteSeq(uint32_t bus, uint32_t ppid, const hes_spmi_reg_write *seq, si
 	return true;
 }
 
-uint32_t sampleFgEdges(uint32_t windowMs, uint64_t *endMsOut, unsigned *samples = nullptr)
+uint32_t sampleFgEdges(uint32_t windowMs, uint64_t *endMsOut, unsigned *samples,
+                         uint32_t *elapsedMsOut = nullptr)
 {
+	if (samples)
+		*samples = 0U;
+	if (elapsedMsOut)
+		*elapsedMsOut = 0U;
 	if (!baldur_spmi_read8) {
 		if (endMsOut)
 			*endMsOut = nowMs();
@@ -233,15 +238,20 @@ uint32_t sampleFgEdges(uint32_t windowMs, uint64_t *endMsOut, unsigned *samples 
 				++edges;
 			prevHigh = high;
 			havePrev = true;
-		} else if (samples) {
-			// A partial passive window cannot distinguish a stopped fan from lost reads.
-			*samples = 0U;
+		} else {
+			// A partial window cannot distinguish a stopped fan from lost reads.
+			if (samples)
+				*samples = 0U;
+			edges = 0U;
 			break;
 		}
 		IODelay(250);
 	}
+	const uint64_t end = nowMs();
 	if (endMsOut)
-		*endMsOut = nowMs();
+		*endMsOut = end;
+	if (elapsedMsOut)
+		*elapsedMsOut = static_cast<uint32_t>(end - start);
 	return edges;
 }
 
@@ -444,18 +454,26 @@ void sweep(bool report)
 	uint32_t edges = 0U;
 	hes_fan_tach tachSample = {};
 	const hes_fan_tach *tachPtr = nullptr;
-	if (fanHw.ready && fan.duty_pct > 0U && fanPpr > 0U) {
+	if (fanHw.ready && fanHw.appliedPower && fanPpr > 0U) {
 		uint64_t endMs = 0U;
-		edges = sampleFgEdges(250U, &endMs);
-		tachSample = { edges, 250U, fanPpr, endMs };
-		tachPtr = &tachSample;
+		uint32_t elapsedMs = 0U;
+		unsigned samples = 0U;
+		edges = sampleFgEdges(250U, &endMs, &samples, &elapsedMs);
+		if (samples >= 2U && elapsedMs > 0U) {
+			tachSample = { edges, elapsedMs, fanPpr, endMs };
+			tachPtr = &tachSample;
+		}
 	}
 
 	const uint32_t prevDuty = fan.duty_pct;
 	uint32_t duty = hes_fan_step(&fan, nowMs(), &sample, tachPtr);
 	if (fanHw.ready && fanTestPct >= HES_FAN_PWM_MIN_PCT && fanTestPct <= HES_FAN_PWM_MAX_PCT &&
-	    duty < fanTestPct)
+	    duty < fanTestPct) {
 		duty = fanTestPct;
+		// The next tach check must use the duty actually requested, including
+		// a forced test floor, rather than the preceding thermal curve alone.
+		fan.duty_pct = duty;
+	}
 	if (fanHw.ready)
 		applyFanDuty(duty);
 

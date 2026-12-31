@@ -2,7 +2,7 @@
 /*
  * HES-W00 (SM8850P) kernel SPMI PMIC Arbiter v7/v8 bus driver.
  *
- * Exports baldur_spmi_read8 / baldur_spmi_write8 (consumed by ArmCpu,
+ * Exports baldur_spmi_read8 / baldur_spmi_write8 / baldur_spmi_write16le (consumed by ArmCpu,
  * HesCameraBoard, HesButtonsBoard, HesPowerBoard) and hes_spmi_channel_info.
  *
  * Boot argument:
@@ -29,6 +29,7 @@ bool hes_display_first_flip_seen(void);
 void hes_spmi_start(void);
 int baldur_spmi_read8(uint32_t bus, uint32_t ppid, uint8_t reg, uint8_t *val_out);
 int baldur_spmi_write8(uint32_t bus, uint32_t ppid, uint8_t reg, uint8_t val);
+int baldur_spmi_write16le(uint32_t bus, uint32_t ppid, uint8_t reg, uint16_t val);
 int hes_spmi_channel_info(uint32_t bus, uint32_t ppid, uint32_t *apid_out, uint32_t *owner_out);
 }
 
@@ -349,8 +350,12 @@ extern "C" int baldur_spmi_read8(uint32_t bus, uint32_t ppid, uint8_t reg, uint8
 	return rc;
 }
 
-extern "C" int baldur_spmi_write8(uint32_t bus, uint32_t ppid, uint8_t reg, uint8_t val)
+// Both write sizes use the same lock, EE0 check and observer/channel identity
+// check. Keep WDATA, CMD and the complete status poll in one critical section.
+static int writeValue(uint32_t bus, uint32_t ppid, uint8_t reg, uint16_t val, bool wide)
 {
+	if (wide && reg == 0xFFU)
+		return -ERANGE;
 	if (__atomic_load_n(&gEnabled, __ATOMIC_ACQUIRE) == 0U)
 		return -ENODEV;
 	IOLock *l = getLock();
@@ -374,9 +379,20 @@ extern "C" int baldur_spmi_write8(uint32_t bus, uint32_t ppid, uint8_t reg, uint
 				}
 				e->rw_verified = true;
 			}
-			rc = hes_spmi_chnl_write8(&kIo, &gInfo, e->apid, reg, val);
+			rc = wide ? hes_spmi_chnl_write16le(&kIo, &gInfo, e->apid, reg, val) :
+			            hes_spmi_chnl_write8(&kIo, &gInfo, e->apid, reg, static_cast<uint8_t>(val));
 		}
 	}
 	IOLockUnlock(l);
 	return rc;
+}
+
+extern "C" int baldur_spmi_write8(uint32_t bus, uint32_t ppid, uint8_t reg, uint8_t val)
+{
+	return writeValue(bus, ppid, reg, val, false);
+}
+
+extern "C" int baldur_spmi_write16le(uint32_t bus, uint32_t ppid, uint8_t reg, uint16_t val)
+{
+	return writeValue(bus, ppid, reg, val, true);
 }

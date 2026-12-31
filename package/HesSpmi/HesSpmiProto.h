@@ -80,6 +80,13 @@ int hes_spmi_chnl_write8(const struct hes_spmi_mmio *io,
                          const struct hes_spmi_info *info,
                          uint32_t apid, uint8_t reg, uint8_t val);
 
+/* Exactly one two-byte EXT_WRITEL transaction, low byte at reg. Reject
+ * reg=0xFF before any I/O; a transfer must not cross its peripheral.
+ * The caller serializes WDATA/CMD/status and verifies EE0 and identity. */
+int hes_spmi_chnl_write16le(const struct hes_spmi_mmio *io,
+                            const struct hes_spmi_info *info,
+                            uint32_t apid, uint8_t reg, uint16_t val);
+
 int hes_spmi_verify_channel_identity(const struct hes_spmi_mmio *io,
                                      const struct hes_spmi_info *info,
                                      uint32_t apid,

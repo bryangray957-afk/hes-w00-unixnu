@@ -152,21 +152,39 @@ int hes_spmi_chnl_read8(const struct hes_spmi_mmio *io,
 	return HES_SPMI_OK;
 }
 
-int hes_spmi_chnl_write8(const struct hes_spmi_mmio *io,
-                         const struct hes_spmi_info *info,
-                         uint32_t apid, uint8_t reg, uint8_t val)
+static int chnl_write(const struct hes_spmi_mmio *io,
+                       const struct hes_spmi_info *info,
+                       uint32_t apid, uint8_t reg, uint16_t val, uint8_t count)
 {
 	if (!io_valid(io) || !info)
 		return HES_SPMI_EINVAL;
+	if (count == 2U && reg == 0xFFU)
+		return HES_SPMI_ERANGE;
 
 	uint32_t off = 0U;
 	if (!ch_offset(apid, info->rw_stride, HES_SPMI_CHNLS_SIZE, &off))
 		return HES_SPMI_ERANGE;
 
 	io->write32(io->ctx, HES_SPMI_RGN_CHNLS, off + HES_SPMI_REG_WDATA0, (uint32_t)val);
+	/* The low command bits encode byte count minus one. WDATA0 packs the
+	 * low-address byte in bits 7:0, independent of the host byte order. */
 	io->write32(io->ctx, HES_SPMI_RGN_CHNLS, off + HES_SPMI_REG_CMD,
-	            (HES_SPMI_OPC_EXT_WRITEL << 27) | ((uint32_t)reg << 4));
+	            (HES_SPMI_OPC_EXT_WRITEL << 27) | ((uint32_t)reg << 4) | (count - 1U));
 	return poll_status(io, HES_SPMI_RGN_CHNLS, off);
+}
+
+int hes_spmi_chnl_write8(const struct hes_spmi_mmio *io,
+                         const struct hes_spmi_info *info,
+                         uint32_t apid, uint8_t reg, uint8_t val)
+{
+	return chnl_write(io, info, apid, reg, val, 1U);
+}
+
+int hes_spmi_chnl_write16le(const struct hes_spmi_mmio *io,
+                            const struct hes_spmi_info *info,
+                            uint32_t apid, uint8_t reg, uint16_t val)
+{
+	return chnl_write(io, info, apid, reg, val, 2U);
 }
 
 int hes_spmi_verify_channel_identity(const struct hes_spmi_mmio *io,

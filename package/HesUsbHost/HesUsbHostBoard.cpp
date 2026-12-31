@@ -388,7 +388,7 @@ void inspectCore(bool host)
 void waitBits(const Window &w, uint32_t off, uint32_t mask, uint32_t want, unsigned ms)
 {
 	for (unsigned i = 0; i < ms * 10U; ++i) {
-		if ((read32(&w, off) & mask) == want)
+		if ((read32(const_cast<Window *>(&w), off) & mask) == want)
 			return;
 		IODelay(100);
 	}
@@ -470,7 +470,7 @@ bool setupCoherentSmmu()
 	for (uint32_t b = 0U; b < banks; ++b)
 		cbSctlrs[b] = read32(&gHostSmmu, (pages + b) * 4096U);
 
-	hes_usb_smmu_plan plan = {};
+	struct hes_usb_smmu_plan plan = {};
 	if (!hes_usb_smmu_plan(cr0, id0, id1, id2, smrs, s2crs, streams, cbSctlrs, banks, &plan)) {
 		printf("HES USBHOST: SMMU plan failed cr0=%08x id0=%08x id1=%08x id2=%08x\n",
 		       cr0, id0, id1, id2);
@@ -657,7 +657,7 @@ hes_orientation readOrientation(const Window &gpio)
 {
 	if (!gpio.words)
 		return HES_CC_UNKNOWN;
-	return (read32(&gpio, 4U) & 1U) ? HES_CC2 : HES_CC1;
+	return (read32(const_cast<Window *>(&gpio), 4U) & 1U) ? HES_CC2 : HES_CC1;
 }
 
 void runHostStack()
@@ -685,7 +685,7 @@ void runHostStack()
 	const uint32_t id = read32(&gHostCore, HES_DWC3_GSNPSID);
 	const uint32_t verRaw = read32(&gHostCore, HES_DWC3_VER_NUMBER);
 	const uint32_t params = read32(&gHostCore, HES_DWC3_GHWPARAMS0);
-	hes_dwc3_version ver = {};
+	struct hes_dwc3_version ver = {};
 	if (!hes_dwc3_version(id, verRaw, &ver) || (params & 3U) != 2U) {
 		printf("HES USBHOST: unexpected DWC3 id=%08x ver=%08x params=%08x\n", id, verRaw, params);
 		return;

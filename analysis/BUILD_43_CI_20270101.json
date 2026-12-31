@@ -1,0 +1,183 @@
+{
+  "source_commit": "6b97ebe51918f5d2ee417202bc52ed6c9d3eda84",
+  "hardware_booted": false,
+  "reviewed_local": "2027-01-01T07:28:07+08:00",
+  "runs": [
+    {
+      "id": 53053777220,
+      "run_number": 81,
+      "name": "checks",
+      "head_sha": "6b97ebe51918f5d2ee417202bc52ed6c9d3eda84",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53053777220",
+      "logs": [
+        {
+          "job_id": 164282150133,
+          "job_name": "validate",
+          "bytes": 43124,
+          "sha256": "59924a78c0c7c004a9088d91d2e7e3454b88f6158f3357deed287f5ef8907442",
+          "proof": {
+            "WCN QRTR: v1/v2 wire fixtures, 256 extension lengths and control ports passed": true,
+            "WCN transport: compact, legacy and mixed RX handshakes passed (146 requests each)": true,
+            "WCN transport: 39 startup/I/O/clock fault cases": true,
+            "Ran 9 tests": true,
+            "Ran 11 tests": true,
+            "test_hes_fan_hw_proto: all tests passed (simulation only)": true,
+            "test_hes_spmi_proto: all tests passed": true,
+            "HES-W00 power, TSENS and fan tests passed": true,
+            "AUDIT RESULT: PASSED": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 53053783430,
+      "run_number": 82,
+      "name": "checks",
+      "head_sha": "6b97ebe51918f5d2ee417202bc52ed6c9d3eda84",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53053783430",
+      "logs": [
+        {
+          "job_id": 164282171610,
+          "job_name": "validate",
+          "bytes": 44161,
+          "sha256": "d0ef69c1a746f0236481b5e39cf7e106935779a2f62bc0346123d999168b8035",
+          "proof": {
+            "WCN QRTR: v1/v2 wire fixtures, 256 extension lengths and control ports passed": true,
+            "WCN transport: compact, legacy and mixed RX handshakes passed (146 requests each)": true,
+            "WCN transport: 39 startup/I/O/clock fault cases": true,
+            "Ran 9 tests": true,
+            "Ran 11 tests": true,
+            "test_hes_fan_hw_proto: all tests passed (simulation only)": true,
+            "test_hes_spmi_proto: all tests passed": true,
+            "HES-W00 power, TSENS and fan tests passed": true,
+            "AUDIT RESULT: PASSED": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 53053788527,
+      "run_number": 43,
+      "name": "stage4a-a840",
+      "head_sha": "6b97ebe51918f5d2ee417202bc52ed6c9d3eda84",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53053788527",
+      "logs": [
+        {
+          "job_id": 164282193720,
+          "job_name": "build-kernel",
+          "bytes": 143121,
+          "sha256": "cfa47a2f3312725197e92a5266923e300c00e1f9f02f6ab974260fc19a90300b",
+          "proof": {
+            "wireless_archive_recipe_finished": true,
+            "prelink_finished": true,
+            "manifest_source_matches": true,
+            "kernel_hash_recorded": true
+          }
+        }
+      ]
+    }
+  ],
+  "manifest": {
+    "device": "hes-w00",
+    "stage": "4a-a840-kernel",
+    "os_profile": "macos-27.3-26C5035r",
+    "commit": "6b97ebe51918f5d2ee417202bc52ed6c9d3eda84",
+    "kernel_raw_bytes": 148832256,
+    "kernel_raw_sha256": "a5057f7afd5bf1904160a92862b7f8e4ef6fa8935b4ae82a9f31f8277c062d28",
+    "kernel_lzma_bytes": 24540117,
+    "kernel_lzma_sha256": "43c45517af76bc94e05903f313810ad3d904eb8de9be4743678f8d5e44c8ca55"
+  },
+  "kernel_artifact": {
+    "id": 18366407736,
+    "name": "hes-w00-stage4a-kernel",
+    "size_in_bytes": 24584434,
+    "digest": "sha256:e8f93d5769ab8debcc95db74c4625f134c0cbc875547c8eb4f00b2f75c6188c1",
+    "created_at": "2026-12-31T23:27:10Z",
+    "expires_at": "2027-01-07T23:27:06Z",
+    "kernel_commit": "6b97ebe51918f5d2ee417202bc52ed6c9d3eda84"
+  },
+  "linked_symbols": {
+    "kernel_raw_sha256": "a5057f7afd5bf1904160a92862b7f8e4ef6fa8935b4ae82a9f31f8277c062d28",
+    "symbols": {
+      "_hes_wcn_fw_event": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "1c78f5e58c214392b17765288c2adb5d9817016a7283f51421256cff5c371dc5"
+      },
+      "_hes_wcn_qrtr_decode": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "9f2563be66f5082e186e229ae8d903ffc0419ea18b45592a1f5b124123332347"
+      },
+      "_hes_wcn_qrtr_encode": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "0eaf5c046d203b221c39552a52892c502fe910bb8a8fd23fe0645dc92a6f3aff"
+      },
+      "_hes_wcn_transport_exchange": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "43168d85f41c51da031e4523edad78cf4f554165a599d3eb65e0b76a25c9c2b0"
+      },
+      "_hes_wcn_transport_init": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "9bc360af9609829ba81f19a0290972f1123b464e012c5eeabf712c8c89218dd0"
+      },
+      "_hes_wcn_transport_open": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "d9f3cb8ca77ad82dd1c9568e4c7a0968e498da6453351a613d6a90fd8af3f033"
+      }
+    },
+    "source_commit": "6b97ebe51918f5d2ee417202bc52ed6c9d3eda84"
+  },
+  "arm64_dma_barriers": {
+    "source_commit": "6b97ebe51918f5d2ee417202bc52ed6c9d3eda84",
+    "kernel_raw_sha256": "a5057f7afd5bf1904160a92862b7f8e4ef6fa8935b4ae82a9f31f8277c062d28",
+    "callbacks": {
+      "stageBoot": {
+        "symbol": "__ZN12_GLOBAL__N_19stageBootEPvPK15hes_wcn_fw_planP15hes_wcn_runtime",
+        "bytes": 512,
+        "dsb_sy_offsets": [
+          336
+        ]
+      },
+      "stageDoorbell": {
+        "symbol": "__ZN12_GLOBAL__N_113stageDoorbellEPv15hes_wcn_ring_idy",
+        "bytes": 52,
+        "dsb_sy_offsets": [
+          32
+        ]
+      },
+      "stageProducer": {
+        "symbol": "__ZN12_GLOBAL__N_113stageProducerEPv15hes_wcn_ring_idPy",
+        "bytes": 96,
+        "dsb_sy_offsets": [
+          68
+        ]
+      }
+    },
+    "hardware_dma_verified": false
+  },
+  "efi_built": false,
+  "complete_goal_status": "active"
+}

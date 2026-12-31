@@ -35,6 +35,8 @@ struct StageContext {
 	hes_wcn_wifi_stage stage;
 	hes_wcn_bt_stage bt;
 	IOBufferMemoryDescriptor *arena;
+	IOBufferMemoryDescriptor *tables;
+	hes_wcn_smmu_map mapping;
 	uint8_t mac[6];
 	uint64_t se5RootHz;
 	bool ownerBound;
@@ -47,6 +49,7 @@ struct StageContext {
 
 StageContext gCtx;
 uint32_t gBusy;
+void dmaFence();
 
 bool fetchCachedBlob(const char *name, const char *fallback,
                      const uint8_t **outData, uint32_t *outLen)
@@ -91,8 +94,8 @@ bool allocDmaBuffer(IOBufferMemoryDescriptor *&out, size_t bytes, uint64_t *phys
 	    static_cast<IOOptionBits>(kIOMemoryMapperNone) |
 	    static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
 	    static_cast<IOOptionBits>(kIOMapWriteCombineCache);
-	/* ARM64 Outer Shareable Normal NC, not Device memory (patched XNU WCOMB):
-	 * the 44-byte MHI contexts have
+	/* ARM64 Outer Shareable Normal NC (patched XNU WCOMB), used for both
+	 * arena data and separate immutable SMMU tables. The 44-byte MHI contexts have
 	 * unaligned fields and share cache lines between host and device writers.
 	 * Per-context cache-line clean/invalidate can overwrite device progress.
 	 * The owner must map the same NC attributes and create no cached alias. */
@@ -126,7 +129,9 @@ void resetWifiStageLocked()
 {
 	if (gCtx.claimed || gCtx.quarantined)
 		return; /* An unsuccessful teardown must retain every DMA reference. */
+	releaseBuffer(gCtx.tables);
 	releaseBuffer(gCtx.arena);
+	memset(&gCtx.mapping, 0, sizeof(gCtx.mapping));
 	memset(&gCtx.stage, 0, sizeof(gCtx.stage));
 	memset(&gCtx.grant, 0, sizeof(gCtx.grant));
 	gCtx.claimed = false;
@@ -139,11 +144,17 @@ bool stageClaim(void *ctx)
 	auto *sc = static_cast<StageContext *>(ctx);
 	if (!sc || !sc->ownerBound || !sc->owner.reserve || sc->claimed)
 		return false;
-	if (!sc->arena || sc->quarantined)
+	if (!sc->arena || !sc->tables || sc->quarantined)
 		return false;
 	IOByteCount segLen = 0;
 	const uint64_t phys = sc->arena->getPhysicalSegment(0, &segLen, kIOMemoryMapperNone);
 	if (!phys || segLen < sc->arena->getLength())
+		return false;
+	IOByteCount tableLen = 0;
+	const uint64_t tablePhys = sc->tables->getPhysicalSegment(0, &tableLen, kIOMemoryMapperNone);
+	if (tablePhys != sc->mapping.ttbr0 || tableLen < sc->mapping.table_bytes ||
+	    sc->mapping.phys != phys || sc->mapping.bytes != sc->arena->getLength() ||
+	    sc->mapping.iova != sc->stage.dma_layout.base)
 		return false;
 	const hes_wcn_image arenaImg = {
 		static_cast<const uint8_t *>(sc->arena->getBytesNoCopy()),
@@ -151,11 +162,13 @@ bool stageClaim(void *ctx)
 		phys,
 	};
 	hes_wcn_stage_grant grant = {};
-	if (!sc->owner.reserve(sc->owner.ctx, &arenaImg, &sc->stage, &grant))
+	dmaFence(); /* Publish both immutable tables and arena before any owner access. */
+	if (!sc->owner.reserve(sc->owner.ctx, &arenaImg, &sc->mapping, &sc->stage, &grant))
 		return false;
 	sc->claimed = true;
 	hes_wcn_stage1 validated = {};
-	if (!hes_wcn_stage_plan(&grant.reservation, &validated)) {
+	if (grant.reservation.context.ttbr0 != sc->mapping.ttbr0 ||
+	    !hes_wcn_stage_plan(&grant.reservation, &validated)) {
 		if (sc->owner.shutdown(sc->owner.ctx))
 			sc->claimed = false;
 		else
@@ -370,7 +383,8 @@ extern "C" struct hes_wcn_wifi_stage *hes_wcn_staged_kiwi_v2(void)
 		return nullptr;
 	}
 
-	if (!allocDmaBuffer(gCtx.arena, layout.bytes, nullptr)) {
+	uint64_t arenaPhys = 0;
+	if (!allocDmaBuffer(gCtx.arena, layout.bytes, &arenaPhys)) {
 		resetWifiStageLocked();
 		__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
 		return nullptr;
@@ -393,6 +407,15 @@ extern "C" struct hes_wcn_wifi_stage *hes_wcn_staged_kiwi_v2(void)
 
 	hes_wcn_fw_plan plan = {};
 	if (!hes_wcn_stage_prepare(&gCtx.stage.images, bdf, bdfLen, &plan)) {
+		resetWifiStageLocked();
+		__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
+		return nullptr;
+	}
+	const size_t tableBytes = hes_wcn_smmu_table_bytes(iovaBase, layout.bytes);
+	uint64_t tablePhys = 0;
+	if (!tableBytes || !allocDmaBuffer(gCtx.tables, tableBytes, &tablePhys) ||
+	    !hes_wcn_smmu_tables_build(static_cast<uint8_t *>(gCtx.tables->getBytesNoCopy()),
+	        gCtx.tables->getLength(), tablePhys, iovaBase, arenaPhys, layout.bytes, &gCtx.mapping)) {
 		resetWifiStageLocked();
 		__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
 		return nullptr;

@@ -5,6 +5,7 @@
 #include "HesWcn7850BtFw.h"
 #include "HesWcn7850Fw.h"
 #include "HesWcn7850Pcie.h"
+#include "HesWcn7850Tables.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -74,10 +75,12 @@ struct hes_wcn_stage_owner {
 	 * Stage's arena is CPU-mapped Normal NC. All arena leaves must use
 	 * AttrIndx 0 (Normal NC, MAIR0=0x44) and SH=2 (Outer Shareable), matching
 	 * the patched XNU WCOMB map, without cached aliases. Never clean shared
-	 * context cache lines. The owner retains its separately cleaned
-	 * WB 4K page tables and exclusive bank/ASID.
+	 * context cache lines. Stage also pins immutable Normal NC 4K tables;
+	 * the owner must use the supplied map's ttbr0 with NC/Outer Shareable
+	 * table walks. It reserves only the exclusive bank/ASID, not new tables.
 	 * On refusal no mapping or reservation may be retained. */
 	bool (*reserve)(void *, const struct hes_wcn_image *arena,
+	                const struct hes_wcn_smmu_map *,
 	                const struct hes_wcn_wifi_stage *, struct hes_wcn_stage_grant *);
 	/* Publish the BHI/BHIe plans and MHI contexts, then supply observed
 	 * MHISTATUS. All waits must be bounded. Stage drains NC DMA stores before

@@ -10,7 +10,7 @@ MHI 现有 IPCR 设备由 qcom_mhi_qrtr 驱动；ADSP_0..3 由 mhi_satellite 驱
 | 当前源码位置 | 缺口及实际后果 |
 | --- | --- |
 | HesWcn7850Stage.cpp: hes_wcn_stage_bind | package/scripts/patches 只找到定义与声明，没有实际 owner 的绑定调用；staged getter 因 ownerBound=false 返回空 |
-| StageContext / stageClaim | 尚需实际独占资源提供者，确认流、上下文 bank、ASID、DMA arena 的归属与退出恢复 |
+| StageContext / stageClaim | 已加入实际固定页表池、NC 表遍历与严格根地址匹配；仍需独占资源提供者确认流、bank、ASID、MSI 和退出恢复 |
 | stageBoot | 已接入双事件环、AMSS EE、START_CH、HELLO 和 WLFW 服务发现；仍无真实 owner 启动与硬件完成证据 |
 | stageIpcrExchange | 已接入同一 DMA arena 的实际描述符、完成长度和 QMI 事务筛选，主机测试通过；端点 DMA/缓存一致性仍未实测 |
 | stage.output | WMI/HTT 数据面未实现，保持空回调；即使 WLFW 握手通过也不得注册一个不能收发的 en0 |

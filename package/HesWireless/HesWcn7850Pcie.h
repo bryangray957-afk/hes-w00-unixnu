@@ -67,10 +67,11 @@ bool hes_wcn_mhi_bhi_read_state(const struct hes_wcn_pcie_io *io, uint32_t span,
 
 /* Mode 3 only. The platform must quiesce both streams and exclusively
  * reserve their existing, disabled context and ASID. The 4K-granule
- * 36-bit VA table must be cleaned, pinned and limited to WCN-owned pages.
+ * 36-bit VA table must be immutable, Normal NC, pinned and limited to the
+ * WCN-owned arena. Publish its stores before enabling the context.
  * Every arena leaf uses AttrIndx 0 (Normal NC) and SH=2 (Outer Shareable),
  * matching Stage's CPU map; no WB data leaves or cached CPU aliases.
- * The WB table-walk attributes describe the separate page-table pool. */
+ * Table walks use Normal NC/Outer Shareable for the separate table pool. */
 struct hes_wcn_stage1 {
 	uint64_t ttbr0;
 	uint32_t bank, asid;

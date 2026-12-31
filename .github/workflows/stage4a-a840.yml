@@ -1,6 +1,8 @@
 name: stage4a-a840
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       runner:
@@ -38,7 +40,8 @@ concurrency:
 
 jobs:
   build-kernel:
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-kernel-') }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && (inputs.runner || 'macos-26') || (contains(github.event.head_commit.message, '[build-kernel-intel]') && 'macos-15-intel' || (contains(github.event.head_commit.message, '[build-kernel-macos15]') && 'macos-15' || 'macos-26')) }}
     timeout-minutes: 180
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -52,7 +55,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
-          ref: ${{ inputs.unixnu_ref }}
+          ref: ${{ inputs.unixnu_ref || '114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197' }}
           path: UniXNU
           submodules: recursive
 
@@ -130,7 +133,7 @@ jobs:
         env:
           IS_PRIVATE: ${{ github.event.repository.private }}
           ALLOW_UNENC: ${{ inputs.allow_unencrypted_private_artifact }}
-          PUBKEY_B64: ${{ inputs.artifact_pubkey_b64 }}
+          PUBKEY_B64: ${{ inputs.artifact_pubkey_b64 || 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyYv8cAdPHF7I2W+0uuXEIxd/NwsXvP2Odgk5V+9PK3erBf8uytrl3QOGnto31PCSzoLgdJcwevYriQVOPsRUsVVGyZ03UfawY0B0SwEmm0QRNOKmCd7Foq9CMnXRGqEtippetI0YjJYoaOoToh/un273RHqWkfBFSvsGLeJXWOlTm+OKJ1GwsybS0ccjRsgQPLd9IsaAzbXvxZ62QgA001l/3b4KkHQse3mRCgECMYsU7D0Irazbwr/OCmnBwmRyNIHSWwYAprwGdt1j9iMpdpTyrtzm9zBYVeXJ/Fg8jiruh+cHmDUZpS+Kay2IBGA+5MBC/tVeYbVZnhXcH/Gs+QIDAQAB' }}
         run: |
           set -euo pipefail
           if [ "$IS_PRIVATE" = "true" ] && [ "$ALLOW_UNENC" = "true" ] && [ -z "$PUBKEY_B64" ]; then
@@ -177,7 +180,7 @@ jobs:
           SEED: ${{ steps.seed.outputs.value }}
           IS_PRIVATE: ${{ github.event.repository.private }}
           ALLOW_UNENC: ${{ inputs.allow_unencrypted_private_artifact }}
-          PUBKEY_B64: ${{ inputs.artifact_pubkey_b64 }}
+          PUBKEY_B64: ${{ inputs.artifact_pubkey_b64 || 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyYv8cAdPHF7I2W+0uuXEIxd/NwsXvP2Odgk5V+9PK3erBf8uytrl3QOGnto31PCSzoLgdJcwevYriQVOPsRUsVVGyZ03UfawY0B0SwEmm0QRNOKmCd7Foq9CMnXRGqEtippetI0YjJYoaOoToh/un273RHqWkfBFSvsGLeJXWOlTm+OKJ1GwsybS0ccjRsgQPLd9IsaAzbXvxZ62QgA001l/3b4KkHQse3mRCgECMYsU7D0Irazbwr/OCmnBwmRyNIHSWwYAprwGdt1j9iMpdpTyrtzm9zBYVeXJ/Fg8jiruh+cHmDUZpS+Kay2IBGA+5MBC/tVeYbVZnhXcH/Gs+QIDAQAB' }}
         run: |
           set -euo pipefail
           WORK="out/hes-w00/macos-27.3-26C5035r/hes-w00_macos"
@@ -268,7 +271,7 @@ jobs:
             UniXNU/out/hes-w00/**/build/*/*.log
 
   build-adreno-metal-addon:
-    if: ${{ inputs.build_addon }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_addon }}
     runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 180
     env:
@@ -283,7 +286,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
-          ref: ${{ inputs.unixnu_ref }}
+          ref: ${{ inputs.unixnu_ref || '114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197' }}
           path: UniXNU
           submodules: recursive
 

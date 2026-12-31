@@ -234,6 +234,36 @@ size_t hes_pmic_gpio_build_alt_func(uint8_t vin, uint8_t drv, uint8_t alt_src,
 	return 6U;
 }
 
+/* PMH0101, PM8350C-compatible standard PWM. Restrict this interpretation to
+ * the type/subtype observed on the HES-W00 fan channel. Do not infer output
+ * frequency from a disabled channel or treat a clock selector as a measurement. */
+bool hes_fan_pwm_decode_clock(uint8_t type, uint8_t subtype, uint8_t size_clk,
+                             uint8_t prediv_clk, struct hes_fan_pwm_clock *out)
+{
+	if (!out)
+		return false;
+	*out = (struct hes_fan_pwm_clock){ 0 };
+	if (type != 0x13U || subtype != HES_PMIC_SUB_LPG_STD ||
+	    (size_clk & 0xF8U) != 0U || (prediv_clk & 0x98U) != 0U)
+		return false;
+
+	out->selector = size_clk & 3U;
+	out->bits = (size_clk & 4U) ? 9U : 6U;
+	out->exponent = prediv_clk & 7U;
+	switch (out->selector) {
+	case 1U: out->source_hz = 1024U; break;
+	case 2U: out->source_hz = 32768U; break;
+	case 3U: out->source_hz = 19200000U; break;
+	}
+	switch (prediv_clk >> 5) {
+	case 0U: out->prediv = 1U; break;
+	case 1U: out->prediv = 3U; break;
+	case 2U: out->prediv = 5U; break;
+	case 3U: out->prediv = 6U; break;
+	}
+	return true;
+}
+
 bool hes_pmic_pwm_is_valid(uint8_t type, uint8_t subtype)
 {
 	if (type != HES_PMIC_TYPE_LPG_0B && type != HES_PMIC_TYPE_LPG_02)

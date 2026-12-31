@@ -92,6 +92,18 @@ size_t hes_pmic_gpio_build_output(uint8_t vin, uint8_t drv, bool high,
 size_t hes_pmic_gpio_build_alt_func(uint8_t vin, uint8_t drv, uint8_t alt_src,
                                     struct hes_spmi_reg_write *out, size_t cap);
 
+/* Readback only. A decoded clock never grants permission to program the PMIC. */
+struct hes_fan_pwm_clock {
+	uint32_t source_hz; /* zero means no identifiable source */
+	uint8_t  selector;
+	uint8_t  bits;
+	uint8_t  prediv;
+	uint8_t  exponent;
+};
+
+bool hes_fan_pwm_decode_clock(uint8_t type, uint8_t subtype, uint8_t size_clk,
+                             uint8_t prediv_clk, struct hes_fan_pwm_clock *out);
+
 bool hes_pmic_pwm_is_valid(uint8_t type, uint8_t subtype);
 size_t hes_pmic_pwm_build_25khz(uint8_t type, uint8_t subtype, uint32_t duty_pct,
                                 struct hes_spmi_reg_write *out, size_t cap);

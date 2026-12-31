@@ -210,7 +210,7 @@ bool spmiWriteSeq(uint32_t bus, uint32_t ppid, const hes_spmi_reg_write *seq, si
 	return true;
 }
 
-uint32_t sampleFgEdges(uint32_t windowMs, uint64_t *endMsOut)
+uint32_t sampleFgEdges(uint32_t windowMs, uint64_t *endMsOut, unsigned *samples = nullptr)
 {
 	if (!baldur_spmi_read8) {
 		if (endMsOut)
@@ -225,11 +225,17 @@ uint32_t sampleFgEdges(uint32_t windowMs, uint64_t *endMsOut)
 	while (nowMs() - start < windowMs) {
 		if (baldur_spmi_read8(HES_FAN_FG_GPIO_BUS, HES_FAN_FG_GPIO_PPID,
 		                      HES_PMIC_REG_STATUS1, &sts) == 0) {
+			if (samples)
+				++*samples;
 			const bool high = hes_pmic_gpio_input_high(sts);
 			if (havePrev && !prevHigh && high)
 				++edges;
 			prevHigh = high;
 			havePrev = true;
+		} else if (samples) {
+			// A partial passive window cannot distinguish a stopped fan from lost reads.
+			*samples = 0U;
+			break;
 		}
 		IODelay(250);
 	}
@@ -255,20 +261,41 @@ bool dumpFanPeriph(const char *label, uint32_t bus, uint32_t ppid, uint8_t *type
 	const int rt = baldur_spmi_read8(bus, ppid, HES_PMIC_REG_PERPH_TYPE, &type);
 	const int rs = baldur_spmi_read8(bus, ppid, HES_PMIC_REG_PERPH_SUBTYPE, &sub);
 	const int rst = baldur_spmi_read8(bus, ppid, HES_PMIC_REG_STATUS1, &sts);
-	for (uint8_t i = 0; i < 8; ++i)
-		(void)baldur_spmi_read8(bus, ppid, static_cast<uint8_t>(0x40U + i), &regs[i]);
+	if (rt || rs || rst) {
+		printf("HES POWER: fan-census %s invalid identity/status rc=%d/%d/%d\n", label, rt, rs, rst);
+		return false;
+	}
+	for (uint8_t i = 0; i < 8; ++i) {
+		const uint8_t reg = static_cast<uint8_t>(0x40U + i);
+		const int rc = baldur_spmi_read8(bus, ppid, reg, &regs[i]);
+		if (rc != 0) {
+			printf("HES POWER: fan-census %s incomplete reg=0x%02x rc=%d\n", label, reg, rc);
+			return false;
+		}
+	}
 	printf("HES POWER: fan-census %s b%u:0x%03x apid=%u owner=%u type=%02x sub=%02x st=%02x "
 	       "r40=%02x %02x %02x %02x %02x %02x %02x %02x rc=%d/%d/%d\n",
 	       label, bus, ppid, apid, owner, type, sub, sts,
 	       regs[0], regs[1], regs[2], regs[3], regs[4], regs[5], regs[6], regs[7],
 	       rt, rs, rst);
+	if (fanLevel == 1U && bus == HES_FAN_PWM_BUS && ppid == HES_FAN_PWM_PPID) {
+		hes_fan_pwm_clock clock = {};
+		if (hes_fan_pwm_decode_clock(type, sub, regs[1], regs[2], &clock)) {
+			printf("HES POWER: fan-clock ro r41=%02x r42=%02x r46=%02x sel=%u "
+			       "src_hz=%u bits=%u prediv=%u exp=%u target_ns=%u\n",
+			       regs[1], regs[2], regs[6], clock.selector, clock.source_hz,
+			       clock.bits, clock.prediv, clock.exponent, HES_FAN_PWM_PERIOD_NS);
+		} else {
+			printf("HES POWER: fan-clock ro unrecognized layout, raw values only\n");
+		}
+	}
 	if (typeOut)
 		*typeOut = type;
 	if (subOut)
 		*subOut = sub;
 	if (ownerOut)
 		*ownerOut = owner;
-	return rt == 0 && rs == 0 && rst == 0;
+	return true;
 }
 
 void initFanHardware()
@@ -290,9 +317,13 @@ void initFanHardware()
 	const bool okPwr = dumpFanPeriph("PWR_GPIO11", HES_FAN_PWR_GPIO_BUS, HES_FAN_PWR_GPIO_PPID, &pwrType, &pwrSub, &pwrOwner);
 
 	if (fanLevel == 1U) {
-		uint64_t endMs = 0U;
-		const uint32_t edges = okFg ? sampleFgEdges(200U, &endMs) : 0U;
-		printf("HES POWER: fan-census passive FG edges=%u in 200 ms (read-only, zero writes)\n", edges);
+		unsigned samples = 0U;
+		const uint32_t edges = okFg ? sampleFgEdges(200U, nullptr, &samples) : 0U;
+		if (samples >= 2U)
+			printf("HES POWER: fan-census passive FG edges=%u samples=%u in 200 ms (read-only)\n",
+			       edges, samples);
+		else
+			printf("HES POWER: fan-census passive FG unavailable\n");
 		return;
 	}
 
@@ -493,6 +524,10 @@ void worker(void *, wait_result_t)
 	for (;;) {
 		const uint64_t now = nowMs();
 		if (now >= next) {
+			// Repeat the observer-only snapshot after ~10 s and ~60 s. No extra FG polling.
+			if (fanLevel == 1U && (scans == 1U || scans == 6U))
+				(void)dumpFanPeriph("PWM", HES_FAN_PWM_BUS, HES_FAN_PWM_PPID,
+				                    nullptr, nullptr, nullptr);
 			sweep(scans++ % reportEvery == 0);
 			next = now + sweepMs;
 		}

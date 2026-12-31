@@ -304,11 +304,42 @@ static void test_gpio_and_pwm(void)
 	assert(HES_SPMI_PPID(7U, 0x9200U) == HES_SPMI_FAN_PWR_GPIO_PPID);
 }
 
+static void test_fan_pwm_readback(void)
+{
+	struct hes_fan_pwm_clock c;
+	/* #33/#34: a valid zero selector is not a 19.2 MHz measurement. */
+	assert(hes_fan_pwm_decode_clock(0x13U, 0x0BU, 0x04U, 0U, &c));
+	assert(c.bits == 9U && c.selector == 0U && c.source_hz == 0U);
+	assert(c.prediv == 1U && c.exponent == 0U);
+
+	/* Synthetic host vectors only. */
+	assert(hes_fan_pwm_decode_clock(0x13U, 0x0BU, 0x03U, 0x22U, &c));
+	assert(c.selector == 3U && c.source_hz == 19200000U && c.bits == 6U);
+	assert(c.prediv == 3U && c.exponent == 2U);
+	assert(c.source_hz == 25000U * c.prediv * (1U << (c.bits + c.exponent)));
+	assert(hes_fan_pwm_decode_clock(0x13U, 0x0BU, 0x05U, 0x47U, &c));
+	assert(c.source_hz == 1024U && c.prediv == 5U && c.exponent == 7U);
+	assert(hes_fan_pwm_decode_clock(0x13U, 0x0BU, 0x06U, 0x60U, &c));
+	assert(c.source_hz == 32768U && c.prediv == 6U && c.bits == 9U);
+	assert(!hes_fan_pwm_decode_clock(0x13U, 0x0BU, 0x13U, 0U, &c));
+	assert(!c.source_hz && !c.bits && !c.prediv);
+	assert(!hes_fan_pwm_decode_clock(0x13U, 0x0BU, 4U, 0x08U, &c));
+	assert(!hes_fan_pwm_decode_clock(0x10U, 0x0BU, 4U, 0U, &c));
+	assert(!hes_fan_pwm_decode_clock(0x13U, 0x0CU, 4U, 0U, &c));
+	assert(!hes_fan_pwm_decode_clock(0x13U, 0x0BU, 4U, 0U, NULL));
+
+	struct hes_spmi_reg_write seq[7];
+	assert(!hes_pmic_pwm_is_valid(0x13U, 0x0BU));
+	for (unsigned pct = 0; pct <= 100U; ++pct)
+		assert(hes_pmic_pwm_build_25khz(0x13U, 0x0BU, pct, seq, 7U) == 0U);
+}
+
 int main(void)
 {
 	test_probe();
 	test_find_and_rw();
 	test_gpio_and_pwm();
+	test_fan_pwm_readback();
 	puts("test_hes_spmi_proto: all tests passed");
 	return 0;
 }

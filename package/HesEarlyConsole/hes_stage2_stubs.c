@@ -201,8 +201,10 @@ int baldur_ane_prepare_surface(void *client, void *args)
  * weak_import by BaldurArmCpu and BaldurA840 (required for static arm64e
  * chained-fixup linking when those subsystems are not yet linked). */
 void baldur_cpufreq_vm(bool active);
+#if !defined(XNU_HES_SPMI) || !XNU_HES_SPMI
 int baldur_spmi_read8(uint32_t bus, uint32_t ppid, uint8_t reg, uint8_t *val_out);
 int baldur_spmi_write8(uint32_t bus, uint32_t ppid, uint8_t reg, uint8_t val);
+#endif /* !XNU_HES_SPMI */
 int baldur_ufs_boot_update(const void *data, size_t length);
 int baldur_power_source_state(void);
 uint32_t baldur_thermal_settings(void);
@@ -238,6 +240,7 @@ size_t baldur_video_format_status(char *dst, size_t cap);
 int baldur_video_trigger_probe(int mode);
 
 void baldur_cpufreq_vm(bool active) { (void)active; }
+#if !defined(XNU_HES_SPMI) || !XNU_HES_SPMI
 int baldur_spmi_read8(uint32_t bus, uint32_t ppid, uint8_t reg, uint8_t *val_out)
 {
 	(void)bus; (void)ppid; (void)reg; (void)val_out;
@@ -248,6 +251,7 @@ int baldur_spmi_write8(uint32_t bus, uint32_t ppid, uint8_t reg, uint8_t val)
 	(void)bus; (void)ppid; (void)reg; (void)val;
 	return -19;
 }
+#endif /* !XNU_HES_SPMI */
 int baldur_ufs_boot_update(const void *data, size_t length)
 {
 	(void)data; (void)length;

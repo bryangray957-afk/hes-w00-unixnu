@@ -1,0 +1,614 @@
+{
+  "verified_local": "2027-01-01T05:26:36+08:00",
+  "commit": "bdf2041a115ce20be48eb088f51880feb1eb7fb6",
+  "branch": "fan-stock-sequence-20270101",
+  "tablet": "MagicOS; no device operations during build",
+  "type13_active_writes_disabled": true,
+  "runs": {
+    "push_checks": {
+      "id": 53038008665,
+      "run_number": 63,
+      "head_sha": "bdf2041a115ce20be48eb088f51880feb1eb7fb6",
+      "head_branch": "fan-stock-sequence-20270101",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53038008665",
+      "created_at": "2026-12-31T21:04:00Z",
+      "updated_at": "2026-12-31T21:04:23Z",
+      "jobs": [
+        {
+          "id": 164230285636,
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "labels": [
+            "ubuntu-latest"
+          ],
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 1,
+              "started_at": "2026-12-31T21:04:03Z",
+              "completed_at": "2026-12-31T21:04:04Z"
+            },
+            {
+              "name": "checkout device repo",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 2,
+              "started_at": "2026-12-31T21:04:04Z",
+              "completed_at": "2026-12-31T21:04:05Z"
+            },
+            {
+              "name": "checkout UniXNU",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 3,
+              "started_at": "2026-12-31T21:04:05Z",
+              "completed_at": "2026-12-31T21:04:07Z"
+            },
+            {
+              "name": "install dtc",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 4,
+              "started_at": "2026-12-31T21:04:07Z",
+              "completed_at": "2026-12-31T21:04:16Z"
+            },
+            {
+              "name": "validate DTS, INF lists, porting record, Python, TOML, and YAML",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 5,
+              "started_at": "2026-12-31T21:04:16Z",
+              "completed_at": "2026-12-31T21:04:16Z"
+            },
+            {
+              "name": "verify offline fan evidence analysis",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 6,
+              "started_at": "2026-12-31T21:04:16Z",
+              "completed_at": "2026-12-31T21:04:16Z"
+            },
+            {
+              "name": "host-test display, touch, and stage4c2 protocol code",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 7,
+              "started_at": "2026-12-31T21:04:16Z",
+              "completed_at": "2026-12-31T21:04:20Z"
+            },
+            {
+              "name": "Post checkout UniXNU",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 13,
+              "started_at": "2026-12-31T21:04:20Z",
+              "completed_at": "2026-12-31T21:04:20Z"
+            },
+            {
+              "name": "Post checkout device repo",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 14,
+              "started_at": "2026-12-31T21:04:20Z",
+              "completed_at": "2026-12-31T21:04:20Z"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 15,
+              "started_at": "2026-12-31T21:04:20Z",
+              "completed_at": "2026-12-31T21:04:20Z"
+            }
+          ]
+        }
+      ]
+    },
+    "pr_checks": {
+      "id": 53038013905,
+      "run_number": 64,
+      "head_sha": "bdf2041a115ce20be48eb088f51880feb1eb7fb6",
+      "head_branch": "fan-stock-sequence-20270101",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53038013905",
+      "created_at": "2026-12-31T21:04:03Z",
+      "updated_at": "2026-12-31T21:04:28Z",
+      "jobs": [
+        {
+          "id": 164230302434,
+          "name": "validate",
+          "status": "completed",
+          "conclusion": "success",
+          "labels": [
+            "ubuntu-latest"
+          ],
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 1,
+              "started_at": "2026-12-31T21:04:06Z",
+              "completed_at": "2026-12-31T21:04:06Z"
+            },
+            {
+              "name": "checkout device repo",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 2,
+              "started_at": "2026-12-31T21:04:06Z",
+              "completed_at": "2026-12-31T21:04:07Z"
+            },
+            {
+              "name": "checkout UniXNU",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 3,
+              "started_at": "2026-12-31T21:04:07Z",
+              "completed_at": "2026-12-31T21:04:10Z"
+            },
+            {
+              "name": "install dtc",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 4,
+              "started_at": "2026-12-31T21:04:10Z",
+              "completed_at": "2026-12-31T21:04:19Z"
+            },
+            {
+              "name": "validate DTS, INF lists, porting record, Python, TOML, and YAML",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 5,
+              "started_at": "2026-12-31T21:04:19Z",
+              "completed_at": "2026-12-31T21:04:19Z"
+            },
+            {
+              "name": "verify offline fan evidence analysis",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 6,
+              "started_at": "2026-12-31T21:04:19Z",
+              "completed_at": "2026-12-31T21:04:19Z"
+            },
+            {
+              "name": "host-test display, touch, and stage4c2 protocol code",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 7,
+              "started_at": "2026-12-31T21:04:19Z",
+              "completed_at": "2026-12-31T21:04:25Z"
+            },
+            {
+              "name": "Post checkout UniXNU",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 13,
+              "started_at": "2026-12-31T21:04:25Z",
+              "completed_at": "2026-12-31T21:04:25Z"
+            },
+            {
+              "name": "Post checkout device repo",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 14,
+              "started_at": "2026-12-31T21:04:25Z",
+              "completed_at": "2026-12-31T21:04:25Z"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 15,
+              "started_at": "2026-12-31T21:04:25Z",
+              "completed_at": "2026-12-31T21:04:25Z"
+            }
+          ]
+        }
+      ]
+    },
+    "macos_kernel": {
+      "id": 53038025031,
+      "run_number": 39,
+      "head_sha": "bdf2041a115ce20be48eb088f51880feb1eb7fb6",
+      "head_branch": "fan-stock-sequence-20270101",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53038025031",
+      "created_at": "2026-12-31T21:04:07Z",
+      "updated_at": "2026-12-31T21:19:24Z",
+      "jobs": [
+        {
+          "id": 164230344529,
+          "name": "build-kernel",
+          "status": "completed",
+          "conclusion": "success",
+          "labels": [
+            "macos-15-intel"
+          ],
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 1,
+              "started_at": "2026-12-31T21:04:14Z",
+              "completed_at": "2026-12-31T21:04:15Z"
+            },
+            {
+              "name": "checkout device repo",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 2,
+              "started_at": "2026-12-31T21:04:15Z",
+              "completed_at": "2026-12-31T21:04:19Z"
+            },
+            {
+              "name": "checkout UniXNU",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 3,
+              "started_at": "2026-12-31T21:04:19Z",
+              "completed_at": "2026-12-31T21:04:53Z"
+            },
+            {
+              "name": "prepare pinned GopFramebuffer checkout compatible with Baldur display patches",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 4,
+              "started_at": "2026-12-31T21:04:53Z",
+              "completed_at": "2026-12-31T21:04:54Z"
+            },
+            {
+              "name": "select Xcode",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 5,
+              "started_at": "2026-12-31T21:04:54Z",
+              "completed_at": "2026-12-31T21:05:04Z"
+            },
+            {
+              "name": "compat - drop -Wno-unnecessary-virtual-specifier on older Xcode",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 6,
+              "started_at": "2026-12-31T21:05:04Z",
+              "completed_at": "2026-12-31T21:05:12Z"
+            },
+            {
+              "name": "install build tools",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 7,
+              "started_at": "2026-12-31T21:05:12Z",
+              "completed_at": "2026-12-31T21:05:30Z"
+            },
+            {
+              "name": "validate artifact encryption policy early",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 8,
+              "started_at": "2026-12-31T21:05:30Z",
+              "completed_at": "2026-12-31T21:05:30Z"
+            },
+            {
+              "name": "resolve platform seed",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 9,
+              "started_at": "2026-12-31T21:05:30Z",
+              "completed_at": "2026-12-31T21:05:30Z"
+            },
+            {
+              "name": "build Stage 4A XNU kernel (BaldurArmCpu + BaldurA840)",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 10,
+              "started_at": "2026-12-31T21:05:30Z",
+              "completed_at": "2026-12-31T21:18:27Z"
+            },
+            {
+              "name": "package Stage 4A kernel, ADT, and manifest",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 11,
+              "started_at": "2026-12-31T21:18:27Z",
+              "completed_at": "2026-12-31T21:19:13Z"
+            },
+            {
+              "name": "upload Stage 4A kernel artifact",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 12,
+              "started_at": "2026-12-31T21:19:13Z",
+              "completed_at": "2026-12-31T21:19:16Z"
+            },
+            {
+              "name": "upload kernel build logs on failure",
+              "status": "completed",
+              "conclusion": "skipped",
+              "number": 13,
+              "started_at": "2026-12-31T21:19:16Z",
+              "completed_at": "2026-12-31T21:19:16Z"
+            },
+            {
+              "name": "Post checkout UniXNU",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 25,
+              "started_at": "2026-12-31T21:19:16Z",
+              "completed_at": "2026-12-31T21:19:20Z"
+            },
+            {
+              "name": "Post checkout device repo",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 26,
+              "started_at": "2026-12-31T21:19:20Z",
+              "completed_at": "2026-12-31T21:19:20Z"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 27,
+              "started_at": "2026-12-31T21:19:20Z",
+              "completed_at": "2026-12-31T21:19:21Z"
+            }
+          ]
+        },
+        {
+          "id": 164230346379,
+          "name": "build-adreno-metal-addon",
+          "status": "completed",
+          "conclusion": "skipped",
+          "labels": [
+            "macos-15-intel"
+          ],
+          "steps": []
+        }
+      ]
+    },
+    "menu_push_checks": {
+      "id": 53039519898,
+      "run_number": 65,
+      "head_sha": "add391e37994997cc246b9771577c81eed1eaef3",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53039519898",
+      "jobs": [
+        {
+          "id": 164235266422,
+          "name": "validate",
+          "log_sha256": "7c3abfdab2471a4777e87d263717672d8afafb629cb7a26113c392640622520e",
+          "log_bytes": 39947,
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 1,
+              "started_at": "2026-12-31T21:15:39Z",
+              "completed_at": "2026-12-31T21:15:40Z"
+            },
+            {
+              "name": "checkout device repo",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 2,
+              "started_at": "2026-12-31T21:15:40Z",
+              "completed_at": "2026-12-31T21:15:41Z"
+            },
+            {
+              "name": "checkout UniXNU",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 3,
+              "started_at": "2026-12-31T21:15:41Z",
+              "completed_at": "2026-12-31T21:15:44Z"
+            },
+            {
+              "name": "install dtc",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 4,
+              "started_at": "2026-12-31T21:15:44Z",
+              "completed_at": "2026-12-31T21:15:57Z"
+            },
+            {
+              "name": "validate DTS, INF lists, porting record, Python, TOML, and YAML",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 5,
+              "started_at": "2026-12-31T21:15:57Z",
+              "completed_at": "2026-12-31T21:15:57Z"
+            },
+            {
+              "name": "verify offline fan evidence analysis",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 6,
+              "started_at": "2026-12-31T21:15:57Z",
+              "completed_at": "2026-12-31T21:15:57Z"
+            },
+            {
+              "name": "verify RAM boot menus and joint acceptance profile",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 7,
+              "started_at": "2026-12-31T21:15:57Z",
+              "completed_at": "2026-12-31T21:15:57Z"
+            },
+            {
+              "name": "host-test display, touch, and stage4c2 protocol code",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 8,
+              "started_at": "2026-12-31T21:15:57Z",
+              "completed_at": "2026-12-31T21:16:02Z"
+            },
+            {
+              "name": "Post checkout UniXNU",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 15,
+              "started_at": "2026-12-31T21:16:02Z",
+              "completed_at": "2026-12-31T21:16:03Z"
+            },
+            {
+              "name": "Post checkout device repo",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 16,
+              "started_at": "2026-12-31T21:16:03Z",
+              "completed_at": "2026-12-31T21:16:03Z"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 17,
+              "started_at": "2026-12-31T21:16:03Z",
+              "completed_at": "2026-12-31T21:16:03Z"
+            }
+          ]
+        }
+      ]
+    },
+    "menu_pr_checks": {
+      "id": 53039526247,
+      "run_number": 66,
+      "head_sha": "add391e37994997cc246b9771577c81eed1eaef3",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53039526247",
+      "jobs": [
+        {
+          "id": 164235286076,
+          "name": "validate",
+          "log_sha256": "1a989adc6cf18af5c77cb9e1fec23482facc508f55ee511bf1f7a7f20d144fdd",
+          "log_bytes": 40849,
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 1,
+              "started_at": "2026-12-31T21:15:42Z",
+              "completed_at": "2026-12-31T21:15:42Z"
+            },
+            {
+              "name": "checkout device repo",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 2,
+              "started_at": "2026-12-31T21:15:42Z",
+              "completed_at": "2026-12-31T21:15:43Z"
+            },
+            {
+              "name": "checkout UniXNU",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 3,
+              "started_at": "2026-12-31T21:15:43Z",
+              "completed_at": "2026-12-31T21:15:46Z"
+            },
+            {
+              "name": "install dtc",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 4,
+              "started_at": "2026-12-31T21:15:46Z",
+              "completed_at": "2026-12-31T21:15:52Z"
+            },
+            {
+              "name": "validate DTS, INF lists, porting record, Python, TOML, and YAML",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 5,
+              "started_at": "2026-12-31T21:15:52Z",
+              "completed_at": "2026-12-31T21:15:52Z"
+            },
+            {
+              "name": "verify offline fan evidence analysis",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 6,
+              "started_at": "2026-12-31T21:15:52Z",
+              "completed_at": "2026-12-31T21:15:52Z"
+            },
+            {
+              "name": "verify RAM boot menus and joint acceptance profile",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 7,
+              "started_at": "2026-12-31T21:15:52Z",
+              "completed_at": "2026-12-31T21:15:53Z"
+            },
+            {
+              "name": "host-test display, touch, and stage4c2 protocol code",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 8,
+              "started_at": "2026-12-31T21:15:53Z",
+              "completed_at": "2026-12-31T21:15:56Z"
+            },
+            {
+              "name": "Post checkout UniXNU",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 15,
+              "started_at": "2026-12-31T21:15:56Z",
+              "completed_at": "2026-12-31T21:15:57Z"
+            },
+            {
+              "name": "Post checkout device repo",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 16,
+              "started_at": "2026-12-31T21:15:57Z",
+              "completed_at": "2026-12-31T21:15:57Z"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success",
+              "number": 17,
+              "started_at": "2026-12-31T21:15:57Z",
+              "completed_at": "2026-12-31T21:15:57Z"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "menu_commit": "add391e37994997cc246b9771577c81eed1eaef3",
+  "packaging": {
+    "manifest": {
+      "device": "hes-w00",
+      "stage": "4a-a840-kernel",
+      "os_profile": "macos-27.3-26C5035r",
+      "commit": "bdf2041a115ce20be48eb088f51880feb1eb7fb6",
+      "kernel_raw_bytes": 148832256,
+      "kernel_raw_sha256": "ccba8104a8604208dfeede565ecd1babce5faa21546f339836dfe31badb65682",
+      "kernel_lzma_bytes": 24565359,
+      "kernel_lzma_sha256": "19b986f0f2e825e0c3d9a4eb076df916416bf8389a8c136b269c9ddee515d615"
+    },
+    "artifact_downloaded_and_decrypted": true,
+    "build_job_log_sha256": "219a426adc8333c48069e1f2047b0773aea3ae33c9caf3524bbcace6f87ac69f",
+    "hes_spmi_2_object_recipe_completed": true,
+    "hes_power_10_object_recipe_completed": true,
+    "full_kernel_build_and_link_passed": true,
+    "archive_evidence": "successful archive recipes followed by the next archive and final link; detailed compiler stdout remains in runner command logs",
+    "efi_sha256": "190132297f0f1f894d53624b07618e02480341187daaea659404bcb5706f6e4f",
+    "efi_bytes": 53464576,
+    "kernel_unchanged_between_kernel_and_menu_commits": true,
+    "hardware_booted": false
+  }
+}

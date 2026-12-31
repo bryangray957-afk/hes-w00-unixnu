@@ -14,6 +14,7 @@
 #include "HesBatteryOcv.h"
 #include "HesFanProto.h"
 #include "HesFanHwProto.h"
+#include "HesFanTrialProto.h"
 #include "HesSpmiHw.h"
 #include "HesSpmiProto.h"
 
@@ -22,6 +23,7 @@ bool hes_display_first_flip_seen(void);
 bool hes_panel_dark_get(void);
 int baldur_spmi_read8(uint32_t bus, uint32_t ppid, uint8_t reg, uint8_t *val_out) __attribute__((weak_import));
 int baldur_spmi_write8(uint32_t bus, uint32_t ppid, uint8_t reg, uint8_t val) __attribute__((weak_import));
+int baldur_spmi_write16le(uint32_t bus, uint32_t ppid, uint8_t reg, uint16_t val) __attribute__((weak_import));
 int hes_spmi_channel_info(uint32_t bus, uint32_t ppid, uint32_t *apid_out, uint32_t *owner_out) __attribute__((weak_import));
 void baldur_platform_ipc_start(void);
 void hes_sleep_board_start(void);
@@ -152,6 +154,10 @@ struct FanHw {
 	bool appliedPower;
 };
 FanHw fanHw;
+bool fanTrialCensusOK;
+IOLock *fanTrialLock;
+hes_fan_trial_gate fanTrialGate;
+uint32_t fanTrialWatchdogReady, fanTrialArmed, fanTrialDone;
 
 struct Window {
 	IOMemoryMap *map;
@@ -337,6 +343,16 @@ void initFanHardware()
 			printf("HES POWER: fan-census passive FG unavailable\n");
 		return;
 	}
+	if (fanLevel == 3U) {
+		const hes_fan_hw_identity ids[HES_FAN_HW_BLOCKS] = {
+			{ pwmType, pwmSub, pwmOwner }, { pwmGType, pwmGSub, pwmGOwner },
+			{ fgType, fgSub, fgOwner }, { pwrType, pwrSub, pwrOwner }
+		};
+		fanTrialCensusOK = okPwm && okPwmG && okFg && okPwr && hes_fan_hw_identity_matches(ids);
+		printf("HES POWER: fan one-shot census=%s; automatic policy stays disconnected\n",
+		       fanTrialCensusOK ? "matched" : "unmatched");
+		return;
+	}
 
 	if (!baldur_spmi_write8) {
 		printf("HES POWER: fan active disabled: SPMI write unavailable (shadow only)\n");
@@ -487,6 +503,145 @@ void sweep(bool report)
 		       edges, fan.rpm);
 }
 
+int fanTrialOwner(void *, hes_fan_hw_block block, uint32_t *owner)
+{
+	uint32_t bus = 0U, ppid = 0U;
+	if (!owner || !hes_fan_hw_endpoint(block, &bus, &ppid)) return HES_SPMI_EINVAL;
+	IOLockLock(fanTrialLock);
+	const int rc = hes_spmi_channel_info(bus, ppid, nullptr, owner);
+	IOLockUnlock(fanTrialLock);
+	return rc;
+}
+
+int fanTrialRead(void *, hes_fan_hw_block block, uint8_t reg, uint8_t *value)
+{
+	uint32_t bus = 0U, ppid = 0U;
+	const bool allowed = reg == 4U || reg == 5U || (reg >= 0x40U && reg <= 0x47U) ||
+	    (reg == 0x4AU && (block == HES_FAN_HW_POWER_GPIO || block == HES_FAN_HW_PWM_GPIO));
+	if (!allowed || !value || !hes_fan_hw_endpoint(block, &bus, &ppid)) return HES_SPMI_EINVAL;
+	IOLockLock(fanTrialLock);
+	const int rc = baldur_spmi_read8(bus, ppid, reg, value);
+	IOLockUnlock(fanTrialLock);
+	return rc;
+}
+
+int fanTrialWrite(void *, hes_fan_hw_block block, uint8_t reg, uint8_t value)
+{
+	uint32_t bus = 0U, ppid = 0U;
+	if (!hes_fan_hw_endpoint(block, &bus, &ppid)) return HES_SPMI_EINVAL;
+	IOLockLock(fanTrialLock);
+	// Check the deadline inside the same gate lock as the actual transfer.
+	const int rc = hes_fan_trial_write_allowed(&fanTrialGate, nowMs(), block, reg, value, 1U) ?
+	    baldur_spmi_write8(bus, ppid, reg, value) : HES_SPMI_EACCES;
+	IOLockUnlock(fanTrialLock);
+	return rc;
+}
+
+int fanTrialWrite16(void *, hes_fan_hw_block block, uint8_t reg, uint16_t value)
+{
+	uint32_t bus = 0U, ppid = 0U;
+	if (!hes_fan_hw_endpoint(block, &bus, &ppid)) return HES_SPMI_EINVAL;
+	IOLockLock(fanTrialLock);
+	const int rc = hes_fan_trial_write_allowed(&fanTrialGate, nowMs(), block, reg, value, 2U) ?
+	    baldur_spmi_write16le(bus, ppid, reg, value) : HES_SPMI_EACCES;
+	IOLockUnlock(fanTrialLock);
+	return rc;
+}
+
+const hes_fan_hw_io fanTrialIo = { nullptr, fanTrialOwner, fanTrialRead, fanTrialWrite, fanTrialWrite16 };
+
+bool fanTrialDue(uint32_t delay)
+{
+	IOLockLock(fanTrialLock);
+	const bool due = hes_fan_trial_due(&fanTrialGate, nowMs(), delay);
+	IOLockUnlock(fanTrialLock);
+	return due;
+}
+
+bool fanTrialStop(const char *label)
+{
+	IOLockLock(fanTrialLock);
+	hes_fan_trial_close(&fanTrialGate);
+	IOLockUnlock(fanTrialLock);
+	hes_fan_hw_stop_result stop = {};
+	const int rc = hes_fan_hw_stop(&fanTrialIo, &stop);
+	printf("HES POWER: fan one-shot %s stop rc=%d verified=0x%x output=%u\n",
+	       label, rc, stop.verified, static_cast<unsigned>(stop.output));
+	// Readback, even after a timeout, determines confirmation of output-off.
+	return stop.verified == HES_FAN_STOP_ALL;
+}
+
+void fanTrialWatchdog(void *, wait_result_t)
+{
+	__atomic_store_n(&fanTrialWatchdogReady, 1U, __ATOMIC_RELEASE);
+	while (!__atomic_load_n(&fanTrialArmed, __ATOMIC_ACQUIRE) &&
+	       !__atomic_load_n(&fanTrialDone, __ATOMIC_ACQUIRE)) IOSleep(10);
+	while (!__atomic_load_n(&fanTrialDone, __ATOMIC_ACQUIRE)) {
+		if (fanTrialDue(HES_FAN_TRIAL_BACKUP_MS)) {
+			(void)fanTrialStop("backup");
+			__atomic_store_n(&fanTrialDone, 1U, __ATOMIC_RELEASE);
+			break;
+		}
+		IOSleep(20);
+	}
+	thread_terminate(current_thread());
+}
+
+void runFanTrial()
+{
+	// Separate opt-in mode: no thermal curve, duty escalation, or auto-retry.
+	if (!fanTrialCensusOK || fanTestPct != HES_FAN_TRIAL_PCT || fanPpr != 2U ||
+	    !baldur_spmi_write8 || !baldur_spmi_write16le || fan.thermal_fault ||
+	    baldur_cpu_temp_dc() >= 650 || baldur_cpu_temp_dc() < -400) {
+		printf("HES POWER: fan one-shot refused: census/arguments/temperature/transport\n");
+		return;
+	}
+	fanTrialLock = IOLockAlloc();
+	if (!fanTrialLock) return;
+	thread_t guard = THREAD_NULL;
+	if (kernel_thread_start(&fanTrialWatchdog, nullptr, &guard) != KERN_SUCCESS) {
+		printf("HES POWER: fan one-shot refused: backup worker unavailable\n");
+		return;
+	}
+	thread_deallocate(guard);
+	const uint64_t waitStarted = nowMs();
+	while (!__atomic_load_n(&fanTrialWatchdogReady, __ATOMIC_ACQUIRE) && nowMs() - waitStarted < 1000U)
+		IOSleep(10);
+	IOLockLock(fanTrialLock);
+	const bool opened = __atomic_load_n(&fanTrialWatchdogReady, __ATOMIC_ACQUIRE) &&
+	    hes_fan_trial_begin(&fanTrialGate, nowMs());
+	IOLockUnlock(fanTrialLock);
+	if (!opened) {
+		__atomic_store_n(&fanTrialDone, 1U, __ATOMIC_RELEASE);
+		printf("HES POWER: fan one-shot refused: backup handshake/gate\n");
+		return;
+	}
+	__atomic_store_n(&fanTrialArmed, 1U, __ATOMIC_RELEASE);
+	printf("HES POWER: fan one-shot begin pct=30 window_ms=5000 backup_ms=7000\n");
+	hes_fan_hw_state state = {};
+	int rc = hes_fan_hw_candidate_prepare(&fanTrialIo, &state);
+	if (rc == 0) rc = hes_fan_hw_candidate_apply(&fanTrialIo, &state, HES_FAN_TRIAL_PCT);
+	printf("HES POWER: fan one-shot apply rc=%d recovery=%d output=%u\n",
+	       rc, state.recovery_error, static_cast<unsigned>(state.output));
+	// Leave time for one 200-ms FG window and the 100-ms inter-sample sleep.
+	while (rc == 0 && !fanTrialDue(HES_FAN_TRIAL_RUN_MS - 300U)) {
+		uint64_t endMs = 0U;
+		uint32_t elapsedMs = 0U, rpm = 0U;
+		unsigned samples = 0U;
+		const uint32_t edges = sampleFgEdges(200U, &endMs, &samples, &elapsedMs);
+		const bool valid = samples >= 2U && elapsedMs > 0U &&
+		    hes_fan_rpm(edges, elapsedMs, fanPpr, &rpm);
+		printf("HES POWER: fan one-shot FG valid=%d edges=%u samples=%u elapsed_ms=%u rpm=%u\n",
+		       valid ? 1 : 0, edges, samples, elapsedMs, rpm);
+		if (!valid || rpm > HES_FAN_RPM_UPPER_BOUND) break;
+		sweep(false);
+		if (fan.thermal_fault || baldur_cpu_temp_dc() >= 650) break;
+		IOSleep(100);
+	}
+	if (fanTrialStop("primary")) __atomic_store_n(&fanTrialDone, 1U, __ATOMIC_RELEASE);
+	// A failed primary readback leaves the separate seven-second worker armed.
+}
+
 void battery(const hes_power_poll &poll)
 {
 	const int32_t *v = poll.raw;
@@ -549,6 +704,8 @@ void worker(void *, wait_result_t)
 	uint64_t next = nowMs() + sweepMs, retry = 0, expiry = 0;
 	unsigned scans = 1;
 	unsigned reports = 0;
+	const uint64_t trialAt = nowMs() + 60000U;
+	bool trialAttempted = false;
 	for (;;) {
 		const uint64_t now = nowMs();
 		if (now >= next) {
@@ -617,6 +774,12 @@ void worker(void *, wait_result_t)
 				}
 			}
 		}
+		if (fanLevel == 3U && !trialAttempted && now >= trialAt) {
+			trialAttempted = true;
+			sweep(true);
+			runFanTrial();
+			continue;
+		}
 		if (active && soccpMapped) {
 			IOSleep(initialized ? 20 : 1000);
 		} else {
@@ -637,7 +800,7 @@ extern "C" void baldur_platform_ipc_start(void)
 	(void)PE_parse_boot_argn("hes-fan-ppr", &fanPpr, sizeof(fanPpr));
 	(void)PE_parse_boot_argn("hes-fan-test-pct", &fanTestPct, sizeof(fanTestPct));
 	(void)PE_parse_boot_argn("hes-usb-host", &usbHostWanted, sizeof(usbHostWanted));
-	if (fanLevel > 2U)
+	if (fanLevel > 3U)
 		fanLevel = 0U;
 	if (fanPpr == 0U || fanPpr > 16U)
 		fanPpr = 2U;

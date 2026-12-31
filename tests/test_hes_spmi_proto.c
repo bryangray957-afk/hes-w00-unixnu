@@ -416,6 +416,43 @@ static void test_fan_pwm_readback(void)
 		assert(hes_pmic_pwm_build_25khz(0x13U, 0x0BU, pct, seq, 7U) == 0U);
 }
 
+static void test_cached_channel_recheck(void)
+{
+	struct fake_arb f = make_v8_arb();
+	const struct hes_spmi_mmio io = { &f, fake_rd, fake_wr };
+	struct hes_spmi_info info;
+	struct hes_spmi_channel ch;
+	assert(!hes_spmi_probe(&io, &info));
+	assert(!hes_spmi_check_channel(&io, &info, 0U, HES_SPMI_PON_PPID, 2U, true, &ch));
+	assert(ch.apid == 2U && ch.local_apid == 2U && ch.owner == 0U);
+	f.owner0[2] = 1U;
+	assert(hes_spmi_check_channel(&io, &info, 0U, HES_SPMI_PON_PPID, 2U, true, &ch) == HES_SPMI_EACCES);
+	assert(!hes_spmi_check_channel(&io, &info, 0U, HES_SPMI_PON_PPID, 2U, false, &ch));
+	assert(ch.owner == 1U);
+	f.owner0[2] = 0U;
+	f.map[2] = HES_SPMI_FLASH_PPID;
+	assert(hes_spmi_check_channel(&io, &info, 0U, HES_SPMI_PON_PPID, 2U, true, &ch) == HES_SPMI_ENOENT);
+	f.map[2] = 0U;
+	assert(hes_spmi_check_channel(&io, &info, 0U, 0U, 2U, true, &ch) == HES_SPMI_ENOENT);
+	assert(!hes_spmi_check_channel(&io, &info, 1U, HES_SPMI_FAN_PWR_GPIO_PPID, 12U, true, &ch));
+	assert(ch.local_apid == 2U && ch.apid == 12U && ch.owner == 0U);
+	f.owner1[2] = 5U;
+	assert(hes_spmi_check_channel(&io, &info, 1U, HES_SPMI_FAN_PWR_GPIO_PPID, 12U, true, &ch) == HES_SPMI_EACCES);
+	assert(hes_spmi_check_channel(&io, &info, 0U, 1U, 10U, false, &ch) == HES_SPMI_ERANGE);
+	assert(hes_spmi_check_channel(&io, &info, 1U, 1U, 9U, false, &ch) == HES_SPMI_ERANGE);
+	assert(hes_spmi_check_channel(&io, &info, 1U, 1U, 16U, false, &ch) == HES_SPMI_ERANGE);
+	assert(hes_spmi_check_channel(NULL, &info, 0U, 1U, 2U, false, &ch) == HES_SPMI_EINVAL);
+	assert(hes_spmi_check_channel(&io, NULL, 0U, 1U, 2U, false, &ch) == HES_SPMI_EINVAL);
+	assert(hes_spmi_check_channel(&io, &info, 2U, 1U, 2U, false, &ch) == HES_SPMI_EINVAL);
+	assert(hes_spmi_check_channel(&io, &info, 0U, 0x2000U, 2U, false, &ch) == HES_SPMI_EINVAL);
+	assert(hes_spmi_check_channel(&io, &info, 0U, 1U, 2U, false, NULL) == HES_SPMI_EINVAL);
+	info.is_v8 = false;
+	assert(hes_spmi_check_channel(&io, &info, 1U, 1U, 12U, false, &ch) == HES_SPMI_ENOENT);
+	info.is_v8 = true; info.bus1_count = HES_SPMI_MAX_APIDS;
+	assert(hes_spmi_check_channel(&io, &info, 1U, 1U, 12U, false, &ch) == HES_SPMI_ERANGE);
+	assert(!f.obs_writes && !f.chnl_writes && !f.wdata_writes);
+}
+
 int main(void)
 {
 	test_probe();
@@ -423,6 +460,7 @@ int main(void)
 	test_contiguous_write16();
 	test_gpio_and_pwm();
 	test_fan_pwm_readback();
+	test_cached_channel_recheck();
 	puts("test_hes_spmi_proto: all tests passed");
 	return 0;
 }

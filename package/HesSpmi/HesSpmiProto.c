@@ -99,6 +99,29 @@ int hes_spmi_find_channel(const struct hes_spmi_mmio *io,
 	return HES_SPMI_OK;
 }
 
+int hes_spmi_check_channel(const struct hes_spmi_mmio *io,
+                           const struct hes_spmi_info *info,
+                           uint32_t bus, uint32_t ppid, uint32_t apid,
+                           bool require_ee0, struct hes_spmi_channel *out)
+{
+	if (!io || !io->read32 || !info || !out || bus > 1U ||
+	    info->ppid_mask == 0U || ppid > info->ppid_mask) return HES_SPMI_EINVAL;
+	if (bus == 1U && (!info->is_v8 || info->bus1_count == 0U)) return HES_SPMI_ENOENT;
+	const uint32_t start = bus == 1U ? info->bus0_count : 0U;
+	const uint32_t count = bus == 1U ? info->bus1_count : info->bus0_count;
+	if (count == 0U || start > HES_SPMI_MAX_APIDS || count > HES_SPMI_MAX_APIDS - start ||
+	    (uint64_t)(start + count) * 4U > HES_SPMI_CHNL_MAP_SIZE ||
+	    (uint64_t)count * 4U > HES_SPMI_OWNER_SIZE ||
+	    apid < start || apid - start >= count) return HES_SPMI_ERANGE;
+	const uint32_t map = io->read32(io->ctx, HES_SPMI_RGN_MAP, apid * 4U);
+	if (map == 0U || (map & info->ppid_mask) != ppid) return HES_SPMI_ENOENT;
+	const enum hes_spmi_region rgn = bus == 1U ? HES_SPMI_RGN_OWNER1 : HES_SPMI_RGN_OWNER0;
+	const uint32_t owner = io->read32(io->ctx, rgn, (apid - start) * 4U) & 7U;
+	if (require_ee0 && owner != HES_SPMI_OWNER_EE0) return HES_SPMI_EACCES;
+	*out = (struct hes_spmi_channel){ apid, apid - start, owner };
+	return HES_SPMI_OK;
+}
+
 static bool ch_offset(uint32_t apid, uint32_t stride, uint64_t rgn_size, uint32_t *off_out)
 {
 	if (stride < 0x20U)

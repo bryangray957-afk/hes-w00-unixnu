@@ -432,6 +432,19 @@ def daily_check_args(base_str: str) -> str:
     return replace_tokens(base_str, overrides, drop=frozenset({"stderr-log"}))
 
 
+def fan_trial_args(base_str: str) -> str:
+    overrides = {"hes-touch": "3", "hes-touch-wake": "0", "hes-usb-cdc": "2",
+                 "hes-power": "1", "hes-fan": "3", "hes-fan-test-pct": "30"}
+    keys = {t.split("=", 1)[0] for t in base_str.split()}
+    for key in ("hes-usb-host", "hes-batt-ocv", "hes-pwr-sleep", "hes-wifi", "hes-bt",
+                "hes-haptics", "hes-audio-probe", "hes-camera", "hes-flash"):
+        if key in keys:
+            overrides[key] = "0"
+    if "hes-fan-ppr" in keys:
+        overrides["hes-fan-ppr"] = "2"
+    return replace_tokens(base_str, overrides, drop=frozenset({"stderr-log"}))
+
+
 def validate_kernel_menu(toml_text: str) -> tuple[int, str, int]:
     parsed = tomllib.loads(toml_text)
     entries = parsed.get("entry", [])
@@ -479,10 +492,11 @@ def main() -> int:
     ap.add_argument("--stage4b", action="store_true", help="Emit Stage 4B DPU 13.0 240Hz menu (portrait zero-copy, landscape, 120Hz safe, GOP fallback)")
     ap.add_argument("--stage4c", action="store_true", help="Emit Stage 4C.2 touch and power bring-up menu")
     ap.add_argument("--daily-check", action="store_true", help="With --stage4c, add Host + OCV + display off/on joint acceptance (fan read-only)")
+    ap.add_argument("--fan-trial", action="store_true", help="With --stage4c, add an explicit 30-percent, about-five-second fan one-shot after 60 seconds (CDC on)")
     ap.add_argument(
         "--default-entry",
         default="xnu",
-        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240", "xnu-p1", "xnu-p2", "xnu-p3", "xnu-p3o", "xnu-s1", "xnu-f1", "xnu-f2", "xnu-u1", "xnu-u2", "xnu-u3", "xnu-u3c", "xnu-a1", "xnu-a3", "xnu-w1", "xnu-w3", "xnu-c1", "xnu-c3", "xnu-daily-check"],
+        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240", "xnu-p1", "xnu-p2", "xnu-p3", "xnu-p3o", "xnu-s1", "xnu-f1", "xnu-f2", "xnu-f3", "xnu-u1", "xnu-u2", "xnu-u3", "xnu-u3c", "xnu-a1", "xnu-a3", "xnu-w1", "xnu-w3", "xnu-c1", "xnu-c3", "xnu-daily-check"],
         help="Default menu entry ID",
     )
     ap.add_argument("--out-name", default="hes-chain-m4-kernel.efi", help="Output EFI filename under --out-dir")
@@ -497,6 +511,10 @@ def main() -> int:
         raise SystemExit("ERROR: --daily-check requires --stage4c and --kernel")
     if args.default_entry == "xnu-daily-check" and not args.daily_check:
         raise SystemExit("ERROR: xnu-daily-check requires --daily-check")
+    if args.fan_trial and (not args.stage4c or not args.kernel):
+        raise SystemExit("ERROR: --fan-trial requires --stage4c and --kernel")
+    if args.default_entry == "xnu-f3" and not args.fan_trial:
+        raise SystemExit("ERROR: xnu-f3 requires --fan-trial")
 
     chip_id = args.unique_chip_id.strip() or os.environ.get("UNIXNU_UNIQUE_CHIP_ID", "").strip()
     if not chip_id:
@@ -692,6 +710,18 @@ def main() -> int:
                 'path = "Payloads/kernel.macho"',
                 *initrd_line,
                 f'args = "{ea}"',
+                "",
+            ])
+        if args.fan_trial:
+            trial_args = fan_trial_args(t3_args)
+            stage4c2_entries.extend([
+                "[[entry]]",
+                'id = "xnu-f3"',
+                'title = "Fan One-Shot: 30 Percent for About 5s after 60s (CDC On)"',
+                'type = "xnu"',
+                'path = "Payloads/kernel.macho"',
+                *initrd_line,
+                f'args = "{trial_args}"',
                 "",
             ])
         if args.daily_check:

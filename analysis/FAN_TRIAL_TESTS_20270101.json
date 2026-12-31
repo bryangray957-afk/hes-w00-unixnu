@@ -1,0 +1,62 @@
+{
+  "verified_local": "2027-01-01T05:36:26+08:00",
+  "scope": "offline tests and portable syntax; full Board build and all hardware behavior remain unverified",
+  "checks": {
+    "fan_trial_sanitized": {
+      "exit_code": 0,
+      "command": "gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage/HesPower -Ipackage/HesSpmi tests/test_hes_fan_hw_proto.c package/HesPower/HesFanHwProto.c package/HesPower/HesFanTrialProto.c package/HesSpmi/HesSpmiProto.c -o /tmp/hes_fan_trial_final && /tmp/hes_fan_trial_final",
+      "output": "fan candidate: 1424 injected I/O failure cases passed\nfan candidate: 56 secondary recovery I/O failure cases passed\nfan independent stop: 100 injected I/O failure cases passed\nfan trial: 189 deadline boundaries and exhaustive closed write gate passed\ntest_hes_fan_hw_proto: all tests passed (simulation only)\n"
+    },
+    "spmi_sanitized": {
+      "exit_code": 0,
+      "command": "gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage/HesSpmi tests/test_hes_spmi_proto.c package/HesSpmi/HesSpmiProto.c -o /tmp/hes_spmi_trial && /tmp/hes_spmi_trial",
+      "output": "test_hes_spmi_proto: all tests passed\n"
+    },
+    "power_sanitized": {
+      "exit_code": 0,
+      "command": "gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -DHES_TEST_SOCCP -Ipackage/HesPower tests/test_hes_power_proto.c package/HesPower/HesPowerProto.c package/HesPower/HesFanProto.c package/HesPower/HesSoccpGlink.c package/HesPower/HesBatteryOcv.c package/HesPower/HesSleepProto.c package/HesPower/HesAdspBattProto.c -o /tmp/hes_power_trial && /tmp/hes_power_trial",
+      "output": "HES-W00 OCV tests passed\nHES-W00 sleep policy tests passed\nHES-W00 ADSP battery tests passed\nHES-W00 power, TSENS and fan tests passed\n"
+    },
+    "arm64_c": {
+      "exit_code": 0,
+      "command": "clang -target aarch64-none-elf -std=c11 -Wall -Wextra -Werror -ffreestanding -fsyntax-only -Ipackage/HesPower -Ipackage/HesSpmi package/HesPower/HesFanHwProto.c package/HesPower/HesFanTrialProto.c package/HesSpmi/HesSpmiProto.c",
+      "output": ""
+    },
+    "cpp17_public_headers": {
+      "exit_code": 0,
+      "command": "clang++ -x c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Ipackage/HesPower -Ipackage/HesSpmi package/HesPower/HesFanHwProto.h package/HesPower/HesFanTrialProto.h package/HesSpmi/HesSpmiProto.h",
+      "output": ""
+    },
+    "menus_wsl": {
+      "exit_code": 0,
+      "command": "python3 -m unittest discover -s tests -p test_hes_ram_menu.py -v",
+      "output": "test_all_stage_modes_generate_valid_defaults (test_hes_ram_menu.MenuTests.test_all_stage_modes_generate_valid_defaults) ... ok\ntest_command_line_byte_limit (test_hes_ram_menu.MenuTests.test_command_line_byte_limit) ... ok\ntest_conflicting_experiments_are_neutralized (test_hes_ram_menu.MenuTests.test_conflicting_experiments_are_neutralized) ... ok\ntest_fan_trial_entry_is_opt_in (test_hes_ram_menu.MenuTests.test_fan_trial_entry_is_opt_in) ... ok\ntest_fan_trial_neutralizes_other_experiments (test_hes_ram_menu.MenuTests.test_fan_trial_neutralizes_other_experiments) ... ok\ntest_fan_trial_requirements_before_build (test_hes_ram_menu.MenuTests.test_fan_trial_requirements_before_build) ... ok\ntest_joint_entry_and_existing_entries (test_hes_ram_menu.MenuTests.test_joint_entry_and_existing_entries) ... ok\ntest_joint_flag_requirements_before_build (test_hes_ram_menu.MenuTests.test_joint_flag_requirements_before_build) ... ok\ntest_missing_default_and_duplicate_ids_rejected (test_hes_ram_menu.MenuTests.test_missing_default_and_duplicate_ids_rejected) ... ok\ntest_no_joint_entry_without_flag (test_hes_ram_menu.MenuTests.test_no_joint_entry_without_flag) ... ok\ntest_storage_and_unknown_options_preserved (test_hes_ram_menu.MenuTests.test_storage_and_unknown_options_preserved) ... ok\n\n----------------------------------------------------------------------\nRan 11 tests in 0.086s\n\nOK\n"
+    }
+  },
+  "one_shot_pct": 30,
+  "software_window_ms": 5000,
+  "backup_ms": 7000,
+  "primary_fault_cases": 1424,
+  "recovery_fault_cases": 56,
+  "stop_fault_cases": 100,
+  "deadline_boundaries": 189,
+  "menu_tests": 11,
+  "trial_argument_bytes": 994,
+  "files_sha256": {
+    "package/HesPower/HesFanHwProto.c": "7f22e36792fc9e375945391de118ca6d9432326c749d28097575484695f06aee",
+    "package/HesPower/HesFanHwProto.h": "e9508c3d8157f85b33bc1b1607bee1da5231bd5385018107251347ce7ec29e13",
+    "package/HesPower/HesFanTrialProto.c": "c3148af688dc82c3e621629aa8d8fea960603b108861523d98d8518e2dd9796c",
+    "package/HesPower/HesFanTrialProto.h": "99ed2bc0773d3991aa52fff1a35ef90fbf38ba2c34705f038f96b22cb6e7d0c0",
+    "package/HesPower/HesPowerBoard.cpp": "25bdfb6c214ef9a21ae33071d378915698c9b12259b5a78f1d969bd6e81e53ac",
+    "package/HesSpmi/HesSpmiProto.c": "62a29b6f41dcf94d9a604a5f514e0a6fd757b28537e436daa63df90c8a53a078",
+    "package/HesSpmi/HesSpmiProto.h": "d33f136c5a52341ec64fdfe1b3b87dec7a1c3803f2f0db68a90412bca345381d",
+    "package/HesSpmi/HesSpmiBoard.cpp": "4055cd0d4ab587ea5e03e45ab19d45abfdeac6347b46fb678ee9d2421a0a9388",
+    "tests/test_hes_fan_hw_proto.c": "c39dad8d79f32a07fcc360263e1927ef5cb489c2c3f42ae5d40222e873053d3e",
+    "tests/test_hes_spmi_proto.c": "81797938baefc9900e21ed8bfb2aee56a07d0e95e90891aa51838f9bf5594527",
+    "tests/test_hes_ram_menu.py": "84af9093beaba52696ab166d8ffc0979b947f43753e7ce0a1678a0c3c807091f",
+    "scripts/build-hes-power.py": "786a32ca781bab22d57344fb7e49d98ad24f4bd659eebd38fa2adc06add88ec1",
+    "scripts/pack-m4-ram-chain.py": "58e7b8f1a26f410118947757696480b785c6a085642609fab64cb41b3be4c6f2",
+    ".github/workflows/checks.yml": "8ae3f6bde8e321af327ce4fa33d1701eeae909337aa96e025bdb284e915b8dcf"
+  },
+  "device_operations": false
+}

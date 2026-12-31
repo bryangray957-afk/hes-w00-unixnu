@@ -288,3 +288,68 @@ int hes_fan_hw_candidate_apply(const struct hes_fan_hw_io *io, struct hes_fan_hw
 	state->recovery_error = 0;
 	return 0;
 }
+
+static int stop_identity(const struct hes_fan_hw_io *io, enum hes_fan_hw_block block)
+{
+	uint32_t owner = 0xFFU;
+	uint8_t type = 0U, sub = 0U, analogue = 0xFFU;
+	const uint8_t expected_type = block == HES_FAN_HW_PWM ? 0x13U : 0x10U;
+	const uint8_t expected_sub = block == HES_FAN_HW_PWM ? 0x0BU :
+	                             (block == HES_FAN_HW_PWM_GPIO ? 0x13U : 0x12U);
+	int rc = io->owner(io->ctx, block, &owner);
+	if (rc == 0) rc = io->read8(io->ctx, block, 4U, &type);
+	if (rc == 0) rc = io->read8(io->ctx, block, 5U, &sub);
+	if (rc != 0) return rc;
+	if (owner != HES_SPMI_OWNER_EE0 || type != expected_type || sub != expected_sub)
+		return HES_SPMI_EACCES;
+	if (block != HES_FAN_HW_PWM) {
+		rc = io->read8(io->ctx, block, 0x4AU, &analogue);
+		if (rc != 0) return rc;
+		if (analogue != 0U) return HES_SPMI_EACCES;
+	}
+	return 0;
+}
+
+static void stop_error(struct hes_fan_hw_stop_result *result, int error)
+{
+	if (error != 0 && result->error == 0) result->error = error;
+}
+
+int hes_fan_hw_stop(const struct hes_fan_hw_io *io, struct hes_fan_hw_stop_result *result)
+{
+	if (!result) return HES_SPMI_EINVAL;
+	*result = (struct hes_fan_hw_stop_result){ 0U, 0, HES_FAN_HW_UNKNOWN };
+	if (!io || !io->owner || !io->read8 || !io->write8) {
+		result->error = HES_SPMI_EINVAL;
+		return result->error;
+	}
+	const enum hes_fan_hw_block outputs[] = { HES_FAN_HW_POWER_GPIO, HES_FAN_HW_PWM_GPIO };
+	const uint8_t values[] = { 0U, 2U };
+	for (unsigned i = 0U; i < 2U; ++i) {
+		const int identity = stop_identity(io, outputs[i]);
+		stop_error(result, identity);
+		if (identity != 0) continue;
+		/* An error/timeout may still have applied; read back independently. */
+		stop_error(result, io->write8(io->ctx, outputs[i], 0x44U, values[i]));
+		const int rc = expect(io, outputs[i], 0x44U, values[i]);
+		stop_error(result, rc);
+		if (rc == 0) result->verified |= i == 0U ? HES_FAN_STOP_POWER : HES_FAN_STOP_PWM_GPIO;
+	}
+	const int identity = stop_identity(io, HES_FAN_HW_PWM);
+	stop_error(result, identity);
+	if (identity == 0) {
+		/* Do not short circuit any shutdown stage, including final bit clear. */
+		stop_error(result, pwm_glitch_window(io, true));
+		stop_error(result, io->write8(io->ctx, HES_FAN_HW_PWM, 0x46U, 0x24U));
+		stop_error(result, io->write8(io->ctx, HES_FAN_HW_PWM, 0x47U, 1U));
+		stop_error(result, pwm_glitch_window(io, false));
+		int rc = check_pwm_enable(io, false);
+		stop_error(result, rc);
+		if (rc == 0) result->verified |= HES_FAN_STOP_PWM;
+		rc = expect(io, HES_FAN_HW_PWM, 0x43U, 0U);
+		stop_error(result, rc);
+		if (rc == 0) result->verified |= HES_FAN_STOP_GLITCH;
+	}
+	if (result->verified == HES_FAN_STOP_ALL) result->output = HES_FAN_HW_STOPPED;
+	return result->error;
+}

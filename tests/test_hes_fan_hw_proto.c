@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "HesFanHwProto.h"
+#include "HesFanTrialProto.h"
 #include "HesSpmiProto.h"
 
 enum operation { OWNER, READ, WRITE, WRITE16 };
@@ -417,6 +418,163 @@ static void test_recovery_failures_and_enable_readback(void)
 	printf("fan candidate: %u secondary recovery I/O failure cases passed\n", cases);
 }
 
+static void only_stop_writes(const struct fake *f)
+{
+	for (unsigned i = 0; i < f->calls; ++i) {
+		const struct event e = f->trace[i];
+		assert(e.block != HES_FAN_HW_FG_GPIO && e.op != WRITE16);
+		if (e.op != WRITE) continue;
+		if (e.block == HES_FAN_HW_POWER_GPIO) assert(e.reg == 0x44U && e.value == 0U);
+		else if (e.block == HES_FAN_HW_PWM_GPIO) assert(e.reg == 0x44U && e.value == 2U);
+		else assert((e.reg == 0x43U && (e.value == 0U || e.value == 0x20U)) ||
+		            (e.reg == 0x46U && e.value == 0x24U) || (e.reg == 0x47U && e.value == 1U));
+	}
+}
+
+static void test_independent_stop(void)
+{
+	unsigned cases = 0U;
+	for (unsigned model = 0; model < 2U; ++model) {
+		struct fake baseline = inherited(true);
+		baseline.retain_ctrl_bits = model != 0U;
+		/* A broken FG must not prevent shutdown of the output peripherals. */
+		baseline.owners[HES_FAN_HW_FG_GPIO] = 99U;
+		baseline.regs[HES_FAN_HW_FG_GPIO][4] = 0xFFU;
+		struct hes_fan_hw_io io = io_for(&baseline);
+		io.write16le = NULL;
+		struct hes_fan_hw_stop_result result;
+		assert(!hes_fan_hw_stop(&io, &result));
+		assert(result.verified == HES_FAN_STOP_ALL && result.output == HES_FAN_HW_STOPPED);
+		off(&baseline); only_stop_writes(&baseline);
+		for (unsigned fail = 1U; fail <= baseline.calls; ++fail)
+		for (unsigned applied = 0U; applied < 2U; ++applied) {
+			struct fake f = inherited(true);
+			f.retain_ctrl_bits = model != 0U;
+			f.fail_at = fail; f.failed_write_applies = applied != 0U;
+			io = io_for(&f);
+			assert(hes_fan_hw_stop(&io, &result) == HES_SPMI_ETIMEDOUT);
+			assert((result.output == HES_FAN_HW_STOPPED) == (result.verified == HES_FAN_STOP_ALL));
+			only_stop_writes(&f);
+			if (result.output == HES_FAN_HW_STOPPED) off(&f);
+			const enum hes_fan_hw_block failed = baseline.trace[fail - 1U].block;
+			if (failed != HES_FAN_HW_POWER_GPIO) assert(find_write(&f, HES_FAN_HW_POWER_GPIO, 0x44U, 0U));
+			if (failed != HES_FAN_HW_PWM_GPIO) assert(find_write(&f, HES_FAN_HW_PWM_GPIO, 0x44U, 2U));
+			if (failed != HES_FAN_HW_PWM) assert(find_write(&f, HES_FAN_HW_PWM, 0x46U, 0x24U));
+			++cases;
+		}
+	}
+	const enum hes_fan_hw_block outputs[] = { HES_FAN_HW_POWER_GPIO, HES_FAN_HW_PWM_GPIO, HES_FAN_HW_PWM };
+	for (unsigned b = 0; b < 3U; ++b)
+	for (unsigned field = 0; field < (b == 2U ? 3U : 4U); ++field) {
+		struct fake f = inherited(true);
+		const enum hes_fan_hw_block block = outputs[b];
+		if (field == 0U) f.owners[block] = 1U;
+		else f.regs[block][field == 1U ? 4U : (field == 2U ? 5U : 0x4AU)] ^= 1U;
+		struct hes_fan_hw_io io = io_for(&f);
+		struct hes_fan_hw_stop_result result;
+		assert(hes_fan_hw_stop(&io, &result) == HES_SPMI_EACCES);
+		assert(result.output == HES_FAN_HW_UNKNOWN);
+		for (unsigned i = 0; i < f.calls; ++i) assert(f.trace[i].op != WRITE || f.trace[i].block != block);
+		only_stop_writes(&f);
+	}
+	struct hes_fan_hw_stop_result result;
+	assert(hes_fan_hw_stop(NULL, &result) == HES_SPMI_EINVAL);
+	assert(result.output == HES_FAN_HW_UNKNOWN && !result.verified);
+	printf("fan independent stop: %u injected I/O failure cases passed\n", cases);
+}
+
+struct guarded {
+	struct fake f;
+	struct hes_fan_trial_gate gate;
+	uint64_t now;
+	unsigned expire_at, denied;
+};
+
+static void advance(struct guarded *g)
+{
+	if (g->expire_at && g->f.calls + 1U >= g->expire_at) g->now = g->gate.started_ms + HES_FAN_TRIAL_RUN_MS;
+}
+
+static int guarded_owner(void *ctx, enum hes_fan_hw_block b, uint32_t *out)
+{
+	struct guarded *g = ctx; advance(g); return owner(&g->f, b, out);
+}
+
+static int guarded_read(void *ctx, enum hes_fan_hw_block b, uint8_t reg, uint8_t *out)
+{
+	struct guarded *g = ctx; advance(g); return read8(&g->f, b, reg, out);
+}
+
+static int guarded_write(void *ctx, enum hes_fan_hw_block b, uint8_t reg, uint8_t value)
+{
+	struct guarded *g = ctx; advance(g);
+	if (!hes_fan_trial_write_allowed(&g->gate, g->now, b, reg, value, 1U)) {
+		++g->denied; return HES_SPMI_EACCES;
+	}
+	return write8(&g->f, b, reg, value);
+}
+
+static int guarded_wide(void *ctx, enum hes_fan_hw_block b, uint8_t reg, uint16_t value)
+{
+	struct guarded *g = ctx; advance(g);
+	if (!hes_fan_trial_write_allowed(&g->gate, g->now, b, reg, value, 2U)) {
+		++g->denied; return HES_SPMI_EACCES;
+	}
+	return write16le(&g->f, b, reg, value);
+}
+
+static unsigned guarded_cycle(unsigned expire_at)
+{
+	struct guarded g = { .f = inherited(false), .now = 100U, .expire_at = expire_at };
+	assert(hes_fan_trial_begin(&g.gate, g.now));
+	const struct hes_fan_hw_io io = { &g, guarded_owner, guarded_read, guarded_write, guarded_wide };
+	struct hes_fan_hw_state state;
+	int rc = hes_fan_hw_candidate_prepare(&io, &state);
+	if (!rc) rc = hes_fan_hw_candidate_apply(&io, &state, HES_FAN_TRIAL_PCT);
+	if (!expire_at) assert(!rc && !g.denied && state.output == HES_FAN_HW_RUNNING);
+	const unsigned calls = g.f.calls;
+	hes_fan_trial_close(&g.gate);
+	struct hes_fan_hw_stop_result result;
+	assert(!hes_fan_hw_stop(&io, &result));
+	assert(result.verified == HES_FAN_STOP_ALL);
+	off(&g.f);
+	assert(!hes_fan_trial_begin(&g.gate, 1U));
+	assert(!hes_fan_trial_write_allowed(&g.gate, 100U, HES_FAN_HW_PWM, 0x46U, 0xA4U, 1U));
+	return calls;
+}
+
+static void test_trial_deadlines(void)
+{
+	const unsigned calls = guarded_cycle(0U);
+	for (unsigned at = 1U; at <= calls + 1U; ++at) (void)guarded_cycle(at);
+	struct hes_fan_trial_gate gate = { 0 };
+	assert(!hes_fan_trial_write_allowed(&gate, 0U, HES_FAN_HW_POWER_GPIO, 0x44U, 0U, 1U));
+	assert(hes_fan_trial_begin(&gate, 100U));
+	assert(!hes_fan_trial_begin(&gate, 200U));
+	assert(!hes_fan_trial_due(&gate, 5099U, HES_FAN_TRIAL_RUN_MS));
+	assert(hes_fan_trial_due(&gate, 5100U, HES_FAN_TRIAL_RUN_MS));
+	assert(!hes_fan_trial_due(&gate, 7099U, HES_FAN_TRIAL_BACKUP_MS));
+	assert(hes_fan_trial_due(&gate, 7100U, HES_FAN_TRIAL_BACKUP_MS));
+	for (unsigned value = 0U; value <= 0xFFFFU; ++value)
+		assert(hes_fan_trial_write_allowed(&gate, 100U, HES_FAN_HW_PWM, 0x44U, (uint16_t)value, 2U) ==
+		       (value == HES_FAN_TRIAL_COUNT));
+	for (unsigned b = 0; b < HES_FAN_HW_BLOCKS; ++b)
+	for (unsigned reg = 0; reg < 256U; ++reg)
+	for (unsigned value = 0; value < 256U; ++value) {
+		const bool expected = (b == HES_FAN_HW_POWER_GPIO && reg == 0x44U && value == 0U) ||
+		    (b == HES_FAN_HW_PWM_GPIO && reg == 0x44U && value == 2U) ||
+		    (b == HES_FAN_HW_PWM && ((reg == 0x43U && (value == 0U || value == 0x20U)) ||
+		                            (reg == 0x46U && value == 0x24U) || (reg == 0x47U && value == 1U)));
+		assert(hes_fan_trial_write_allowed(&gate, 5100U, (enum hes_fan_hw_block)b,
+		                                  (uint8_t)reg, (uint16_t)value, 1U) == expected);
+	}
+	struct hes_fan_trial_gate backwards = { 0 };
+	assert(hes_fan_trial_begin(&backwards, 100U));
+	assert(!hes_fan_trial_write_allowed(&backwards, 99U, HES_FAN_HW_PWM, 0x46U, 0xA4U, 1U));
+	assert(!hes_fan_trial_write_allowed(&backwards, 101U, HES_FAN_HW_PWM, 0x46U, 0xA4U, 1U));
+	printf("fan trial: %u deadline boundaries and exhaustive closed write gate passed\n", calls + 1U);
+}
+
 int main(void)
 {
 	test_identity_and_arguments();
@@ -424,6 +582,8 @@ int main(void)
 	test_every_io_failure();
 	test_readback_and_failed_recovery();
 	test_recovery_failures_and_enable_readback();
+	test_independent_stop();
+	test_trial_deadlines();
 	puts("test_hes_fan_hw_proto: all tests passed (simulation only)");
 	return 0;
 }

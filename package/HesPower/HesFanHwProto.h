@@ -9,7 +9,8 @@
 extern "C" {
 #endif
 
-/* HES-W00 candidate only: host-tested, not connected to board writes.
+/* HES-W00 candidate only: host-tested; Board writes require a separate opt-in
+ * one-shot gate. Automatic type13 fan policy remains disconnected.
  * Callbacks must provide exclusive access, bounded I/O, and real readback.
  * Identification is evidence of layout, never permission to drive hardware. */
 enum hes_fan_hw_block {
@@ -59,6 +60,21 @@ bool hes_fan_hw_candidate_count(uint32_t pct, uint8_t *count);
 int hes_fan_hw_candidate_prepare(const struct hes_fan_hw_io *io, struct hes_fan_hw_state *state);
 int hes_fan_hw_candidate_apply(const struct hes_fan_hw_io *io, struct hes_fan_hw_state *state,
                               uint32_t pct);
+
+/* Independent shutdown: a fault in FG or one output must not prevent an
+ * attempt to stop the other verified outputs. No configuration or enable
+ * writes are issued. All fields require real readback before STOPPED. */
+#define HES_FAN_STOP_POWER       0x01U
+#define HES_FAN_STOP_PWM_GPIO    0x02U
+#define HES_FAN_STOP_PWM         0x04U
+#define HES_FAN_STOP_GLITCH      0x08U
+#define HES_FAN_STOP_ALL         0x0FU
+struct hes_fan_hw_stop_result {
+	uint32_t verified;
+	int error;
+	enum hes_fan_hw_output output;
+};
+int hes_fan_hw_stop(const struct hes_fan_hw_io *io, struct hes_fan_hw_stop_result *result);
 
 #ifdef __cplusplus
 }

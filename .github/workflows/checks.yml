@@ -91,7 +91,7 @@ jobs:
             package/HesSpmi/HesSpmiProto.c -o /tmp/test_hes_spmi_proto
           /tmp/test_hes_spmi_proto
           gcc $flags -Ipackage/HesPower -Ipackage/HesSpmi tests/test_hes_fan_hw_proto.c \
-            package/HesPower/HesFanHwProto.c package/HesSpmi/HesSpmiProto.c \
+            package/HesPower/HesFanHwProto.c package/HesPower/HesFanTrialProto.c package/HesSpmi/HesSpmiProto.c \
             -o /tmp/test_hes_fan_hw_proto
           /tmp/test_hes_fan_hw_proto
           gcc $flags tests/test_hes_touch_proto.c package/HesTouch/HesTouchProto.c \

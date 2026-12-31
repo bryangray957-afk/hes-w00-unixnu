@@ -189,10 +189,16 @@ CacheEntry *lookupOrResolveLocked(uint32_t bus, uint32_t ppid, bool requireEe0, 
 	}
 	for (CacheEntry &e : gCache) {
 		if (e.valid && e.bus == bus && e.ppid == ppid) {
-			if (requireEe0 && e.owner != HES_SPMI_OWNER_EE0) {
-				*errOut = -EACCES;
+			hes_spmi_channel current = {};
+			const int rc = hes_spmi_check_channel(&kIo, &gInfo, bus, ppid, e.apid, requireEe0, &current);
+			if (rc != HES_SPMI_OK) {
+				e.valid = false;
+				e.rw_verified = false;
+				*errOut = rc;
 				return nullptr;
 			}
+			if (e.owner != current.owner) e.rw_verified = false;
+			e.owner = current.owner;
 			*errOut = 0;
 			return &e;
 		}

@@ -131,6 +131,46 @@ class MenuTests(unittest.TestCase):
                     PACK.main()
                 compile_dtb.assert_not_called()
 
+    def test_fan_trial_entry_is_opt_in(self):
+        baseline = generate_menu('--stage4c')
+        self.assertNotIn('xnu-f3', [e['id'] for e in baseline['entry']])
+        menu = generate_menu('--stage4c', '--fan-trial', '--default-entry', 'xnu-f3')
+        entry = next(e for e in menu['entry'] if e['id'] == 'xnu-f3')
+        self.assertEqual([e for e in menu['entry'] if e is not entry], baseline['entry'])
+        values = dict(t.split('=', 1) for t in entry['args'].split() if '=' in t)
+        for key, expected in {'hes-fan': '3', 'hes-fan-test-pct': '30', 'hes-power': '1',
+                              'hes-usb-cdc': '2', 'hes-touch-wake': '0'}.items():
+            self.assertEqual(values[key], expected)
+        self.assertLessEqual(len(entry['args'].encode('ascii')), 1023)
+        combined = generate_menu('--stage4c', '--fan-trial', '--daily-check')
+        self.assertEqual(len(combined['entry']), len(baseline['entry']) + 2)
+        self.assertEqual(combined['boot']['default'], baseline['boot']['default'])
+
+    def test_fan_trial_neutralizes_other_experiments(self):
+        source = ('-v data-persist=0 custom=retained hes-usb-host=3 hes-pwr-sleep=2 '
+                  'hes-batt-ocv=1 hes-fan-test-pct=100 hes-fan-test-pct=20 hes-fan-ppr=1 '
+                  'hes-wifi=3 hes-bt=3 hes-camera=3 hes-flash=1 hes-haptics=3 hes-audio-probe=1')
+        result = PACK.fan_trial_args(source).split()
+        values = dict(t.split('=', 1) for t in result if '=' in t)
+        self.assertEqual(sum(t.startswith('hes-fan-test-pct=') for t in result), 1)
+        self.assertEqual(values['hes-fan-test-pct'], '30')
+        self.assertEqual(values['hes-fan-ppr'], '2')
+        for key in ('hes-usb-host', 'hes-pwr-sleep', 'hes-batt-ocv', 'hes-wifi', 'hes-bt',
+                    'hes-camera', 'hes-flash', 'hes-haptics', 'hes-audio-probe'):
+            self.assertEqual(values[key], '0')
+        self.assertIn('data-persist=0', result)
+        self.assertIn('custom=retained', result)
+
+    def test_fan_trial_requirements_before_build(self):
+        for options in (['--kernel', 'missing', '--fan-trial'],
+                        ['--adt-only', '--stage4c', '--fan-trial'],
+                        ['--kernel', 'missing', '--stage4c', '--default-entry', 'xnu-f3']):
+            with self.subTest(options=options), patch.object(sys, 'argv', ['pack', *options]), \
+                    patch.object(PACK, 'compile_dtb') as compile_dtb:
+                with self.assertRaises(SystemExit):
+                    PACK.main()
+                compile_dtb.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

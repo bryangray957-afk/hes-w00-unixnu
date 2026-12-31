@@ -697,9 +697,7 @@ hes_buttons_hid_publish_sleep(bool pressed, uint64_t timestamp)
 	if (timestamp == 0ULL) {
 		timestamp = mach_absolute_time();
 	}
-	if (pressed) {
-		requestActive(dev, "hes button");
-	}
+	// System Sleep must not also declare user activity. Dark-panel wake is handled separately.
 	const uint8_t report[HES_BTN_SLEEP_REPORT_BYTES] = { HES_BTN_SLEEP_REPORT_ID, (uint8_t)(pressed ? 1U : 0U) };
 	return dispatchReport(dev, report, sizeof(report), timestamp);
 }

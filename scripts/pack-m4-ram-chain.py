@@ -621,7 +621,7 @@ def main() -> int:
             ("xnu-u3", "USB-C Host L3 macOS xHCI Stack + UCSI (CDC Off)", {"hes-usb-cdc": "0", "hes-usb-host": "3"}),
             ("xnu-u3c", "USB-C Host L3 macOS xHCI Stack (Early CDC Handoff)", {"hes-usb-cdc": "1", "hes-usb-host": "3"}),
             ("xnu-p3o", "Power L3 OCV Battery Estimator + Touch L3", {"hes-power": "3", "hes-batt-ocv": "1"}),
-            ("xnu-s1", "Platform Sleep L1 (PSCI/SS3 Poll) + Touch L3", {"platform-sleep": "1", "hes-sleep": "1"}),
+            ("xnu-s1", "Power Key Display Off/On (System Awake)", {"hes-pwr-sleep": "2", "hes-touch-wake": "0"}),
             ("xnu-a1", "Audio L1 Read-Only + Haptics L1 Probe", {"hes-audio-probe": "1", "hes-haptics": "1"}),
             ("xnu-a3", "Audio L1 Read-Only + Haptics L3 Stereo Trigger", {"hes-audio-probe": "1", "hes-haptics": "3"}),
             ("xnu-w1", "WCN7850 Wi-Fi L1 + BT L1 Read-Only Census", {"hes-wifi": "1", "hes-bt": "1"}),

@@ -4,7 +4,7 @@
  *
  * Boot arguments:
  *   hes-buttons    1 enabled (default), 0 disabled
- *   hes-pwr-sleep  1 System Sleep (default), 0 Consumer Power
+ *   hes-pwr-sleep  1 System Sleep (default), 0 Consumer Power, 2 display only
  *
  * Uses explicit non-writeback ARM64 inline asm for TLMM MMIO reads so Gunyah
  * Stage-2 always sets ESR_EL2.ISV=1.
@@ -19,6 +19,7 @@
 
 #include "HesButtonsProto.h"
 #include "HesSpmiHw.h"
+#include "../BaldurDpuDisplay/BaldurDpuDisplay.h"
 
 extern "C" {
 bool hes_display_first_flip_seen(void);
@@ -97,13 +98,15 @@ void worker(void *, wait_result_t)
 
 	uint32_t pwrSleep = 1U;
 	(void)PE_parse_boot_argn("hes-pwr-sleep", &pwrSleep, sizeof(pwrSleep));
+	const bool displayOnly = (pwrSleep == 2U);
 	const bool haveSpmi = (baldur_spmi_read8 != nullptr);
 	printf("HES BUTTONS: monitoring GPIO%u(Vol+) %s pwr_sleep=%u\n", HES_BTN_VOLUP_GPIO,
 	       haveSpmi ? "+ PMK8850 PON(Power/Vol-)" : "(SPMI unavailable)", pwrSleep);
 
 	struct hes_buttons_state state = {};
 	uint8_t lastConsumerMask = 0U;
-	bool lastSleepDown = false;
+	bool lastPowerDown = false;
+	bool buttonBlank = false;
 	bool spmiWarned = false;
 	for (;;) {
 		const uint32_t volUpIo = readVolUpIo();
@@ -119,14 +122,26 @@ void worker(void *, wait_result_t)
 			}
 		}
 
-		const uint8_t raw = hes_buttons_decode_raw(volUpIo, ponRt, ponValid);
+		uint8_t raw = hes_buttons_decode_raw(volUpIo, ponRt, ponValid);
+		// A lost PON sample must not turn a held key into a second toggle.
+		if (displayOnly && !ponValid)
+			raw |= state.stable_mask & HES_BTN_POWER;
 		uint8_t reportMask = 0U;
 		bool changed = false;
 		bool wake = false;
-		hes_buttons_step(&state, raw, hes_panel_dark_get(), &reportMask, &changed, &wake);
+		const bool dark = hes_panel_dark_get();
+		if (!dark)
+			buttonBlank = false;
+		hes_buttons_step(&state, raw, dark, &reportMask, &changed, &wake);
 
 		if (wake) {
-			printf("HES BUTTONS: dark-panel Power wake\n");
+			// Keep ownership until the asynchronous restore actually lights the panel.
+			if (buttonBlank) {
+				const bool queued = baldur_backlight_power(true);
+				printf("HES BUTTONS: display restore requested rc=%d\n", queued ? 0 : -1);
+			} else {
+				printf("HES BUTTONS: dark-panel Power wake\n");
+			}
 			hes_touch_hid_wake();
 		}
 		if (changed) {
@@ -144,10 +159,16 @@ void worker(void *, wait_result_t)
 				       (reportMask & HES_BTN_VOL_DOWN) ? 1 : 0,
 				       prc);
 			}
-			if (pwrSleep != 0U && pwrDown != lastSleepDown) {
-				const int prc = hes_buttons_hid_publish_sleep(pwrDown, ts);
-				lastSleepDown = pwrDown;
-				printf("HES BUTTONS: sleep=%d rc=%d\n", pwrDown ? 1 : 0, prc);
+			if (pwrSleep != 0U && pwrDown != lastPowerDown) {
+				lastPowerDown = pwrDown;
+				if (!displayOnly) {
+					const int prc = hes_buttons_hid_publish_sleep(pwrDown, ts);
+					printf("HES BUTTONS: sleep=%d rc=%d\n", pwrDown ? 1 : 0, prc);
+				} else if (pwrDown) {
+					buttonBlank = true;
+					const bool queued = baldur_backlight_power(false);
+					printf("HES BUTTONS: display blank requested rc=%d\n", queued ? 0 : -1);
+				}
 			}
 		}
 		IOSleep(kPollMs);

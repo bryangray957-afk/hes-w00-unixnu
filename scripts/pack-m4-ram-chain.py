@@ -416,7 +416,7 @@ def main() -> int:
     ap.add_argument(
         "--default-entry",
         default="xnu",
-        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240", "xnu-p1", "xnu-p2", "xnu-p3", "xnu-f1", "xnu-f2", "xnu-u1", "xnu-u2", "xnu-a1", "xnu-w1", "xnu-c1"],
+        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240", "xnu-p1", "xnu-p2", "xnu-p3", "xnu-f1", "xnu-f2", "xnu-u1", "xnu-u2", "xnu-u3", "xnu-u3c", "xnu-a1", "xnu-w1", "xnu-c1"],
         help="Default menu entry ID",
     )
     ap.add_argument("--out-name", default="hes-chain-m4-kernel.efi", help="Output EFI filename under --out-dir")
@@ -618,6 +618,8 @@ def main() -> int:
             ("xnu-f2", "Fan L2 Guarded Active PWM + FG Tach", {"hes-fan": "2"}),
             ("xnu-u1", "USB-C Host L1 Read-Only Census + CDC On", {"hes-usb-host": "1"}),
             ("xnu-u2", "USB-C Host L2 xHCI Init (CDC Off)", {"hes-usb-cdc": "0", "hes-usb-host": "2"}),
+            ("xnu-u3", "USB-C Host L3 macOS xHCI Stack + UCSI (CDC Off)", {"hes-usb-cdc": "0", "hes-usb-host": "3"}),
+            ("xnu-u3c", "USB-C Host L3 macOS xHCI Stack (Early CDC Handoff)", {"hes-usb-cdc": "1", "hes-usb-host": "3"}),
             ("xnu-a1", "Audio L1 Read-Only + Haptics L1 Probe", {"hes-audio-probe": "1", "hes-haptics": "1"}),
             ("xnu-w1", "WCN7850 Wi-Fi L1 + BT L1 Read-Only Census", {"hes-wifi": "1", "hes-bt": "1"}),
             ("xnu-c1", "Camera L1 + Flash L1 Read-Only Census", {"hes-camera": "1", "hes-flash": "1"}),

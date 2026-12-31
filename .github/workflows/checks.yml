@@ -89,8 +89,8 @@ jobs:
             package/HesWireless/HesWcn7850BtUart.c -o /tmp/test_hes_wcn7850_proto
           /tmp/test_hes_wcn7850_proto
           gcc $flags -DHES_TEST_XHCI -Ipackage/HesUsbHost tests/test_hes_usb_host_proto.c \
-            package/HesUsbHost/HesUsbHostProto.c package/HesUsbHost/HesUsbHostXhci.c \
-            -o /tmp/test_hes_usb_host_proto
+            package/HesUsbHost/HesUsbHostProto.c package/HesUsbHost/HesUcsiProto.c \
+            package/HesUsbHost/HesUsbHostXhci.c -o /tmp/test_hes_usb_host_proto
           /tmp/test_hes_usb_host_proto
           gcc $flags -DHES_TEST_GENI_I2C -Ipackage/HesAudioHaptics tests/test_hes_audio_haptics_proto.c \
             package/HesAudioHaptics/HesAw8693xProto.c package/HesAudioHaptics/HesFs192xProbe.c \

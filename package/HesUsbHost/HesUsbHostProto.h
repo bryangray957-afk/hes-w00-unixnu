@@ -137,6 +137,44 @@ struct hes_typec_sample {
  * stop, source withdrawal and acknowledgement before any new role. */
 bool hes_typec_step(struct hes_typec_state *state, const struct hes_typec_sample *sample);
 
+/* ---- Session C: SMMU identity planning, DWC3/xHCI host helpers, repeater & VBUS ---- */
+struct hes_usb_smmu_plan {
+	uint32_t slot;
+	uint32_t bank;
+	uint32_t pages;
+	uint32_t oas;
+	bool reuse_slot;
+};
+
+/* Plans a Stage-1 coherent identity context for SID 0x40 on qsmmu-v500.
+ * Never picks a bank referenced by another stream or the top two DPU banks. */
+bool hes_usb_smmu_plan(uint32_t cr0, uint32_t id0, uint32_t id1, uint32_t id2,
+                       const uint32_t *smrs, const uint32_t *s2crs, size_t stream_count,
+                       const uint32_t *cb_sctlrs, size_t bank_count,
+                       struct hes_usb_smmu_plan *out);
+
+/* Populates 64 L1 entries (T0SZ=28, 1 GiB blocks): 0..1 unmapped, 2..63 WB-RWA ISH. */
+bool hes_usb_smmu_build_l1_identity(uint64_t *l1_entries, size_t count);
+
+/* Clears LWS when AppleUSBXHCI tries to force U3 on an active connected+enabled port. */
+uint32_t hes_xhci_u3_suspend_guard(uint32_t portsc_old, uint32_t write_val);
+
+/* Host GCTL1 quirks (L1 suspend threshold, disable HS/SS parkmode, EL_23 gap). */
+uint32_t hes_dwc3_host_gctl1(uint32_t gctl1, const struct hes_dwc3_version *ver);
+
+struct hes_usb_reg_pair {
+	uint8_t reg;
+	uint8_t val;
+};
+
+/* Returns the 13-step PMIH010X eUSB2 repeater host tuning sequence (live FDT). */
+size_t hes_usb_repeater_host_seq(struct hes_usb_reg_pair *out, size_t cap);
+
+/* Combines UCSI connector status with optional BATTMGR VBUS reading. */
+enum hes_vbus hes_usb_derive_vbus(const struct hes_ucsi_status *ucsi,
+                                  bool battmgr_valid, bool battmgr_usb_online,
+                                  uint32_t battmgr_usb_mv);
+
 #ifdef __cplusplus
 }
 #endif

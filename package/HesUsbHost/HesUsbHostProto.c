@@ -529,3 +529,177 @@ bool hes_typec_step(struct hes_typec_state *state, const struct hes_typec_sample
 	}
 	return true;
 }
+
+bool hes_usb_smmu_plan(uint32_t cr0, uint32_t id0, uint32_t id1, uint32_t id2,
+                       const uint32_t *smrs, const uint32_t *s2crs, size_t stream_count,
+                       const uint32_t *cb_sctlrs, size_t bank_count,
+                       struct hes_usb_smmu_plan *out)
+{
+	if (!out || !smrs || !s2crs || !cb_sctlrs)
+		return false;
+	const uint32_t streams = id0 & 0xffu;
+	const uint32_t banks = id1 & 0xffu;
+	const uint32_t stage2 = (id1 >> 16) & 0xffu;
+	const uint32_t pages = 2u << ((id1 >> 28) & 7u);
+	if (id0 == UINT32_MAX || id1 == UINT32_MAX || id2 == UINT32_MAX ||
+	    (cr0 & 9u) != 0u || !(id0 & (1u << 27)) || !(id0 & (1u << 30)) ||
+	    (id1 & (1u << 31)) != 0u || !(id2 & (1u << 12)) ||
+	    !streams || streams > 128u || streams > stream_count ||
+	    banks < 4u || banks > 128u || banks > bank_count ||
+	    stage2 >= banks || pages > 128u || banks > pages ||
+	    (uint64_t)(pages + banks) * 4096ULL > HES_USB_SMMU_BYTES)
+		return false;
+
+	const bool extended = (id0 & (1u << 8)) && (cr0 & (1u << 3));
+	const uint32_t mask_bits = extended ? 0xffffu : 0x7fffu;
+	uint64_t used[2] = {0, 0};
+	uint32_t matches = 0u;
+	uint32_t match_slot = UINT32_MAX;
+	uint32_t match_mask = 0u;
+	uint32_t match_s2cr = 0u;
+	uint32_t free_slot = UINT32_MAX;
+
+	for (uint32_t i = 0; i < streams; ++i) {
+		const uint32_t smr = smrs[i];
+		const uint32_t s2cr = s2crs[i];
+		const bool valid = extended ? ((s2cr & (1u << 10)) != 0u) : ((smr & (1u << 31)) != 0u);
+		if (!valid) {
+			if (free_slot == UINT32_MAX)
+				free_slot = i;
+			continue;
+		}
+		const uint32_t mask = (smr >> 16) & mask_bits;
+		if (((smr ^ HES_USB_SID) & 0xffffu & ~mask) == 0u) {
+			++matches;
+			match_slot = i;
+			match_mask = mask;
+			match_s2cr = s2cr;
+			continue;
+		}
+		if (((s2cr >> 16) & 3u) == 0u) {
+			const uint32_t b = s2cr & 0xffu;
+			if (b < 128u)
+				used[b / 64u] |= (1ULL << (b % 64u));
+		}
+	}
+
+	if (matches > 1u || (matches == 1u && match_mask != 0u))
+		return false;
+
+	uint32_t chosen_slot = UINT32_MAX;
+	uint32_t chosen_bank = UINT32_MAX;
+	bool reuse_slot = false;
+	if (matches == 1u) {
+		chosen_slot = match_slot;
+		reuse_slot = true;
+		if (((match_s2cr >> 16) & 3u) == 0u) {
+			const uint32_t eb = match_s2cr & 0xffu;
+			if (eb >= stage2 && eb < banks && !(used[eb / 64u] & (1ULL << (eb % 64u))))
+				chosen_bank = eb;
+		}
+	} else {
+		if (free_slot == UINT32_MAX)
+			return false;
+		chosen_slot = free_slot;
+	}
+
+	if (chosen_bank == UINT32_MAX) {
+		/* Stay below the top two banks (DPU owns bank 79 on 81-bank SM8850P). */
+		const uint32_t ceil_bank = banks - 2u;
+		for (uint32_t b = ceil_bank; b-- > stage2;) {
+			if (used[b / 64u] & (1ULL << (b % 64u)))
+				continue;
+			if ((cb_sctlrs[b] & 1u) != 0u)
+				continue;
+			chosen_bank = b;
+			break;
+		}
+	}
+	if (chosen_bank == UINT32_MAX)
+		return false;
+
+	*out = (struct hes_usb_smmu_plan){
+		.slot = chosen_slot,
+		.bank = chosen_bank,
+		.pages = pages,
+		.oas = (id2 >> 4) & 7u,
+		.reuse_slot = reuse_slot
+	};
+	return true;
+}
+
+bool hes_usb_smmu_build_l1_identity(uint64_t *l1_entries, size_t count)
+{
+	if (!l1_entries || count < 64u)
+		return false;
+	l1_entries[0] = 0ULL;
+	l1_entries[1] = 0ULL;
+	/* T0SZ=28 (64 GiB L1 walk): 1 GiB blocks for DRAM >= 2 GiB, AF|ISH|AP_RW|Attr0(WB)|Block. */
+	for (uint64_t i = 2ULL; i < 64ULL; ++i)
+		l1_entries[i] = (i << 30) | (1ULL << 10) | (3ULL << 8) | (1ULL << 6) | 1ULL;
+	return true;
+}
+
+uint32_t hes_xhci_u3_suspend_guard(uint32_t portsc_old, uint32_t write_val)
+{
+	const bool active_conn = (portsc_old & (HES_PORT_CCS | HES_PORT_PED)) == (HES_PORT_CCS | HES_PORT_PED);
+	const bool req_u3 = (write_val & HES_PORT_PP) != 0u &&
+	                    (write_val & HES_PORT_LWS) != 0u &&
+	                    (((write_val >> 5) & 0xfu) == 3u);
+	if (active_conn && req_u3)
+		return write_val & ~HES_PORT_LWS;
+	return write_val;
+}
+
+uint32_t hes_dwc3_host_gctl1(uint32_t gctl1, const struct hes_dwc3_version *ver)
+{
+	gctl1 |= HES_GCTL1_L1_SUSPEND_THRLD | HES_GCTL1_PARK_DIS_HS | HES_GCTL1_PARK_DIS_SS;
+	if (ver && ver->ip == HES_DWC3_USB31 && ver->revision >= 0x3137302au && ver->revision != UINT32_MAX)
+		gctl1 = (gctl1 & ~HES_GCTL1_EL23_GAP_MASK) | HES_GCTL1_EL23_GAP_1;
+	return gctl1;
+}
+
+size_t hes_usb_repeater_host_seq(struct hes_usb_reg_pair *out, size_t cap)
+{
+	/* Verified against live HES-W00 fdt.dtb eusb2-repeater@fd00 host-param-override-seq. */
+	static const struct hes_usb_reg_pair seq[] = {
+		{ HES_REPEATER_REG_EN_CTL1,    HES_REPEATER_EN_BIT },
+		{ 0x50u, 0x01u },
+		{ 0x51u, 0x09u },
+		{ 0x52u, 0x05u },
+		{ 0x53u, 0x06u },
+		{ 0x54u, 0x03u },
+		{ 0x55u, 0x03u },
+		{ 0x56u, 0x00u },
+		{ 0x57u, 0x07u },
+		{ 0x58u, 0x02u },
+		{ 0x59u, 0x03u },
+		{ HES_REPEATER_REG_FORCE_EN5,  HES_REPEATER_CLK19P2_BIT },
+		{ HES_REPEATER_REG_FORCE_VAL5, HES_REPEATER_CLK19P2_BIT },
+	};
+	const size_t n = sizeof(seq) / sizeof(seq[0]);
+	if (!out || cap < n)
+		return 0u;
+	for (size_t i = 0; i < n; ++i)
+		out[i] = seq[i];
+	return n;
+}
+
+enum hes_vbus hes_usb_derive_vbus(const struct hes_ucsi_status *ucsi,
+                                  bool battmgr_valid, bool battmgr_usb_online,
+                                  uint32_t battmgr_usb_mv)
+{
+	if (!ucsi)
+		return HES_VBUS_UNKNOWN;
+	if (ucsi->connected && ucsi->source)
+		return HES_VBUS_LOCAL;
+	if (ucsi->connected && !ucsi->source) {
+		if (battmgr_valid)
+			return (battmgr_usb_online && battmgr_usb_mv >= 4000u)
+			       ? HES_VBUS_EXTERNAL : HES_VBUS_SAFE0;
+		return ucsi->power_mode >= 1u ? HES_VBUS_EXTERNAL : HES_VBUS_UNKNOWN;
+	}
+	if (battmgr_valid && battmgr_usb_online && battmgr_usb_mv >= 4000u)
+		return HES_VBUS_EXTERNAL;
+	return HES_VBUS_SAFE0;
+}

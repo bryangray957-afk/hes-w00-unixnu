@@ -19,10 +19,28 @@ from baldur_archive_util import (
 
 ARCHIVE_DIR = Path("build/hes-usb-host")
 ARCHIVE_NAME = "libHesUsbHost.a"
+XHCI_ABI = "scripts/usb-xhci-26C5035r.json"
 
 # SM8850P device mappings require individual register accesses.
-MMIO_SOURCES = {"HesUsbHostBoard", "HesUsbHostXhci"}
+MMIO_SOURCES = {"HesUsbHostBoard", "HesUsbHostXhci", "HesUsbHostApple"}
 MMIO_FLAGS = ["-mllvm", "-aarch64-enable-ldst-opt=false"]
+
+
+def xhci_slots_header(abi: dict) -> str:
+    """Generate HesXhciSlots.h from the reviewed 26C5035r AppleUSBXHCI ABI fixture."""
+    slots = abi["slots"]
+    bindings = abi["bindings"]
+    diversity = ", ".join(f"{int(value, 16):#06x}" for _, value in slots)
+    return (
+        "#pragma once\n"
+        "#include <stdint.h>\n"
+        f'#define HES_XHCI_METACLASS_VA {int(bindings["__ZN12AppleUSBXHCI10gMetaClassE"], 16):#x}ULL\n'
+        f'#define HES_XHCI_VTABLE_VA {int(abi["vtable"], 16):#x}ULL\n'
+        f'#define HES_XHCI_C2_VA {int(bindings["__ZN12AppleUSBXHCIC2EPK11OSMetaClass"], 16):#x}ULL\n'
+        f'#define HES_XHCI_INSTANCE_SIZE {int(abi["instance_size"], 16):#x}U\n'
+        f"#define HES_XHCI_SLOT_COUNT {len(slots)}U\n"
+        f"static constexpr uint16_t hes_xhci_slot_diversity[{len(slots)}] = {{ {diversity} }};\n"
+    )
 
 
 def main() -> None:
@@ -32,6 +50,7 @@ def main() -> None:
     host_dir = device / "package/HesUsbHost"
     output = tree / ARCHIVE_DIR
     output.mkdir(parents=True, exist_ok=True)
+    (output / "HesXhciSlots.h").write_text(xhci_slots_header(json.loads((device / XHCI_ABI).read_text())))
 
     c_rec = load_compile_record(tree, "osfmk/DEVELOPMENT/startup.o.json")
     cpp_rec = load_compile_record(tree, "iokit/DEVELOPMENT/IOPlatformExpert.cpo.json")
@@ -39,12 +58,16 @@ def main() -> None:
         output,
         host_dir,
         device / "package",
+        device / "package/HesSpmi",
+        device / "package/HesPower",
         tree / ".cache/xnu-work/osfmk",
         tree / ".cache/xnu-work/libkern",
     ]
     sources = [
         host_dir / "HesUsbHostProto.c",
+        host_dir / "HesUcsiProto.c",
         host_dir / "HesUsbHostXhci.c",
+        host_dir / "HesUsbHostApple.cpp",
         host_dir / "HesUsbHostBoard.cpp",
     ]
 

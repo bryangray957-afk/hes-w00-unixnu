@@ -22,7 +22,13 @@
 
 bool hes_usb_host_mode_allowed(uint32_t host_mode, uint32_t cdc_mode)
 {
-	return host_mode < 2 || !cdc_mode;
+	if (host_mode <= 1u)
+		return true;
+	if (host_mode == 2u)
+		return cdc_mode == 0u;
+	if (host_mode == 3u)
+		return cdc_mode <= 1u; /* cdc=0 off or cdc=1 early handoff; refuse cdc=2 dedicated */
+	return false;
 }
 
 bool hes_xhci_probe(struct hes_xhci *hc, const struct hes_xhci_io *io)

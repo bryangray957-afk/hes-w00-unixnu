@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <kern/clock.h>
 #include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "HesSoccpGlink.h"
 #include "HesFanProto.h"
@@ -24,6 +26,11 @@ int baldur_power_source_state(void);
 int32_t baldur_cpu_temp_dc(void);
 uint32_t baldur_cpu_thermal_tier(void);
 int baldur_power_mode_get(void);
+int hes_soccp_usb_register(uint32_t owner, void (*on_state)(void *, bool),
+                           void (*on_rx)(void *, const uint8_t *, uint32_t), void *ctx);
+int hes_soccp_usb_send(const void *data, uint32_t len);
+bool hes_soccp_usb_is_up(void);
+bool hes_power_usb_vbus_sample(bool *online_out, uint32_t *mv_out, uint32_t *ma_out);
 }
 
 void hes_battery_publish(const hes_battery &, const hes_usb_input *);
@@ -33,10 +40,103 @@ uint32_t started, level = 1;
 uint32_t fanLevel = 0;
 uint32_t fanPpr = 2;
 uint32_t fanTestPct = 0;
+uint32_t usbHostWanted = 0;
 int source = -1;
 int32_t temperature = -1000;
 hes_battery_format format;
 hes_fan_state fan;
+
+struct UsbTxSlot {
+	uint8_t buf[HES_SOCCP_MAX_PACKET];
+	uint32_t len;
+	bool pending;
+};
+
+IOLock *usbLock;
+uint32_t usbClientRegistered;
+uint32_t usbClientOwner;
+hes_soccp_state_fn usbClientState;
+hes_soccp_rx_fn usbClientRx;
+void *usbClientCtx;
+bool usbClientDirty;
+bool usbLinkUp;
+UsbTxSlot usbTx[2];
+uint32_t usbVbusValid;
+uint32_t usbVbusOnline;
+uint32_t usbVbusMv;
+uint32_t usbVbusMa;
+
+IOLock *getUsbLock()
+{
+	IOLock *cur = __atomic_load_n(&usbLock, __ATOMIC_ACQUIRE);
+	if (cur)
+		return cur;
+	IOLock *fresh = IOLockAlloc();
+	if (!fresh)
+		return nullptr;
+	IOLock *expected = nullptr;
+	if (__atomic_compare_exchange_n(&usbLock, &expected, fresh, false,
+	                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+		return fresh;
+	IOLockFree(fresh);
+	return expected;
+}
+
+void usbClientStateTrampoline(void *, bool up)
+{
+	__atomic_store_n(&usbLinkUp, up, __ATOMIC_RELEASE);
+	hes_soccp_state_fn fn = nullptr;
+	void *ctx = nullptr;
+	if (IOLock *lk = getUsbLock()) {
+		IOLockLock(lk);
+		fn = usbClientState;
+		ctx = usbClientCtx;
+		IOLockUnlock(lk);
+	}
+	if (fn)
+		fn(ctx, up);
+}
+
+void usbClientRxTrampoline(void *, const uint8_t *data, uint32_t len)
+{
+	hes_soccp_rx_fn fn = nullptr;
+	void *ctx = nullptr;
+	if (IOLock *lk = getUsbLock()) {
+		IOLockLock(lk);
+		fn = usbClientRx;
+		ctx = usbClientCtx;
+		IOLockUnlock(lk);
+	}
+	if (fn)
+		fn(ctx, data, len);
+}
+
+void flushUsbTx()
+{
+	IOLock *lk = getUsbLock();
+	if (!lk)
+		return;
+	for (unsigned i = 0; i < 2U; ++i) {
+		uint8_t local[HES_SOCCP_MAX_PACKET];
+		uint32_t len = 0U;
+		IOLockLock(lk);
+		if (usbTx[i].pending) {
+			len = usbTx[i].len;
+			memcpy(local, usbTx[i].buf, len);
+		}
+		IOLockUnlock(lk);
+		if (len == 0U)
+			continue;
+		const int rc = hes_soccp_send_raw(local, len);
+		if (rc == 0 || rc == -1) {
+			IOLockLock(lk);
+			usbTx[i].pending = false;
+			usbTx[i].len = 0U;
+			IOLockUnlock(lk);
+		}
+		// rc == -2: keep slot pending and retry on next poll tick.
+	}
+}
 
 struct FanHw {
 	bool ready;
@@ -332,6 +432,14 @@ void battery(const hes_power_poll &poll)
 	const bool usbOK = hes_power_read_usb(&poll, &usb) &&
 	    (usb.online || v[HES_BAT_STATUS] != HES_BAT_CHARGING);
 	__atomic_store_n(&source, usbOK ? (usb.online ? 1 : 0) : -1, __ATOMIC_RELEASE);
+	if (usbOK) {
+		__atomic_store_n(&usbVbusOnline, usb.online ? 1U : 0U, __ATOMIC_RELAXED);
+		__atomic_store_n(&usbVbusMv, usb.voltage_mv, __ATOMIC_RELAXED);
+		__atomic_store_n(&usbVbusMa, usb.input_ma, __ATOMIC_RELAXED);
+		__atomic_store_n(&usbVbusValid, 1U, __ATOMIC_RELEASE);
+	} else {
+		__atomic_store_n(&usbVbusValid, 0U, __ATOMIC_RELEASE);
+	}
 	static bool placeholderLogged = false;
 	if (level == 3 && placeholder) {
 		if (!placeholderLogged) {
@@ -356,32 +464,59 @@ void worker(void *, wait_result_t)
 		printf("HES POWER: TSENS mapping failed\n");
 	initFanHardware();
 	sweep(true);
-	bool active = level >= 2 && mapWindow(smem, 0x81D00000ULL, HES_SMEM_BYTES, kIOMapWriteCombineCache) &&
-	    mapWindow(ipcc, HES_SOCCP_IPCC_BASE, 0x1000) && mapWindow(mutex3, 0x01F43000ULL, 4);
+	bool soccpMapped = false;
+	bool soccpMapFailed = false;
 	bool initialized = false;
 	const uint64_t sweepMs = fanHw.ready ? 2000ULL : 10000ULL;
 	const unsigned reportEvery = fanHw.ready ? 5U : 6U;
 	uint64_t next = nowMs() + sweepMs, retry = 0, expiry = 0;
 	unsigned scans = 1;
 	unsigned reports = 0;
-	if (level >= 2 && !active)
-		printf("HES POWER: SOCCP mapping failed\n");
 	for (;;) {
 		const uint64_t now = nowMs();
 		if (now >= next) {
 			sweep(scans++ % reportEvery == 0);
 			next = now + sweepMs;
 		}
-		if (active && !initialized && now >= retry) {
+		const bool wantClient = __atomic_load_n(&usbClientRegistered, __ATOMIC_ACQUIRE) != 0U;
+		const bool active = (level >= 2U) || wantClient || (usbHostWanted >= 3U);
+		if (active && !soccpMapped && !soccpMapFailed) {
+			soccpMapped = mapWindow(smem, 0x81D00000ULL, HES_SMEM_BYTES, kIOMapWriteCombineCache) &&
+			    mapWindow(ipcc, HES_SOCCP_IPCC_BASE, 0x1000) && mapWindow(mutex3, 0x01F43000ULL, 4);
+			if (!soccpMapped) {
+				soccpMapFailed = true;
+				printf("HES POWER: SOCCP mapping failed\n");
+			}
+		}
+		if (active && soccpMapped && !initialized && now >= retry) {
 			initialized = hes_soccp_init(smem.words, HES_SMEM_BYTES, ipcc.words, mutex3.words);
+			if (initialized)
+				hes_soccp_set_battmgr_enabled(level >= 2U);
 			if (initialized || !retry)
 				printf("HES POWER: SOCCP %s %s\n", HES_PMIC_GLINK_CHANNEL,
 				       initialized ? "negotiating" : "waiting for SMEM");
 			retry = now + 1000;
 		}
 		if (active && initialized) {
+			hes_soccp_set_battmgr_enabled(level >= 2U);
+			if (IOLock *lk = getUsbLock()) {
+				bool dirty = false;
+				uint32_t owner = 0U;
+				IOLockLock(lk);
+				if (usbClientDirty) {
+					dirty = true;
+					owner = usbClientOwner;
+					usbClientDirty = false;
+				}
+				IOLockUnlock(lk);
+				if (dirty)
+					(void)hes_soccp_set_client(owner, &usbClientStateTrampoline,
+					                           &usbClientRxTrampoline, nullptr);
+			}
 			hes_power_poll poll = {};
 			const auto rc = hes_soccp_poll(now, &poll);
+			if (hes_soccp_is_up())
+				flushUsbTx();
 			if (reports++ % 1500 == 0 || rc == HES_SOCCP_LOST)
 				printf("HES POWER: SOCCP state=%d (0 waiting, 1 ready, 2 sample, 3 lost)\n",
 				       static_cast<int>(rc));
@@ -390,14 +525,22 @@ void worker(void *, wait_result_t)
 				expiry = now + 15000;
 			} else if (rc == HES_SOCCP_ERROR || rc == HES_SOCCP_LOST || (expiry && now >= expiry)) {
 				__atomic_store_n(&source, -1, __ATOMIC_RELEASE);
+				__atomic_store_n(&usbVbusValid, 0U, __ATOMIC_RELEASE);
 				expiry = 0;
 				if (rc == HES_SOCCP_ERROR) {
 					printf("HES POWER: corrupt SOCCP link, stopping IPC\n");
-					active = false;
+					soccpMapFailed = true;
+					initialized = false;
+					__atomic_store_n(&usbLinkUp, false, __ATOMIC_RELEASE);
 				}
 			}
 		}
-		IOSleep(active ? (initialized ? 20 : 1000) : static_cast<uint32_t>(sweepMs));
+		if (active && soccpMapped) {
+			IOSleep(initialized ? 20 : 1000);
+		} else {
+			// Wake promptly if a USB client registers on the shared link.
+			IOSleep(wantClient ? 20 : 250);
+		}
 	}
 }
 } // namespace
@@ -410,13 +553,16 @@ extern "C" void baldur_platform_ipc_start(void)
 	(void)PE_parse_boot_argn("hes-fan", &fanLevel, sizeof(fanLevel));
 	(void)PE_parse_boot_argn("hes-fan-ppr", &fanPpr, sizeof(fanPpr));
 	(void)PE_parse_boot_argn("hes-fan-test-pct", &fanTestPct, sizeof(fanTestPct));
+	(void)PE_parse_boot_argn("hes-usb-host", &usbHostWanted, sizeof(usbHostWanted));
 	if (fanLevel > 2U)
 		fanLevel = 0U;
 	if (fanPpr == 0U || fanPpr > 16U)
 		fanPpr = 2U;
 	if (fanTestPct > 100U)
 		fanTestPct = 0U;
-	if (!level || level > 3)
+	if (level > 3)
+		return;
+	if (!level && usbHostWanted < 3U)
 		return;
 	if (level == 3) {
 		uint32_t pol = 0;
@@ -457,4 +603,65 @@ extern "C" uint32_t baldur_cpu_thermal_tier(void)
 extern "C" int baldur_power_mode_get(void)
 {
 	return 0; // Normal mode. No policy controls in this build.
+}
+
+extern "C" int hes_soccp_usb_register(uint32_t owner, void (*on_state)(void *, bool),
+                                      void (*on_rx)(void *, const uint8_t *, uint32_t), void *ctx)
+{
+	if (owner == 0U || owner == HES_BATTMGR_OWNER || !on_rx)
+		return -1;
+	IOLock *lk = getUsbLock();
+	if (!lk)
+		return -1;
+	IOLockLock(lk);
+	usbClientOwner = owner;
+	usbClientState = on_state;
+	usbClientRx = on_rx;
+	usbClientCtx = ctx;
+	usbClientDirty = true;
+	IOLockUnlock(lk);
+	__atomic_store_n(&usbClientRegistered, 1U, __ATOMIC_RELEASE);
+	if (__atomic_load_n(&started, __ATOMIC_ACQUIRE) == 0U)
+		baldur_platform_ipc_start();
+	return 0;
+}
+
+extern "C" int hes_soccp_usb_send(const void *data, uint32_t len)
+{
+	if (!data || len < 12U || len > HES_SOCCP_MAX_PACKET)
+		return -1;
+	IOLock *lk = getUsbLock();
+	if (!lk)
+		return -1;
+	IOLockLock(lk);
+	int rc = -2;
+	for (unsigned i = 0; i < 2U; ++i) {
+		if (!usbTx[i].pending) {
+			memcpy(usbTx[i].buf, data, len);
+			usbTx[i].len = len;
+			usbTx[i].pending = true;
+			rc = 0;
+			break;
+		}
+	}
+	IOLockUnlock(lk);
+	return rc;
+}
+
+extern "C" bool hes_soccp_usb_is_up(void)
+{
+	return __atomic_load_n(&usbLinkUp, __ATOMIC_ACQUIRE);
+}
+
+extern "C" bool hes_power_usb_vbus_sample(bool *online_out, uint32_t *mv_out, uint32_t *ma_out)
+{
+	if (__atomic_load_n(&usbVbusValid, __ATOMIC_ACQUIRE) == 0U)
+		return false;
+	if (online_out)
+		*online_out = __atomic_load_n(&usbVbusOnline, __ATOMIC_RELAXED) != 0U;
+	if (mv_out)
+		*mv_out = __atomic_load_n(&usbVbusMv, __ATOMIC_RELAXED);
+	if (ma_out)
+		*ma_out = __atomic_load_n(&usbVbusMa, __ATOMIC_RELAXED);
+	return true;
 }

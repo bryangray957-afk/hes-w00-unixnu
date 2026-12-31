@@ -21,11 +21,11 @@ struct item {
 struct channel {
 	uint16_t remote;
 	bool opened, sent, ack, asked;
-	struct { uint32_t id; bool valid, busy; } tx[REMOTE_COUNT];
+	struct { uint32_t id, size; bool valid, busy; } tx[REMOTE_COUNT];
 	struct {
 		bool offered;
 		uint32_t used, left;
-		uint8_t packet[HES_BATTMGR_PACKET_BYTES];
+		uint8_t packet[HES_SOCCP_MAX_PACKET];
 	} rx[LOCAL_COUNT];
 };
 
@@ -40,6 +40,13 @@ static struct {
 	struct hes_power_poll poll;
 	unsigned index;
 	bool pending, lost, closing;
+	bool battmgr_enabled;
+	uint32_t client_owner;
+	hes_soccp_state_fn client_state;
+	hes_soccp_rx_fn client_rx;
+	void *client_ctx;
+	bool client_up;
+	uint32_t raw_intent_req;
 } link;
 
 /* Bracket the nine readings with USB_ONLINE to detect a cable transition. */
@@ -147,7 +154,16 @@ static bool cursor(uint32_t pos, struct item f)
 bool hes_soccp_init(volatile uint32_t *smem, uint32_t bytes, volatile uint32_t *ipcc,
                     volatile uint32_t *mutex3)
 {
+	const uint32_t saved_owner = link.client_owner;
+	const hes_soccp_state_fn saved_state = link.client_state;
+	const hes_soccp_rx_fn saved_rx = link.client_rx;
+	void *const saved_ctx = link.client_ctx;
 	memset(&link, 0, sizeof(link));
+	link.battmgr_enabled = true;
+	link.client_owner = saved_owner;
+	link.client_state = saved_state;
+	link.client_rx = saved_rx;
+	link.client_ctx = saved_ctx;
 	struct item desc = {0};
 	if (!ipcc || !partition(smem, bytes) || !lookup(DESC, 0, &desc) ||
 	    !lookup(TX, 0, &link.tx) || !lookup(RX, 0, &link.rx))
@@ -227,6 +243,21 @@ static void copy_rx(uint8_t *buf, uint32_t off, uint32_t len)
 		buf[i] = src[(link.tail + off + i) % link.rx.bytes];
 }
 
+static void notify_client_state(bool up)
+{
+	if (link.client_up == up)
+		return;
+	link.client_up = up;
+	if (link.client_state)
+		link.client_state(link.client_ctx, up);
+}
+
+static uint32_t get_le32_u(const uint8_t *p)
+{
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+	       ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
 static void invalidate(void)
 {
 	link.poll = (struct hes_power_poll){0};
@@ -237,15 +268,18 @@ static void invalidate(void)
 
 static void disconnected(void)
 {
+	notify_client_state(false);
 	invalidate();
 	link.ch = (struct channel){0};
 	link.closing = false;
+	link.raw_intent_req = 0;
 }
 
 static void reply(const uint8_t *packet)
 {
 	uint32_t opcode;
-	if (!link.pending || !hes_power_decode_header(packet, HES_BATTMGR_PACKET_BYTES, &opcode))
+	if (!link.battmgr_enabled || !link.pending ||
+	    !hes_power_decode_header(packet, HES_BATTMGR_PACKET_BYTES, &opcode))
 		return;
 	const int32_t online = link.poll.raw[HES_USB_ONLINE];
 	if (!hes_power_decode_response(packet, HES_BATTMGR_PACKET_BYTES, fields[link.index], &link.poll))
@@ -255,15 +289,30 @@ static void reply(const uint8_t *packet)
 		invalidate();
 }
 
+static void deliver_packet(const uint8_t *packet, uint32_t total)
+{
+	if (total < 12U)
+		return;
+	const uint32_t owner = get_le32_u(packet);
+	if (owner == HES_BATTMGR_OWNER && total == HES_BATTMGR_PACKET_BYTES) {
+		reply(packet);
+		return;
+	}
+	if (link.client_rx && owner == link.client_owner)
+		link.client_rx(link.client_ctx, packet, total);
+}
+
 static void remember_intent(uint32_t size, uint32_t id)
 {
 	struct channel *c = &link.ch;
-	if (size < HES_BATTMGR_PACKET_BYTES)
+	if (size < HES_BATTMGR_PACKET_BYTES || size > LOCAL_SIZE)
 		return;
 	unsigned slot = REMOTE_COUNT;
 	for (unsigned i = 0; i < REMOTE_COUNT; ++i) {
-		if (c->tx[i].valid && c->tx[i].id == id)
+		if (c->tx[i].valid && c->tx[i].id == id) {
+			c->tx[i].size = size;
 			return;
+		}
 		if (!c->tx[i].valid)
 			slot = i;
 	}
@@ -271,6 +320,7 @@ static void remember_intent(uint32_t size, uint32_t id)
 		c->tx[slot].valid = true;
 		c->tx[slot].busy = false;
 		c->tx[slot].id = id;
+		c->tx[slot].size = size;
 		c->asked = false;
 	}
 }
@@ -388,14 +438,15 @@ static int receive(void)
 		if ((cmd == CONT ? !c->rx[i].left || c->rx[i].left != n + left : used != 0) ||
 		    (uint64_t)used + n + left > LOCAL_SIZE)
 			return -1;
-		if (used + n + left == HES_BATTMGR_PACKET_BYTES)
+		const uint32_t total_pkt = used + n + left;
+		if (total_pkt <= HES_SOCCP_MAX_PACKET)
 			copy_rx(c->rx[i].packet + used, 16, n);
 		if (!left) {
 			fence();
 			if (!control(link.reuse ? DONE_REUSE : DONE, 1, arg))
 				return 0;
-			if (used + n == HES_BATTMGR_PACKET_BYTES)
-				reply(c->rx[i].packet);
+			if (total_pkt <= HES_SOCCP_MAX_PACKET)
+				deliver_packet(c->rx[i].packet, total_pkt);
 			c->rx[i].offered = link.reuse;
 		}
 		c->rx[i].used = left ? used + n : 0;
@@ -434,10 +485,12 @@ static void progress(uint64_t now)
 			c->rx[i].offered = true;
 		}
 	}
-	if (link.pending || link.lost || now < link.due || link.index == FIELD_COUNT)
+	notify_client_state(true);
+	if (!link.battmgr_enabled || link.pending || link.lost || now < link.due ||
+	    link.index == FIELD_COUNT)
 		return;
 	for (unsigned i = 0; i < REMOTE_COUNT; ++i) {
-		if (!c->tx[i].valid || c->tx[i].busy)
+		if (!c->tx[i].valid || c->tx[i].busy || c->tx[i].size < HES_BATTMGR_PACKET_BYTES)
 			continue;
 		uint8_t payload[8 + HES_BATTMGR_PACKET_BYTES] = { HES_BATTMGR_PACKET_BYTES };
 		if (hes_power_encode_request(payload + 8, sizeof(payload) - 8, fields[link.index]) &&
@@ -455,6 +508,67 @@ static void progress(uint64_t now)
 	}
 }
 
+bool hes_soccp_set_client(uint32_t owner, hes_soccp_state_fn on_state,
+                          hes_soccp_rx_fn on_rx, void *ctx)
+{
+	if (on_rx && (owner == 0U || owner == HES_BATTMGR_OWNER))
+		return false;
+	link.client_owner = owner;
+	link.client_state = on_state;
+	link.client_rx = on_rx;
+	link.client_ctx = ctx;
+	link.client_up = false;
+	if (hes_soccp_is_up())
+		notify_client_state(true);
+	return true;
+}
+
+void hes_soccp_set_battmgr_enabled(bool enabled)
+{
+	link.battmgr_enabled = enabled;
+}
+
+bool hes_soccp_is_up(void)
+{
+	return link.desc && !link.failed && !link.closing && link.ch.opened && link.ch.ack;
+}
+
+int hes_soccp_send_raw(const void *data, uint32_t len)
+{
+	if (!data || len < 12U || len > HES_SOCCP_MAX_PACKET || !hes_soccp_is_up())
+		return -1;
+	struct channel *c = &link.ch;
+	unsigned best = REMOTE_COUNT;
+	for (unsigned i = 0; i < REMOTE_COUNT; ++i) {
+		if (!c->tx[i].valid || c->tx[i].busy || c->tx[i].size < len)
+			continue;
+		if (best == REMOTE_COUNT || c->tx[i].size < c->tx[best].size)
+			best = i;
+	}
+	if (best == REMOTE_COUNT) {
+		if (link.raw_intent_req < len) {
+			if (control(INTENT_REQ, 1, len))
+				link.raw_intent_req = len;
+		}
+		return -2;
+	}
+	uint8_t payload[8 + HES_SOCCP_MAX_PACKET];
+	payload[0] = (uint8_t)(len & 0xffU);
+	payload[1] = (uint8_t)((len >> 8) & 0xffU);
+	payload[2] = (uint8_t)((len >> 16) & 0xffU);
+	payload[3] = (uint8_t)((len >> 24) & 0xffU);
+	payload[4] = 0;
+	payload[5] = 0;
+	payload[6] = 0;
+	payload[7] = 0;
+	memcpy(payload + 8, data, len);
+	if (!send_frame(DATA, 1, c->tx[best].id, payload, 8U + len))
+		return -2;
+	c->tx[best].busy = true;
+	link.raw_intent_req = 0;
+	return 0;
+}
+
 enum hes_soccp_result hes_soccp_poll(uint64_t now, struct hes_power_poll *out)
 {
 	if (!out)
@@ -467,11 +581,14 @@ enum hes_soccp_result hes_soccp_poll(uint64_t now, struct hes_power_poll *out)
 	if (!link.rx.words && !lookup(RX, 0, &link.rx))
 		link.failed = true;
 	/* No transaction ID. Retire the channel before retrying a timed-out GET. */
-	if ((link.pending || link.index || link.ch.asked) && now >= link.deadline) {
+	if (link.battmgr_enabled && (link.pending || link.index || link.ch.asked) &&
+	    now >= link.deadline) {
 		invalidate();
 		link.closing = control(CLOSE, 1, 0);
 		if (!link.closing)
 			link.failed = true;
+		else
+			notify_client_state(false);
 	}
 	if (link.rx.words && !link.failed) {
 		if (!fifo_ok(link.rx))
@@ -487,6 +604,7 @@ enum hes_soccp_result hes_soccp_poll(uint64_t now, struct hes_power_poll *out)
 	if (!link.failed)
 		progress(now);
 	if (link.failed) {
+		notify_client_state(false);
 		invalidate();
 		return HES_SOCCP_ERROR;
 	}
@@ -502,12 +620,12 @@ enum hes_soccp_result hes_soccp_poll(uint64_t now, struct hes_power_poll *out)
 		link.due = now + 1000;
 		return HES_SOCCP_LOST;
 	}
-	if (link.index == FIELD_COUNT) {
+	if (link.battmgr_enabled && link.index == FIELD_COUNT) {
 		*out = link.poll;
 		link.poll = (struct hes_power_poll){0};
 		link.index = 0;
 		link.due = now + 10000;
 		return HES_SOCCP_SAMPLE;
 	}
-	return link.ch.opened && link.ch.ack && !link.closing ? HES_SOCCP_READY : HES_SOCCP_WAIT;
+	return hes_soccp_is_up() ? HES_SOCCP_READY : HES_SOCCP_WAIT;
 }

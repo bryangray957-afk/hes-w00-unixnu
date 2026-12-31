@@ -447,11 +447,144 @@ static void test_soccp(void)
 		assert(hes_soccp_poll(4 + 2 * i, &out) == (i == 9 ? HES_SOCCP_SAMPLE : HES_SOCCP_READY));
 	}
 	assert(out.valid == (1U << HES_POWER_FIELDS) - 1);
-	assert(hes_soccp_poll(11000, &out) == HES_SOCCP_READY);
+	assert(hes_soccp_poll(11000, &out) == HES_SOCCP_READY && !out.valid);
 	assert(hes_soccp_poll(13000, &out) == HES_SOCCP_LOST && !out.valid);
 	assert((tx[desc[1] / 4 - 2] & 0xffff) == 3);
 	desc[3] = 1024;
 	assert(hes_soccp_poll(13001, &out) == HES_SOCCP_ERROR);
+}
+
+struct aux_client_log {
+	unsigned up_calls;
+	unsigned down_calls;
+	unsigned rx_calls;
+	uint32_t last_len;
+	uint8_t last_pkt[HES_SOCCP_MAX_PACKET];
+};
+
+static void aux_on_state(void *ctx, bool up)
+{
+	struct aux_client_log *log = ctx;
+	if (up)
+		++log->up_calls;
+	else
+		++log->down_calls;
+}
+
+static void aux_on_rx(void *ctx, const uint8_t *data, uint32_t len)
+{
+	struct aux_client_log *log = ctx;
+	++log->rx_calls;
+	log->last_len = len;
+	if (len <= sizeof(log->last_pkt))
+		memcpy(log->last_pkt, data, len);
+}
+
+static void test_soccp_mux(void)
+{
+	static uint32_t ram[HES_SMEM_BYTES / 4];
+	memset(ram, 0, sizeof(ram));
+	uint32_t ipcc[4] = {0}, lock = 0;
+	uint32_t *toc = ram + (HES_SMEM_BYTES - 4096) / 4;
+	uint32_t *p = ram + 1024;
+	struct hes_power_poll out;
+	struct aux_client_log aux = {0};
+
+	toc[0] = 0x434f5424;
+	toc[1] = toc[2] = 1;
+	toc[8] = 4096;
+	toc[9] = p[2] = p[4] = 32768;
+	toc[11] = p[1] = 19U << 16;
+	p[0] = 0x54525024;
+	p[3] = 32 + 16 + 2048;
+	p[8] = (480U << 16) | 0xa5a5;
+	p[9] = 2048;
+	uint32_t *rx = p + 12, *desc = rx + 512 + 4, *tx = desc + 8 + 4;
+
+	assert(hes_soccp_init(ram, sizeof(ram), ipcc, &lock));
+	hes_soccp_set_battmgr_enabled(false);
+	assert(!hes_soccp_set_client(0, aux_on_state, aux_on_rx, &aux));
+	assert(!hes_soccp_set_client(HES_BATTMGR_OWNER, aux_on_state, aux_on_rx, &aux));
+	assert(hes_soccp_set_client(32779U, aux_on_state, aux_on_rx, &aux));
+	assert(!hes_soccp_is_up());
+	assert(hes_soccp_send_raw((const uint8_t[12]){0}, 12) == -1);
+
+	/* Bring up GLINK channel with only a small 64B remote intent first. */
+	assert(hes_soccp_poll(0, &out) == HES_SOCCP_WAIT);
+	const uint32_t cid = 9U << 16;
+	rx[0] = (1U << 16) | 1;
+	rx[1] = 1;
+	rx[2] = cid | 2;
+	rx[3] = sizeof(HES_PMIC_GLINK_CHANNEL);
+	memcpy(rx + 4, HES_PMIC_GLINK_CHANNEL, sizeof(HES_PMIC_GLINK_CHANNEL));
+	desc[3] = 40;
+	assert(hes_soccp_poll(1, &out) == HES_SOCCP_WAIT);
+	rx[10] = (1U << 16) | 4;
+	rx[12] = cid | 5;
+	rx[13] = 1;
+	rx[14] = 64;
+	rx[15] = 41;
+	desc[3] = 64;
+	assert(hes_soccp_poll(2, &out) == HES_SOCCP_READY);
+	assert(hes_soccp_is_up() && aux.up_calls == 1 && aux.down_calls == 0);
+	const uint32_t tx_after_up = desc[1];
+	/* BATTMGR disabled: no GET frame queued even after due time. */
+	assert(hes_soccp_poll(20000, &out) == HES_SOCCP_READY && desc[1] == tx_after_up);
+
+	/* Oversize raw send fails closed. */
+	uint8_t ucsi_tx[544] = {0};
+	ucsi_tx[0] = 0x0b; ucsi_tx[1] = 0x80; /* 32779 LE */
+	assert(hes_soccp_send_raw(ucsi_tx, 641) == -1);
+	/* Needs 544B intent but only 64B exists -> -2 and emits INTENT_REQ. */
+	assert(hes_soccp_send_raw(ucsi_tx, 544) == -2);
+	assert((tx[tx_after_up / 4] & 0xffff) == 7 && tx[tx_after_up / 4 + 1] == 544);
+	desc[0] = desc[1];
+
+	/* Remote advertises a 544B intent id=42; send now succeeds. */
+	uint32_t rpos = desc[3];
+	rx[rpos / 4] = cid | 5;
+	rx[rpos / 4 + 1] = 1;
+	rx[rpos / 4 + 2] = 544;
+	rx[rpos / 4 + 3] = 42;
+	desc[3] = rpos + 16;
+	assert(hes_soccp_poll(20001, &out) == HES_SOCCP_READY);
+	assert(hes_soccp_send_raw(ucsi_tx, 544) == 0);
+	const uint32_t tx_off = desc[1] / 4 - (16 + 544) / 4;
+	const uint32_t last_tx_hdr = tx[tx_off];
+	assert((last_tx_hdr & 0xffff) == 9);
+	assert(tx[tx_off + 1] == 42);
+	assert(tx[tx_off + 2] == 544);
+	assert(tx[tx_off + 3] == 0);
+
+	/* Deliver a 544B UCSI packet split across DATA (200B) + CONT (344B). */
+	uint8_t ucsi_rx[544];
+	memset(ucsi_rx, 0x5a, sizeof(ucsi_rx));
+	ucsi_rx[0] = 0x0b; ucsi_rx[1] = 0x80; ucsi_rx[2] = 0; ucsi_rx[3] = 0;
+	ucsi_rx[8] = 0x11; ucsi_rx[9] = 0; ucsi_rx[10] = 0; ucsi_rx[11] = 0;
+	ucsi_rx[543] = 0xa5;
+	rpos = desc[3];
+	rx[rpos / 4] = cid | 9;
+	rx[rpos / 4 + 1] = 1;
+	rx[rpos / 4 + 2] = 200;
+	rx[rpos / 4 + 3] = 344;
+	memcpy(rx + rpos / 4 + 4, ucsi_rx, 200);
+	rpos += 16 + 200;
+	rx[rpos / 4] = cid | 12; /* CONT */
+	rx[rpos / 4 + 1] = 1;
+	rx[rpos / 4 + 2] = 344;
+	rx[rpos / 4 + 3] = 0;
+	memcpy(rx + rpos / 4 + 4, ucsi_rx + 200, 344);
+	desc[3] = rpos + 16 + 344;
+	assert(hes_soccp_poll(20002, &out) == HES_SOCCP_READY);
+	assert(aux.rx_calls == 1 && aux.last_len == 544 && !memcmp(aux.last_pkt, ucsi_rx, 544));
+
+	/* Close channel -> client receives down notification and poll reports LOST. */
+	rpos = desc[3];
+	rx[rpos / 4] = cid | 3; /* CLOSE */
+	rx[rpos / 4 + 1] = 0;
+	desc[3] = rpos + 8;
+	assert(hes_soccp_poll(20003, &out) == HES_SOCCP_LOST);
+	assert(!hes_soccp_is_up() && aux.down_calls == 1);
 }
 #endif
 
@@ -459,6 +592,7 @@ int main(void)
 {
 #ifdef HES_TEST_SOCCP
 	test_soccp();
+	test_soccp_mux();
 #endif
 	test_wire();
 	test_power();

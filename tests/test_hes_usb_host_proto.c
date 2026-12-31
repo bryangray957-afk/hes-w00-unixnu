@@ -9,8 +9,10 @@ static void test_dwc3(void)
 	struct hes_dwc3_version v;
 	uint32_t result = 0;
 	assert(HES_DWC3_BASE == 0x0a600000u && HES_DWC3_BYTES == 0xd93cu);
-	assert(HES_USB_SMMU_BYTES == 0x100000u && HES_USB_SID == 0x40u);
+	assert(HES_USB_SMMU_BYTES == 0x200000u && HES_USB_SID == 0x40u);
+	assert(HES_USB_CORE_INTID == 165u && HES_USB_UCSI_OWNER == 32779u);
 	assert(HES_EUSB2_BASE == 0x088e3000u && HES_QMP_BASE == 0x088e8000u);
+	assert(HES_EUSB2_REPEATER_BUS == 1u && HES_EUSB2_REPEATER_PPID == 0x7fdu);
 	assert(HES_DWC3_GRXFSIZ0 == 0xc380u && HES_DWC3_GUCTL == 0xc12cu);
 
 	assert(hes_dwc3_version(0x5533330au, 0, &v));
@@ -479,6 +481,10 @@ static void test_xhci_driver(void)
 	assert(hes_usb_host_mode_allowed(2, 0));
 	assert(!hes_usb_host_mode_allowed(2, 1));
 	assert(!hes_usb_host_mode_allowed(2, 2));
+	assert(hes_usb_host_mode_allowed(3, 0));
+	assert(hes_usb_host_mode_allowed(3, 1));
+	assert(!hes_usb_host_mode_allowed(3, 2));
+	assert(!hes_usb_host_mode_allowed(4, 0));
 
 	struct fake_xhci f = {0};
 	f.regs[HES_XHCI_CAPLENGTH / 4] = 0x01100040U; /* cap=0x40, hci=1.1 */
@@ -519,6 +525,240 @@ static void test_xhci_driver(void)
 	assert(hes_xhci_complete(&r, &comp));
 	assert(r.pending == 0);
 }
+
+#include "HesUcsiProto.h"
+
+static uint32_t le32_r(const uint8_t *p)
+{
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void le32_w(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t)(v & 0xffu);
+	p[1] = (uint8_t)((v >> 8) & 0xffu);
+	p[2] = (uint8_t)((v >> 16) & 0xffu);
+	p[3] = (uint8_t)((v >> 24) & 0xffu);
+}
+
+static size_t make_ucsi_read_rx(uint8_t *buf, size_t buf_bytes, uint16_t ver, uint32_t cci, uint32_t msg_in0, uint8_t msg_in4)
+{
+	memset(buf, 0, 12u + buf_bytes);
+	le32_w(buf, HES_UCSI_OWNER);
+	le32_w(buf + 4, 1u);
+	le32_w(buf + 8, HES_UCSI_OP_READ);
+	buf[12] = (uint8_t)(ver & 0xffu);
+	buf[13] = (uint8_t)(ver >> 8);
+	le32_w(buf + 16, cci);
+	le32_w(buf + 28, msg_in0);
+	buf[32] = msg_in4;
+	return 12u + buf_bytes;
+}
+
+static size_t make_ucsi_write_ack(uint8_t *buf)
+{
+	memset(buf, 0, 16u);
+	le32_w(buf, HES_UCSI_OWNER);
+	le32_w(buf + 4, 1u);
+	le32_w(buf + 8, HES_UCSI_OP_WRITE);
+	return 16u;
+}
+
+static void test_smmu_and_helpers(void)
+{
+	const uint32_t cr0 = 0x002b0406u & ~9u;
+	const uint32_t id0 = 0x4c017e74u; /* 116 streams, S1TS=1, CTS=1 */
+	const uint32_t id1 = 0x60000051u; /* 128 pages, 81 banks, stage2=0 */
+	const uint32_t id2 = 0x00005511u; /* PTFS4K=1 */
+	uint32_t smrs[128] = {0}, s2crs[128] = {0}, sctlrs[128] = {0};
+	struct hes_usb_smmu_plan plan = {0};
+
+	/* Stream 0 already belongs to UFS (SID 0x60 -> bank 0). */
+	smrs[0] = 0x80000060u;
+	s2crs[0] = 0u;
+	sctlrs[0] = 1u;
+	/* Bank 79 belongs to DPU (top two banks 79/80 must stay untouched). */
+	sctlrs[79] = 1u;
+	assert(hes_usb_smmu_plan(cr0, id0, id1, id2, smrs, s2crs, 128, sctlrs, 81, &plan));
+	assert(!plan.reuse_slot && plan.slot == 1u && plan.bank == 78u && plan.pages == 128u);
+
+	/* Reuse exact unshared SID 0x40 slot & bank. */
+	smrs[3] = 0x80000040u;
+	s2crs[3] = 5u;
+	assert(hes_usb_smmu_plan(cr0, id0, id1, id2, smrs, s2crs, 128, sctlrs, 81, &plan));
+	assert(plan.reuse_slot && plan.slot == 3u && plan.bank == 5u);
+
+	/* Multi-match rejects. */
+	smrs[4] = 0x80000040u;
+	assert(!hes_usb_smmu_plan(cr0, id0, id1, id2, smrs, s2crs, 128, sctlrs, 81, &plan));
+	smrs[4] = 0u;
+
+	/* Masked match rejects. */
+	smrs[3] = 0x80010040u;
+	assert(!hes_usb_smmu_plan(cr0, id0, id1, id2, smrs, s2crs, 128, sctlrs, 81, &plan));
+	smrs[3] = 0x80000040u;
+
+	/* Shared bank with another stream picks a fresh bank instead. */
+	smrs[5] = 0x80000080u;
+	s2crs[5] = 5u;
+	assert(hes_usb_smmu_plan(cr0, id0, id1, id2, smrs, s2crs, 128, sctlrs, 81, &plan));
+	assert(plan.reuse_slot && plan.slot == 3u && plan.bank == 78u);
+
+	/* L1 identity table check: 0..1 unmapped, 2..63 1 GiB WB-RWA ISH blocks. */
+	uint64_t l1[64];
+	assert(!hes_usb_smmu_build_l1_identity(NULL, 64));
+	assert(!hes_usb_smmu_build_l1_identity(l1, 63));
+	assert(hes_usb_smmu_build_l1_identity(l1, 64));
+	assert(l1[0] == 0ULL && l1[1] == 0ULL);
+	assert(l1[2] == ((2ULL << 30) | (1ULL << 10) | (3ULL << 8) | (1ULL << 6) | 1ULL));
+	assert(l1[63] == ((63ULL << 30) | (1ULL << 10) | (3ULL << 8) | (1ULL << 6) | 1ULL));
+
+	/* U3 suspend guard on active port. */
+	const uint32_t old_active = HES_PORT_PP | HES_PORT_CCS | HES_PORT_PED;
+	const uint32_t req_u3 = HES_PORT_PP | HES_PORT_LWS | (3u << 5);
+	assert(hes_xhci_u3_suspend_guard(old_active, req_u3) == (HES_PORT_PP | (3u << 5)));
+	assert(hes_xhci_u3_suspend_guard(HES_PORT_PP, req_u3) == req_u3);
+	const uint32_t req_u0 = HES_PORT_PP | HES_PORT_LWS | (0u << 5);
+	assert(hes_xhci_u3_suspend_guard(old_active, req_u0) == req_u0);
+
+	/* DWC3 GCTL1 host quirks. */
+	struct hes_dwc3_version v31 = { HES_DWC3_USB31, 0x3230302au };
+	assert(hes_dwc3_host_gctl1(0u, &v31) == (HES_GCTL1_L1_SUSPEND_THRLD | HES_GCTL1_PARK_DIS_HS |
+	                                         HES_GCTL1_PARK_DIS_SS | HES_GCTL1_EL23_GAP_1));
+	struct hes_dwc3_version v30 = { HES_DWC3_USB3, 0x330au };
+	assert(hes_dwc3_host_gctl1(HES_GCTL1_EL23_GAP_MASK, &v30) ==
+	       (HES_GCTL1_EL23_GAP_MASK | HES_GCTL1_L1_SUSPEND_THRLD |
+	        HES_GCTL1_PARK_DIS_HS | HES_GCTL1_PARK_DIS_SS));
+
+	/* Live-FDT PMIH010X repeater host sequence. */
+	struct hes_usb_reg_pair seq[16];
+	assert(hes_usb_repeater_host_seq(seq, 12) == 0u);
+	assert(hes_usb_repeater_host_seq(seq, 16) == 13u);
+	assert(seq[0].reg == 0x46u && seq[0].val == 0x80u);
+	assert(seq[1].reg == 0x50u && seq[1].val == 0x01u);
+	assert(seq[2].reg == 0x51u && seq[2].val == 0x09u);
+	assert(seq[10].reg == 0x59u && seq[10].val == 0x03u);
+	assert(seq[11].reg == 0xe8u && seq[11].val == 0x40u);
+	assert(seq[12].reg == 0xedu && seq[12].val == 0x40u);
+
+	/* VBUS derivation combining UCSI + BATTMGR. */
+	struct hes_ucsi_status us = { .role = HES_ROLE_HOST, .connected = true, .source = true, .power_mode = 1, .partner = 2 };
+	assert(hes_usb_derive_vbus(NULL, false, false, 0) == HES_VBUS_UNKNOWN);
+	assert(hes_usb_derive_vbus(&us, false, false, 0) == HES_VBUS_LOCAL);
+	us.source = false;
+	assert(hes_usb_derive_vbus(&us, true, true, 4800) == HES_VBUS_EXTERNAL);
+	assert(hes_usb_derive_vbus(&us, true, false, 0) == HES_VBUS_SAFE0);
+	assert(hes_usb_derive_vbus(&us, false, false, 0) == HES_VBUS_EXTERNAL);
+	us.connected = false;
+	assert(hes_usb_derive_vbus(&us, true, false, 0) == HES_VBUS_SAFE0);
+	assert(hes_usb_derive_vbus(&us, true, true, 5000) == HES_VBUS_EXTERNAL);
+}
+
+static void step_write_read(struct hes_ucsi_client *u, size_t buf_bytes, uint32_t cci,
+                            uint32_t msg_in0, uint8_t msg_in4, uint8_t *tx, size_t tx_cap, size_t *out_len)
+{
+	uint8_t rx[HES_UCSI_MAX_MSG];
+	size_t rlen = make_ucsi_write_ack(rx);
+	assert(hes_ucsi_on_rx(u, rx, rlen, tx, tx_cap) == 12u);
+	assert(le32_r(tx + 8) == HES_UCSI_OP_READ);
+	rlen = make_ucsi_read_rx(rx, buf_bytes, 0x0200u, cci, msg_in0, msg_in4);
+	*out_len = hes_ucsi_on_rx(u, rx, rlen, tx, tx_cap);
+}
+
+static void test_ucsi_client(void)
+{
+	struct hes_ucsi_client u;
+	uint8_t tx[HES_UCSI_MAX_MSG], rx[HES_UCSI_MAX_MSG];
+	size_t n;
+
+	/* Full UCSI 2.0 (528B buffer) bring-up with CLEAR_RESET on first read. */
+	assert(hes_ucsi_init(&u, tx, sizeof(tx)) == 12u);
+	assert(le32_r(tx) == HES_UCSI_OWNER && le32_r(tx + 8) == HES_UCSI_OP_READ);
+	n = hes_ucsi_on_rx(&u, rx, make_ucsi_read_rx(rx, HES_UCSI_V2_BUF, 0x0200u, 1u << 27, 0, 0), tx, sizeof(tx));
+	assert(n == 12u + HES_UCSI_V2_BUF + 4u && u.state == HES_UCSI_CLEAR_RESET && u.buffer_bytes == HES_UCSI_V2_BUF);
+	assert(le32_r(tx + 20) == 0x05u); /* CLEAR_RESET */
+
+	step_write_read(&u, HES_UCSI_V2_BUF, 0u, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_RESET && le32_r(tx + 20) == 0x01u); /* PPM_RESET */
+
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 27, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_ENABLE_MIN);
+
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 31, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_ACK_ENABLE_MIN && le32_r(tx + 20) == (0x04u | (1u << 17))); /* ACK_CC */
+
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 29, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_GET_CAP && le32_r(tx + 20) == 0x06u);
+
+	/* 1 connector, features=0x0000 */
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 31, 0u, 1u, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_ACK_GET_CAP && u.num_connectors == 1u);
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 29, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_GET_CONN_CAP);
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 31, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_ACK_GET_CONN_CAP);
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 29, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_GET_INIT_STATUS);
+
+	/* Connected UFP host source */
+	const uint32_t host_status = 0x40390000u;
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 31, host_status, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_ACK_INIT_STATUS && u.conns[1].valid && u.conns[1].decoded.role == HES_ROLE_HOST);
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 29, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_ENABLE_FULL);
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 31, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_ACK_ENABLE_FULL);
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 29, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_POST_READ && n == 12u);
+	n = hes_ucsi_on_rx(&u, rx, make_ucsi_read_rx(rx, HES_UCSI_V2_BUF, 0x0200u, 0u, 0, 0), tx, sizeof(tx));
+	assert(n == 0u && u.state == HES_UCSI_READY && u.ready);
+
+	/* Async NOTIFY with stale CC + connector 1 change preserved across ACK_STALE_CC. */
+	memset(rx, 0, 16u);
+	le32_w(rx, HES_UCSI_OWNER);
+	le32_w(rx + 8, HES_UCSI_OP_NOTIFY);
+	n = hes_ucsi_on_rx(&u, rx, 16u, tx, sizeof(tx));
+	assert(n == 12u && u.state == HES_UCSI_IND_READ);
+	n = hes_ucsi_on_rx(&u, rx, make_ucsi_read_rx(rx, HES_UCSI_V2_BUF, 0x0200u, (1u << 31) | 1u, 0, 0), tx, sizeof(tx));
+	assert(u.state == HES_UCSI_ACK_STALE_CC && u.change_pending);
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 29, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_ASK_STATUS);
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 31, 0x202b4000u, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_ACK_STATUS && u.conns[1].decoded.role == HES_ROLE_DEVICE);
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 29, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_ACK_CHANGE && le32_r(tx + 20) == (0x04u | (1u << 16))); /* ACK_CI */
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 29, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_READY && u.changes == 1u);
+
+	/* Request SET_UOR(Host) -> error -> GET_ERR_STATUS -> back to READY. */
+	assert(hes_ucsi_request_host_role(&u));
+	n = hes_ucsi_on_tick(&u, tx, sizeof(tx));
+	assert(n > 0u && u.state == HES_UCSI_SET_UOR_HOST);
+	step_write_read(&u, HES_UCSI_V2_BUF, (1u << 31) | (1u << 30), 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_ACK_UOR_HOST && u.cmd_need_err);
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 29, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_GET_ERR_STATUS && le32_r(tx + 20) == 0x13u);
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 31, 0x0042u, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_ACK_ERR_STATUS && u.last_error == 0x0042u);
+	step_write_read(&u, HES_UCSI_V2_BUF, 1u << 29, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_READY && u.host_role_error);
+
+	/* Malformed/wrong-owner RX ignored; bounded BUSY -> CANCEL recovery. */
+	le32_w(rx, 32778u);
+	assert(hes_ucsi_on_rx(&u, rx, 60u, tx, sizeof(tx)) == 0u);
+	u.state = HES_UCSI_ASK_STATUS;
+	u.awaiting_rx = true;
+	for (unsigned i = 0; i < HES_UCSI_BUSY_GRACE - 1u; ++i) {
+		assert(hes_ucsi_on_rx(&u, rx, make_ucsi_read_rx(rx, HES_UCSI_V1_BUF, 0x0120u, 1u << 28, 0, 0), tx, sizeof(tx)) == 0u);
+		u.awaiting_rx = true;
+	}
+	assert(hes_ucsi_on_rx(&u, rx, make_ucsi_read_rx(rx, HES_UCSI_V1_BUF, 0x0120u, 1u << 28, 0, 0), tx, sizeof(tx)) > 0u);
+	assert(u.state == HES_UCSI_CANCEL && le32_r(tx + 20) == 0x02u);
+	step_write_read(&u, HES_UCSI_V1_BUF, 1u << 26, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_ACK_CANCEL);
+	step_write_read(&u, HES_UCSI_V1_BUF, 1u << 29, 0, 0, tx, sizeof(tx), &n);
+	assert(u.state == HES_UCSI_READY);
+}
 #endif
 
 int main(void)
@@ -533,6 +773,8 @@ int main(void)
 	test_typec();
 #ifdef HES_TEST_XHCI
 	test_xhci_driver();
+	test_smmu_and_helpers();
+	test_ucsi_client();
 #endif
 	puts("HesUsbHostProto: all tests passed");
 	return 0;

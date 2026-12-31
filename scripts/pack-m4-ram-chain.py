@@ -557,19 +557,19 @@ def main() -> int:
     if args.stage4c:
         t1_args = replace_tokens(boot_args, {
             "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "185", "backlight": "1", "vsync": "185",
-            "hes-touch": "1", "hes-touch-wake": "1", "hes-touch-orient": "0",
+            "hes-touch": "1", "hes-touch-wake": "1",
         })
         t2_args = replace_tokens(boot_args, {
             "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "185", "backlight": "1", "vsync": "185",
-            "hes-touch": "2", "hes-touch-wake": "1", "hes-touch-orient": "0",
+            "hes-touch": "2", "hes-touch-wake": "1",
         })
         t3_args = replace_tokens(boot_args, {
             "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "185", "backlight": "1", "vsync": "185",
-            "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
+            "hes-touch": "3", "hes-touch-wake": "1",
         })
         t3_land_args = replace_tokens(boot_args, {
             "tb-land": "1", "dpu-scanout": "1", "dpu-vblank": "1", "dpu-hz": "185", "backlight": "1", "vsync": "185",
-            "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
+            "hes-touch": "3", "hes-touch-wake": "1",
         })
         notouch_args = replace_tokens(boot_args, {
             "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "185", "backlight": "1", "vsync": "185",
@@ -577,27 +577,27 @@ def main() -> int:
         })
         t3_240_args = replace_tokens(boot_args, {
             "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "240", "dpu-allow-240": "1", "backlight": "1", "vsync": "240",
-            "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
+            "hes-touch": "3", "hes-touch-wake": "1",
         })
         t3_s1_120_args = replace_tokens(boot_args, {
             "dpu-scanout": "1", "dpu-vblank": "1", "dpu-hz": "120", "backlight": "1", "vsync": "120",
-            "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
+            "hes-touch": "3", "hes-touch-wake": "1",
         })
         t3_s2_120_args = replace_tokens(boot_args, {
             "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "120", "backlight": "1", "vsync": "120",
-            "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
+            "hes-touch": "3", "hes-touch-wake": "1",
         })
         t3_s2_sync_args = replace_tokens(boot_args, {
             "dpu-scanout": "2", "dpu-flip-sync": "1", "dpu-vblank": "1", "dpu-hz": "120", "backlight": "1", "vsync": "120",
-            "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
+            "hes-touch": "3", "hes-touch-wake": "1",
         })
         t3_land_120_args = replace_tokens(boot_args, {
             "tb-land": "1", "dpu-scanout": "1", "dpu-vblank": "1", "dpu-hz": "120", "backlight": "1", "vsync": "120",
-            "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
+            "hes-touch": "3", "hes-touch-wake": "1",
         })
         t3_gop_args = replace_tokens(boot_args, {
             "dpu-scanout": "0", "dpu-vblank": "0", "dpu-hz": "0", "backlight": "0", "vsync": "120",
-            "hes-touch": "3", "hes-touch-wake": "1", "hes-touch-orient": "0",
+            "hes-touch": "3", "hes-touch-wake": "1",
         })
         power_entries = []
         for level, label in ((1, "TSENS + shadow fan"), (2, "Raw BATTMGR"), (3, "Verified battery")):
@@ -919,6 +919,29 @@ def main() -> int:
             'action = "shutdown"',
             "",
         ])
+    parsed_menu = tomllib.loads(toml_text)
+    max_entry_id = ""
+    max_entry_len = 0
+    checked_entries = 0
+    for entry in parsed_menu.get("entry", []):
+        if "args" not in entry:
+            continue
+        eid = entry.get("id", "?")
+        raw_args = entry["args"]
+        try:
+            args_bytes = raw_args.encode("ascii")
+        except UnicodeEncodeError as exc:
+            raise SystemExit(f"ERROR: entry '{eid}' boot-args contains non-ASCII characters: {exc}") from exc
+        if len(args_bytes) > 1023:
+            raise SystemExit(
+                f"ERROR: entry '{eid}' boot-args is {len(args_bytes)} B (> 1023 B DarwinBoot CommandLine limit)"
+            )
+        checked_entries += 1
+        if len(args_bytes) > max_entry_len:
+            max_entry_len = len(args_bytes)
+            max_entry_id = eid
+    print(f"[*] Verified {checked_entries} menu entries <= 1023 B (max: {max_entry_id} = {max_entry_len} B)")
+
     fat_files = {
         "kernel.macho": kernel_in,
         "kernel.macho.adt": adt_path,

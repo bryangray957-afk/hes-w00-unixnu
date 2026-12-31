@@ -46,6 +46,8 @@ jobs:
             device/scripts/build-hes-audio-haptics.py \
             device/scripts/build-hes-wireless.py \
             device/scripts/build-hes-camera.py \
+            device/scripts/analyze-hes-fan-clock.py \
+            device/scripts/analyze-hes-fan-trace.py \
             device/scripts/make-hes-w00-adt.py \
             device/probe/audit-probe.py
           python3 - <<'PY'
@@ -69,6 +71,10 @@ jobs:
           print('YAML checks passed')
           PY
 
+      - name: verify offline fan evidence analysis
+        working-directory: device
+        run: python3 -m unittest discover -s tests -p 'test_hes_fan_*analysis.py' -v
+
       - name: host-test display, touch, and stage4c2 protocol code
         working-directory: device
         run: |
@@ -80,6 +86,10 @@ jobs:
           gcc $flags -Ipackage/HesSpmi tests/test_hes_spmi_proto.c \
             package/HesSpmi/HesSpmiProto.c -o /tmp/test_hes_spmi_proto
           /tmp/test_hes_spmi_proto
+          gcc $flags -Ipackage/HesPower -Ipackage/HesSpmi tests/test_hes_fan_hw_proto.c \
+            package/HesPower/HesFanHwProto.c package/HesSpmi/HesSpmiProto.c \
+            -o /tmp/test_hes_fan_hw_proto
+          /tmp/test_hes_fan_hw_proto
           gcc $flags tests/test_hes_touch_proto.c package/HesTouch/HesTouchProto.c \
             package/HesTouch/HesTouchTrack.c package/HesTouch/HesButtonsProto.c \
             -o /tmp/test_hes_touch_proto

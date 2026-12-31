@@ -13,6 +13,7 @@
 #include "HesSoccpGlink.h"
 #include "HesBatteryOcv.h"
 #include "HesFanProto.h"
+#include "HesFanHwProto.h"
 #include "HesSpmiHw.h"
 #include "HesSpmiProto.h"
 
@@ -333,6 +334,15 @@ void initFanHardware()
 	}
 	if (!okPwm || !okPwmG || !okFg || !okPwr) {
 		printf("HES POWER: fan active disabled: census incomplete (shadow only)\n");
+		return;
+	}
+	if (pwmType == 0x13U) {
+		const hes_fan_hw_identity ids[HES_FAN_HW_BLOCKS] = {
+			{ pwmType, pwmSub, pwmOwner }, { pwmGType, pwmGSub, pwmGOwner },
+			{ fgType, fgSub, fgOwner }, { pwrType, pwrSub, pwrOwner }
+		};
+		printf("HES POWER: fan type13 candidate identity=%s; active writes remain disabled\n",
+		       hes_fan_hw_identity_matches(ids) ? "matched" : "unmatched");
 		return;
 	}
 	if (!hes_pmic_pwm_is_valid(pwmType, pwmSub) ||

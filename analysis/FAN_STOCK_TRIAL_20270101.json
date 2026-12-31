@@ -1,0 +1,40 @@
+{
+  "scope": "saved authorized stock trial; offline validation only",
+  "accepted": true,
+  "trace_events": 278,
+  "cpu_buffers": 8,
+  "trace_loss_counters_zero": true,
+  "target_rpm": 7000,
+  "measured_rpm": null,
+  "pwm_enabled_interval_seconds": "5.607740",
+  "applies": [
+    {
+      "enabled": true,
+      "period_ns": 40000,
+      "duty_ns": 11600,
+      "register_writes": 22,
+      "hardware_transfers": 24
+    },
+    {
+      "enabled": true,
+      "period_ns": 40000,
+      "duty_ns": 12000,
+      "register_writes": 6,
+      "hardware_transfers": 8
+    },
+    {
+      "enabled": false,
+      "period_ns": 40000,
+      "duty_ns": 0,
+      "register_writes": 20,
+      "hardware_transfers": 20
+    }
+  ],
+  "restored_off": true,
+  "instance_removed": true,
+  "debugfs_mounts_remaining": false,
+  "bulk_payload_bytes_observed": false,
+  "external_waveform_measured": false,
+  "macos_active_validated": false,
+  "capture_sha256": "75928e96ac2b513b48074f1fdb8727f00c4250b0e2071a1198916336acb54828"
+}

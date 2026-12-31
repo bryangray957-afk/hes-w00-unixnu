@@ -416,7 +416,7 @@ def main() -> int:
     ap.add_argument(
         "--default-entry",
         default="xnu",
-        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240", "xnu-p1", "xnu-p2", "xnu-p3"],
+        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240", "xnu-p1", "xnu-p2", "xnu-p3", "xnu-u1", "xnu-u2", "xnu-a1", "xnu-w1", "xnu-c1"],
         help="Default menu entry ID",
     )
     ap.add_argument("--out-name", default="hes-chain-m4-kernel.efi", help="Output EFI filename under --out-dir")

@@ -149,16 +149,28 @@ void unmapWindow(Window &w)
 
 uint32_t rd(const Window &w, uint32_t off)
 {
-	const uint32_t v = w.words[off / 4];
+	volatile uint32_t *addr = &w.words[off / 4];
+	uint32_t v;
+#if defined(__aarch64__)
+	// Explicit non-writeback load so Gunyah Stage-2 sets ESR_EL2.ISV=1.
+	__asm__ volatile("ldr %w0, [%1]" : "=r"(v) : "r"(addr) : "memory");
 	__asm__ volatile("dsb ld" ::: "memory");
+#else
+	v = *addr;
+#endif
 	return v;
 }
 
 void wr(const Window &w, uint32_t off, uint32_t v)
 {
+	volatile uint32_t *addr = &w.words[off / 4];
+#if defined(__aarch64__)
 	__asm__ volatile("dsb sy" ::: "memory");
-	w.words[off / 4] = v;
+	__asm__ volatile("str %w0, [%1]" :: "r"(v), "r"(addr) : "memory");
 	__asm__ volatile("dsb sy" ::: "memory");
+#else
+	*addr = v;
+#endif
 }
 
 /* ---- Gates and pads ---- */

@@ -64,4 +64,19 @@
 #define HES_LPASS_LPI_BASE           0x07760000U
 #define HES_ADSP_RPROC_BASE          0x03000000U
 
+/* SM8850P GCC CBCR halt_reg offsets (CLK_OFF = bit 31) for QUP4/HUB0/QUP1. */
+#define HES_AUDIO_GCC_BASE           0x00100000U
+#define HES_AUDIO_GCC_CLK_OFF        (1U << 31)
+#define HES_AW_GCC_M_AHB_CBCR        0x23548U
+#define HES_AW_GCC_S_AHB_CBCR        0x2354CU
+#define HES_AW_GCC_CORE_CBCR         0x23550U
+#define HES_AW_GCC_SE_CBCR           0xA93B8U
+#define HES_FS_GCC_S_AHB_CBCR        0x23000U
+#define HES_FS_GCC_CORE_CBCR         0x23004U
+#define HES_FS_GCC_SE_CBCR           0x17074U
+#define HES_WCD_GCC_M_AHB_CBCR       0x23140U
+#define HES_WCD_GCC_S_AHB_CBCR       0x23144U
+#define HES_WCD_GCC_CORE_CBCR        0x23148U
+#define HES_WCD_GCC_SE_CBCR          0x18290U
+
 #endif

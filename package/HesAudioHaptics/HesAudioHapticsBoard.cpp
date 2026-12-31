@@ -46,16 +46,29 @@ bool mapWindow(Window &w, uint64_t pa, uint64_t len, bool writable = false)
 
 uint32_t read32(void *ctx, uint32_t offset)
 {
-	const uint32_t value = static_cast<Window *>(ctx)->words[offset / 4];
+	volatile uint32_t *addr = &static_cast<Window *>(ctx)->words[offset / 4];
+	uint32_t value;
+#if defined(__aarch64__)
+	// Explicit non-writeback load so Gunyah Stage-2 sets ESR_EL2.ISV=1.
+	__asm__ volatile("ldr %w0, [%1]" : "=r"(value) : "r"(addr) : "memory");
 	__asm__ volatile("dsb ld" ::: "memory");
+#else
+	value = *addr;
+#endif
 	return value;
 }
 
 // Only installed on the dedicated QUP4 SE3 window. All offsets are SE-relative.
 void writeAW(void *ctx, uint32_t offset, uint32_t value)
 {
-	static_cast<Window *>(ctx)->words[offset / 4] = value;
+	volatile uint32_t *addr = &static_cast<Window *>(ctx)->words[offset / 4];
+#if defined(__aarch64__)
 	__asm__ volatile("dsb sy" ::: "memory");
+	__asm__ volatile("str %w0, [%1]" :: "r"(value), "r"(addr) : "memory");
+	__asm__ volatile("dsb sy" ::: "memory");
+#else
+	*addr = value;
+#endif
 }
 
 void delayUs(void *, uint32_t us)
@@ -70,8 +83,45 @@ uint64_t nowUs(void *)
 	return ns / 1000ULL;
 }
 
-void censusSE(const char *name, uint32_t pa)
+constexpr uint32_t kAwClocks[] = {
+	HES_AW_GCC_M_AHB_CBCR, HES_AW_GCC_S_AHB_CBCR,
+	HES_AW_GCC_CORE_CBCR, HES_AW_GCC_SE_CBCR
+};
+constexpr uint32_t kFsClocks[] = {
+	HES_FS_GCC_S_AHB_CBCR, HES_FS_GCC_CORE_CBCR, HES_FS_GCC_SE_CBCR
+};
+constexpr uint32_t kWcdClocks[] = {
+	HES_WCD_GCC_M_AHB_CBCR, HES_WCD_GCC_S_AHB_CBCR,
+	HES_WCD_GCC_CORE_CBCR, HES_WCD_GCC_SE_CBCR
+};
+
+bool clocksRunning(const uint32_t *cbcrs, size_t count, uint32_t *offReg, uint32_t *offVal)
 {
+	for (size_t i = 0; i < count; ++i) {
+		Window w;
+		if (!mapWindow(w, static_cast<uint64_t>(HES_AUDIO_GCC_BASE) + cbcrs[i], 4)) {
+			*offReg = cbcrs[i];
+			*offVal = UINT32_MAX;
+			return false;
+		}
+		const uint32_t val = read32(&w, 0);
+		if (val == UINT32_MAX || (val & HES_AUDIO_GCC_CLK_OFF) != 0U) {
+			*offReg = cbcrs[i];
+			*offVal = val;
+			return false;
+		}
+	}
+	return true;
+}
+
+void censusSE(const char *name, uint32_t pa, const uint32_t *cbcrs, size_t count)
+{
+	uint32_t offReg = 0, offVal = 0;
+	if (!clocksRunning(cbcrs, count, &offReg, &offVal)) {
+		printf("HES AUDIO: %s @%08x skipped (GCC clock off: %05x=%08x)\n",
+		       name, pa, offReg, offVal);
+		return;
+	}
 	Window w;
 	if (!mapWindow(w, pa, HES_AUDIO_SE_SIZE)) {
 		printf("HES AUDIO: %s map failed\n", name);
@@ -86,9 +136,12 @@ void censusSE(const char *name, uint32_t pa)
 
 void census()
 {
-	censusSE("QUP4.SE3 AW8693x 5a/5b", HES_AW_SE_BASE);
-	censusSE("HUB0.SE4 FS192x 50/51", HES_FS_SE_BASE);
-	censusSE("QUP1.SE3 WCD939x 0e", HES_WCD_SE_BASE);
+	censusSE("QUP4.SE3 AW8693x 5a/5b", HES_AW_SE_BASE, kAwClocks,
+	         sizeof(kAwClocks) / sizeof(kAwClocks[0]));
+	censusSE("HUB0.SE4 FS192x 50/51", HES_FS_SE_BASE, kFsClocks,
+	         sizeof(kFsClocks) / sizeof(kFsClocks[0]));
+	censusSE("QUP1.SE3 WCD939x 0e", HES_WCD_SE_BASE, kWcdClocks,
+	         sizeof(kWcdClocks) / sizeof(kWcdClocks[0]));
 	const uint32_t pins[] = {
 		HES_AW_LEFT_IRQ_GPIO, HES_AW_RIGHT_IRQ_GPIO,
 		HES_AW_LEFT_RESET_GPIO, HES_AW_RIGHT_RESET_GPIO,
@@ -108,6 +161,11 @@ void census()
 
 void probeHaptics()
 {
+	uint32_t offReg = 0, offVal = 0;
+	if (!clocksRunning(kAwClocks, sizeof(kAwClocks) / sizeof(kAwClocks[0]), &offReg, &offVal)) {
+		printf("HES AUDIO: AW SE skipped (GCC clock off: %05x=%08x)\n", offReg, offVal);
+		return;
+	}
 	// Even chip ID reads require SE commands to send the register selector.
 	Window w;
 	if (!mapWindow(w, HES_AW_SE_BASE, HES_AUDIO_SE_SIZE, true)) {

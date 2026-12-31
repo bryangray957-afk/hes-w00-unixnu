@@ -54,8 +54,15 @@ uint32_t read32(void *context, uint32_t off)
 	const auto &w = *static_cast<const Window *>(context);
 	if ((off & 3u) || off / 4 >= w.bytes / 4)
 		return UINT32_MAX;
-	const uint32_t v = w.words[off / 4];
+	volatile uint32_t *addr = &w.words[off / 4];
+	uint32_t v;
+#if defined(__aarch64__)
+	// Explicit non-writeback load so Gunyah Stage-2 sets ESR_EL2.ISV=1.
+	__asm__ volatile("ldr %w0, [%1]" : "=r"(v) : "r"(addr) : "memory");
 	__asm__ volatile("dsb ld" ::: "memory");
+#else
+	v = *addr;
+#endif
 	return v;
 }
 
@@ -64,9 +71,14 @@ void write32(void *context, uint32_t off, uint32_t value)
 	const auto &w = *static_cast<const Window *>(context);
 	if (!w.writable || (off & 3u) || off / 4 >= w.bytes / 4)
 		return;
+	volatile uint32_t *addr = &w.words[off / 4];
+#if defined(__aarch64__)
 	__asm__ volatile("dsb sy" ::: "memory");
-	w.words[off / 4] = value;
+	__asm__ volatile("str %w0, [%1]" :: "r"(value), "r"(addr) : "memory");
 	__asm__ volatile("dsb sy" ::: "memory");
+#else
+	*addr = value;
+#endif
 }
 
 void delay(void *)

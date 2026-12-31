@@ -78,8 +78,15 @@ public:
 		auto p = static_cast<Windows *>(ctx)->word(pa, false);
 		if (!p || !v)
 			return false;
-		*v = *p;
+		uint32_t val;
+#if defined(__aarch64__)
+		// Explicit non-writeback load so Gunyah Stage-2 sets ESR_EL2.ISV=1.
+		__asm__ volatile("ldr %w0, [%1]" : "=r"(val) : "r"(p) : "memory");
 		__asm__ volatile("dsb ld" ::: "memory");
+#else
+		val = *p;
+#endif
+		*v = val;
 		return true;
 	}
 
@@ -88,9 +95,13 @@ public:
 		auto p = static_cast<Windows *>(ctx)->word(pa, true);
 		if (!p)
 			return false;
+#if defined(__aarch64__)
 		__asm__ volatile("dsb sy" ::: "memory");
+		__asm__ volatile("str %w0, [%1]" :: "r"(v), "r"(p) : "memory");
+		__asm__ volatile("dsb sy" ::: "memory");
+#else
 		*p = v;
-		__asm__ volatile("dsb sy" ::: "memory");
+#endif
 		return true;
 	}
 };

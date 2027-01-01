@@ -112,8 +112,9 @@ struct HesChassis {
         ~Guard(){if(lock)IOLockUnlock(lock);else if(held)hes_leave_spmi();}
     };
     uint8_t subtype(aux::Line pin)const{return channels[pin].sub;}
-    bool read(aux::Line pin,uint8_t off,uint8_t &value){
+    bool read(aux::Line pin,uint8_t off,uint8_t &value,bool *busy=nullptr){
         Guard gate(pin,pin==aux::Tach && off==0x10);
+        if(busy)*busy=!gate.held;
         auto &q=channels[pin];
         return gate.held && q.observer.va && match(pin,q.apid) &&
                !spmiRead8(q.observer.va,32,0,off,&value);
@@ -142,14 +143,24 @@ struct HesChassis {
         absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
         return ns/1000;
     }
-    int measure(){
+    int measure(bool requireStill=false){
         aux::Capture sample;
         const uint64_t start=micros();
         for(unsigned i=0;i<150;++i){
             uint8_t status=0;
-            if(!read(aux::Tach,0x10,status))return -1;
-            uint64_t when=micros();
-            if(!sample.add(when,status&1))break;
+            bool busy=false;
+            const bool ok=read(aux::Tach,0x10,status,&busy);
+            const uint64_t when=micros();
+            if(!ok){
+                if(!busy)return -1;
+                // The missed point is neither low nor a rising edge. A
+                // sufficiently sampled moving rotor can still yield RPM.
+                if(requireStill)return aux::tachBusy;
+                sample.missed=true;
+            }else{
+                if(requireStill && sample.started && sample.high!=bool(status&1))return -1;
+                if(!sample.add(when,status&1))break;
+            }
             if(when-start>=aux::Capture::length)return sample.rpm(true);
             uint64_t deadline;
             clock_interval_to_deadline(220,1000,&deadline);
@@ -159,11 +170,22 @@ struct HesChassis {
         return sample.rpm(false);
     }
 } chassis;
+aux::LampPower lampSupply;
 }
 extern "C" int hes_light_power(){
-    return chassis.led=hes::chassis::light(chassis);
+    lampSupply.sample(chassis,0);
+    return chassis.led=lampSupply.result;
 }
+extern "C" void hes_rgb_power_status(int);
 extern "C" void hes_fan_tick(unsigned sec){
+    if(lampSupply.sample(chassis,sec) && chassis.led!=lampSupply.result){
+        chassis.led=lampSupply.result;
+        hes_rgb_power_status(chassis.led);
+        char status[64];
+        snprintf(status,sizeof status,"MARK DAILY RGBPOWER %d %u %u",chassis.led,
+            lampSupply.failures,unsigned(lampSupply.readOnly));
+        hes_record(status);
+    }
     auto &f=chassis.fan;
     unsigned sample=0;
 #ifdef HES_CHASSIS_TEMP
@@ -174,6 +196,11 @@ extern "C" void hes_fan_tick(unsigned sec){
     const unsigned probes=f.attempts;
     const int last=f.rpm;
     f.tick(chassis,sec,sample);
+    if(f.contention || (f.paused && before!=f.fault)){
+        char busy[64];
+        snprintf(busy,sizeof busy,"MARK DAILY FANBUSY %u %u %u",f.contention,f.pauses,unsigned(f.paused));
+        hes_record(busy);
+    }
     const bool emit=sec%30==23 || probes!=f.attempts || before!=f.fault || f.duty!=old || last!=f.rpm;
     const HesFanReadout readout{sec+1,f.target,f.bestRpm,unsigned(f.fault),f.route,
         f.route?unsigned(chassis.channels[f.route].reason):0u,f.peak,f.rpm};

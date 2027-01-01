@@ -80,8 +80,11 @@ static void hes_link_down(void)
     s2_down("detach");
     hes_link_report(0);
 }
+static uint64_t headRetry;
+static unsigned headFailures;
 bool hes_dp_link_end(void)
 {
+    headRetry=0;headFailures=0;
     if (dp && !hes_fault){
         lck_mtx_lock(dp->mtx);
         if (dp->up || dp->done) hes_link_down();
@@ -116,12 +119,16 @@ bool hes_dp_link_update(unsigned expected,unsigned mode,bool superspeed)
     hes_port=expected;
     hes_mode=mode;
     hes_ss=superspeed;
+    const uint64_t now=now_ms();
+    if(now<headRetry)return true;
     if (!hes_external_start() || !hes_dp_scanout_ready()){
         if (dp && dp->up) return hes_dp_link_end();
         hes_trace_phase(PH_HEAD);
+        headRetry=now+(250u<<headFailures);
+        if(headFailures<5)++headFailures;
         return true;
     }
-    const uint64_t now=now_ms();
+    headRetry=0;headFailures=0;
     if (!dp){
         // Before the first MMIO access there is no PHY, AUX or DMA
         // lease to quarantine. Keep the host running and permit a clean

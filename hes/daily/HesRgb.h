@@ -8,6 +8,9 @@ namespace hes { namespace rgb {
 // unlocks the static profile, even if a previous connection had six lamps.
 struct Controller {
     QshSuid id{};
+    Candidates candidates{};
+    unsigned current=0;
+    bool requireList=false;
     unsigned available=0,confirmed=0,lit=0,remaining=0,bad=0,accepted=0;
     unsigned serviceAcks=0,transportError=0,serviceError=0,asynchronousError=0;
     bool registry=false,subscribed=false,sawEmpty=false;
@@ -32,8 +35,26 @@ struct Controller {
         if(command.mode!=HesRgbOff)remaining=0;
     }
     bool retry(uint64_t now){
-        if(disabled || motion::valid(id) || attempts<4 || pending.txn || now<due || now-due<30000)return false;
+        if(pending.txn || now<due || now-due<30000)return false;
+        if(disabled){
+            // An inconsistent inventory revokes write permission. A new
+            // read-only discovery must obtain a real list before any write,
+            // even when the new announcement contains exactly one SUID.
+            link();requireList=true;
+            return true;
+        }
+        if(motion::valid(id) || attempts<4)return false;
         attempts=0;return true;
+    }
+    // A SUID is an endpoint, not an authorization to send color data.
+    // Probe only the list command for each distinct candidate. Never
+    // apply the .117 single-device fallback to an ambiguous response.
+    void nextCandidate(uint64_t now){
+        ++bad;
+        pending={};inventorySent=false;
+        if(current+1<candidates.count){id=candidates.values[++current];return;}
+        id={};candidates={};current=0;
+        attempts=4;due=now;
     }
     HesRgbInfo status(bool online,bool dark,int power=0)const{
         return {unsigned(online),unsigned(motion::valid(id)),available,confirmed,
@@ -53,6 +74,7 @@ struct Controller {
             return;
         }
         if(op==Op::List){
+            if(!confirmed && requireList){nextCandidate(now);return;}
             // Older .117 firmware advertises only the SUID. Its own
             // adapter uses this same fixed profile without a list query.
             if(!confirmed && !disabled){available=HesRgbAll;confirmed=2;revoke&=available;}
@@ -83,9 +105,9 @@ struct Controller {
         remaining&=~affected;
     }
     void reply(const Reply &r,uint64_t now,uint32_t local){
-        if(!r.txn && !r.error && !r.registry && !motion::valid(r.found) &&
+        if(r.lookup && !r.txn && !r.error && !r.registry && !motion::valid(r.found) &&
            motion::same(r.src,motion::lookup) && local==endpoint(Op::Lookup) &&
-           pending.op==Op::Lookup && pending.txn && !motion::valid(id)){
+           subscribed && !disabled && !motion::valid(id)){
             sawEmpty=true;
             return; // keep the subscription and its original timeout
         }
@@ -102,6 +124,7 @@ struct Controller {
             }
             finish(!r.error,now);
         }else if(r.eventError && motion::valid(id) && motion::same(id,r.src)){
+            if(pending.op==Op::List && requireList && !confirmed){nextCandidate(now);return;}
             // A source-scoped error may arrive after a generic QMI success.
             // It never completes a new transaction. Cancel queued enables
             // and use the existing bounded cleanup for possibly lit zones.
@@ -117,13 +140,18 @@ struct Controller {
                 return;
             }
             if(motion::valid(id) || !subscribed || disabled)return;
+            candidates=r.candidates;
+            current=0;
+            requireList=requireList || candidates.count>1;
             id=r.found;
             pending={};due=0;
         }else if(r.list && motion::valid(id) && motion::same(id,r.src) && inventorySent){
+            if(requireList && !confirmed && (r.error || !(r.mask&HesRgbAll))){nextCandidate(now);return;}
             if(pending.op==Op::List)pending={};
             const unsigned list=r.error?0:r.mask&HesRgbAll;
-            if(confirmed==1 && available!=list){disabled=true;++bad;}
-            if(r.error){disabled=true;++bad;}
+            if(!list || (confirmed==1 && available!=list)){
+                disabled=true;due=now;++bad;
+            }
             confirmed=1;
             available=disabled?0:list;
             // A real list can arrive after the fixed .117 fallback. If a
@@ -212,7 +240,7 @@ struct Controller {
         if(!++sequence)++sequence;
         due=now+(discovery(op)?5000:700);
         spacing=now+(op==Op::Registry?0:minPeriod);
-        pending={op,id,command,zone,sequence,op==Op::Lookup && sawEmpty && attempts>1};
+        pending={op,id,command,zone,sequence,op==Op::Lookup && (sawEmpty || attempts>1)};
         if(op==Op::Effects)touched|=command.mask;
         else if(op==Op::State && command.mode==HesRgbSolid)touched|=1u<<zone;
         if(op==Op::Effects || (op==Op::State && command.mode==HesRgbSolid))lit|=touched&available;

@@ -42,21 +42,29 @@ static int command(uint32_t op) {
 }
 // The IO thread only posts a dispatch event. Arm on the first ReadInput
 // callback. A delayed event must never start a stopped or reopened stream.
-static _Atomic(uint64_t) gRequested;
+static _Atomic(uint64_t) gRequested,gRetryAfter;
 static void armStream(void *unused) {
     (void)unused;
     pthread_mutex_lock(&gLock);
     uint64_t tag=atomic_exchange(&gRequested,0);
-    if(tag && tag==atomic_load(&gSeed) && gIoUsers && gActive && !gEpoch && !command(ShengAudioStartInput)) {
-        uint64_t id=__atomic_load_n(&gRing->epoch,__ATOMIC_ACQUIRE);
-        if(id)atomic_store(&gEpoch,id);
-        else (void)command(ShengAudioStopInput);
+    if(tag && tag==atomic_load(&gSeed) && gIoUsers && gActive && !gEpoch &&
+       mach_absolute_time()>=atomic_load(&gRetryAfter)) {
+        if(!command(ShengAudioStartInput)){
+            uint64_t id=__atomic_load_n(&gRing->epoch,__ATOMIC_ACQUIRE);
+            if(id)atomic_store(&gEpoch,id);
+            else (void)command(ShengAudioStopInput);
+        }
+        // The kernel refuses capture while dark. Coalesce callbacks
+        // without a timer or any recording request after the last read.
+        if(!gEpoch && gHostTicksPerFrame>0)
+            atomic_store(&gRetryAfter,mach_absolute_time()+(uint64_t)(gHostTicksPerFrame*(HesMicRate/4)));
     }
     pthread_mutex_unlock(&gLock);
 }
 static int disarm(void) {
     ++gSeed;
     atomic_store(&gRequested,0);
+    atomic_store(&gRetryAfter,0);
     return atomic_exchange(&gEpoch,0)?command(ShengAudioStopInput):0;
 }
 static OSStatus Initialize(AudioServerPlugInDriverRef d,AudioServerPlugInHostRef host) {
@@ -133,9 +141,18 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d,AudioObjectID o,Audio
     const uint64_t seed=atomic_load(&gSeed);
     if(!frames || !gIoUsers || !gActive || !gArm || !gRing){memset(data,0,bytes);return 0;}
     uint64_t epoch=atomic_load(&gEpoch);
+    if(epoch && epoch!=__atomic_load_n(&gRing->epoch,__ATOMIC_ACQUIRE)){
+        // Sleep revokes the mapping's epoch even if the application has
+        // not closed the stream. Never adopt an epoch we did not start.
+        memset(data,0,bytes);
+        if(seed!=atomic_load(&gSeed) || !atomic_compare_exchange_strong(&gEpoch,&epoch,0))return 0;
+        epoch=0;
+    }
     if(!epoch){
         memset(data,0,bytes);
-        if(!atomic_exchange(&gRequested,seed))dispatch_source_merge_data(gArm,1);
+        uint64_t empty=0;
+        if(mach_absolute_time()>=atomic_load(&gRetryAfter) && seed==atomic_load(&gSeed) &&
+           atomic_compare_exchange_strong(&gRequested,&empty,seed))dispatch_source_merge_data(gArm,1);
         return 0;
     }
     const AudioTimeStamp *ts=&info->mInputTime;

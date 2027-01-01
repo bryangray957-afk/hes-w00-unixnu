@@ -67,10 +67,11 @@ def repack(base, out, goodix):
         entry, = (e for e in cfg['entry'] if e['id'] == cfg['boot']['default'])
         assert entry['type'] == 'xnu' and entry['path'] == 'Payloads/kernel.macho'
         assert 'timebase-hz=24000000' in entry['args'].split()
-        for key in ('hes-irq-trace','hes-preempt-trace'):
-            assert [a for a in entry['args'].split() if a.partition('=')[0]==key]==([key+'=1'] if os.getenv('HES_APP_BASELINE')=='1' else [])
+        import hes_hygiene
         assert get(fat, entry['path']) == old
         adt = get(fat, entry['path'] + '.adt')
+        from hes_persona_adt import parse
+        hes_hygiene.verify_tree(entry['args'].split(),parse(adt),False,hes_hygiene.tracing())
         owner = (base / 'd121-work/owner-set.bin').read_bytes()
         assert owner.startswith(b'VerifiedRoot.OwnerBootSet.v1\0')
         assert hashlib.sha384(owner).digest() in adt and b'PackedRAMDisk' in adt

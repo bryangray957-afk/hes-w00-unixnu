@@ -7,7 +7,7 @@ root=Path(__file__).resolve().parents[2]
 gpu=root/'hes/gpu'
 adreno=root/'upstream/drivers/Adreno740'
 sys.path.insert(0,str(gpu))
-import deferred, fast_submit, scanout
+import deferred, fast_submit, scanout, pipeline
 from hes_metal_submit import desktop_version
 
 # Reject inconsistent profiles before spending time on a kernel build.
@@ -35,6 +35,10 @@ with patch.dict(os.environ,profile):
     for key in profile:
         with patch.dict(os.environ,{key:str(1-int(profile[key]))}):
             assert 'hesClient' not in deferred.instrument_submit(submit)
+checked=pipeline.vm(vm)
+assert 'comparison.observe(mode())' in checked
+assert 'return hesFind(handle);' in checked and '!(m->work&WorkAny)?m:nullptr' not in checked
+assert checked.index('comparison.observe(mode())')<checked.index('HesPipelinePolicy::privateGrowth(')
 assert vm.count('byHandle.first(m.handle)')==vm.count('byHandle.next(ei)')==3
 assert 'obs3AuditComplete(' not in vm+submit
 assert all(name in vm for name in ('obs3AuditSubmit(', 'obs3MergeEntry(', 'alias_degraded_',
@@ -53,11 +57,11 @@ with tempfile.TemporaryDirectory() as td:
     native=(adreno/'NativeAdrenoGlobalImportIndex.h').read_text()
     (work/'import-index.inc').write_text(native[native.index('class NativeAdrenoGlobalImportIndex final'):native.rindex('#endif')])
     (work/'probe.inc').write_text(probe)
-    subprocess.run(['clang++','-std=c++17','-O2','-Wall','-Wextra','-Werror','-DHES_QUEUED_SCANOUT',
+    subprocess.run([os.getenv('CXX','clang++'),'-std=c++17','-O2','-Wall','-Wextra','-Werror','-DHES_QUEUED_SCANOUT',
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                     '-I',work,'-I',gpu,'-I',adreno,root/'hes/tests/fast-submit.cpp','-o',work/'check'],check=True)
     subprocess.run([work/'check'],check=True)
-    subprocess.run(['clang++','-std=c++17','-O2','-Wall','-Wextra','-Werror',
+    subprocess.run([os.getenv('CXX','clang++'),'-std=c++17','-O2','-Wall','-Wextra','-Werror',
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                     '-I',gpu,root/'hes/tests/ready-texture.cpp','-o',work/'ready'],check=True)
     subprocess.run([work/'ready'],check=True)

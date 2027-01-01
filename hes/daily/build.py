@@ -56,6 +56,26 @@ def firmware():
 
 def adsp(sensor_rail=False):
     s=(audio/'IcelandAdspProbe.cpp').read_text()
+    # The DSP retains TCS1 and its wait loop. TCS0 users share its summary
+    # SPI, so service their completion without taking the DSP client lock.
+    s='#include "HesRsc.h"\n'+s
+    s=once(s,'void rscIrq(void *) {','void rscIrq(void *) {\n    hes_rsc_irq(gRsc.va);')
+    enable='        wr(gRsc, kRscTcs + 0, rd(gRsc, kRscTcs + 0) | gRscIrqBits);'
+    if s.count(enable)!=2:raise ValueError('ADSP RSC interrupt ownership changed')
+    s=s.replace(enable,'        if (!hes_rsc_enable_dsp(gRsc.va)) { gTcs=-1; return false; }',1)
+    s=s.replace(enable,'''        if (!hes_rsc_enable_dsp(gRsc.va)) {
+            gTcs=-1;
+            if (gRpmhLock) IOLockUnlock(gRpmhLock);
+            return -1;
+        }''')
+    # No lock allocation or thread creation failure may count as a
+    # started worker. The single services owner retries only before spawn.
+    s=once(s,'extern "C" void iceland_adsp_start(unsigned mode)',
+             'extern "C" bool iceland_adsp_start(unsigned mode)')
+    s=once(s,'    thread_t th = nullptr;\n    kern_return_t kr = kernel_thread_start(adspWorker',
+           '    if (!gClientLock || !gRpmhLock) return false;\n    thread_t th = nullptr;\n    kern_return_t kr = kernel_thread_start(adspWorker')
+    s=once(s,'    else IOLog("iceland-adsp: kernel_thread_start FAILED kr=0x%x\\n", kr);',
+             '    else IOLog("iceland-adsp: kernel_thread_start FAILED kr=0x%x\\n", kr);\n    return kr==KERN_SUCCESS;')
     s=once(s,'kAdspSize = 0x5000000ULL','kAdspSize = 0x8980000ULL')
     s=once(s,'const char *sources[2] = { "modem:", "/private/var/firmware/audio" };',
              'const char *sources[1] = { "/private/var/firmware/audio" };')
@@ -107,11 +127,27 @@ def power():
     anchor='    rscW.va[kRscTcs / 4] |= tcsBit;'
     start=s.index(anchor)
     s=s[:start]+probe+'''    }
-    if (foundMask!=0x7f || !(rscW.va[(kRscTcs+layout.status)/4]&1u)) {
+    if (foundMask!=0x7f) {
         unmapWin(rscW); IOFree(db,kCmdDbSize);
         return -13;
     }
 '''+s[start:]
+    # Keep the upstream regulator lists and sequencing. Both WCN and
+    # PCIe0 use the shared DRV2 sender; never continue a partial vote.
+    s='#include "HesRsc.h"\n'+s
+    s=once(s,'constexpr uint32_t kRscTcs    = 0x0d00u;', '')
+    for prefix in ('rpmhAck','ack'):
+        start=s.index('    const QcomRscLayout layout = qcom_rsc_layout(drvId);')
+        end=s.index('    };',s.index(anchor,start))+len('    };')
+        before=s[s.index('    uint32_t foundMask',start):s.index(anchor,start)] if prefix=='rpmhAck' else ''
+        if not before:start=s.rindex('    const uint32_t drvId = rscW.va[0];',0,start)
+        s=s[:start]+before+f'''    unsigned {prefix}Ok=0,{prefix}To=0;
+    auto sendActive=[&](uint32_t addr,uint32_t val){{
+        if({prefix}To)return;
+        if(hes_rsc_vote(rscW.va,&addr,&val,1))++{prefix}Ok;
+        else ++{prefix}To;
+    }};'''+s[end:]
+    if 'kRscTcs' in s or 'qcom_rpmh_active_request' in s:raise ValueError('unguarded WCN RSC access')
     s=once(s,'uint32_t addrs[6]','uint32_t addrs[7]')
     s=once(s,'return foundMask ? 0 : -2;','return foundMask==0x7fu && !rpmhAckTo ? 0 : -2;')
     s=once(s,'if (radio == ICELAND_WCN_BT && !gBtGpioUp)', 'if (!rc && radio == ICELAND_WCN_BT && !gBtGpioUp)')
@@ -280,6 +316,20 @@ bool gUserJoin;''')
     s=once(s,'  nw_wifi_disconnect();','  hesJoinEvent(2,gPower);\n  nw_wifi_disconnect();')
     s=once(s,'void on_link_lost(int reason) {','void on_link_lost(int reason) {\n  hesJoinEvent(3,reason);')
     s=once(s,'void on_connect_done(int result) {','void on_connect_done(int result) {\n  hesJoinEvent(4,result);')
+    # Serialize manual ownership before modifying the pending association.
+    # Do not hold gLock across callbacks, post_event or drain_disconnect.
+    s=once(s,'  const bool pending = __atomic_exchange_n(&gJoinPending, false, __ATOMIC_ACQ_REL);\n  __atomic_store_n(&gUserJoin,true,__ATOMIC_RELEASE); gLinkSuppressed = true;',
+           '  hesClaimManual();\n  const bool pending = __atomic_exchange_n(&gJoinPending, false, __ATOMIC_ACQ_REL);\n  gLinkSuppressed = true;')
+    s=once(s,'      gAssocResult = kAssocPending; gAssocModern = rq.req_len == sizeof(assoc_request27);',
+           '      hesClaimManual();\n      gAssocResult = kAssocPending; gAssocModern = rq.req_len == sizeof(assoc_request27);')
+    s=once(s,'hesBootLink.manual(); __atomic_store_n(&gUserJoin,true,__ATOMIC_RELEASE);','hesBootLink.manual();')
+    s=once(s,'bool gUserJoin;', '''bool gUserJoin;
+void hesClaimManual(){
+    if(gLock)lck_mtx_lock(gLock);
+    __atomic_store_n(&gUserJoin,true,__ATOMIC_RELEASE);
+    if(gLock)lck_mtx_unlock(gLock);
+}
+''')
     gate='uint32_t aj = 0; PE_parse_boot_argn("wifi-aj", &aj, sizeof aj);'
     assert s.count(gate)==2 and 'join.txt' not in s
     if all(os.getenv(k)=='1' for k in ('HES_REUSE_M6','HES_EXTERNAL_SEED','HES_WIFI_PERSONAL')):
@@ -369,17 +419,28 @@ uint32_t qbt_transport_receive(const uint8_t *data,uint32_t n)
         raise ValueError('Recheck Hamilton FIFO and slow firmware load timeouts')
     s=s.replace('struct timespec timeout={30,0};','struct timespec timeout={45,0};')
     s=s.replace(reset,'{hes_bt_flush(&hes_rx);'+reset+'}')
+    s=once(s,'    if(!enabled || error){hes_bt_flush(&hes_rx);',
+           '    if(!enabled || error){if(error)hes_bt_input_down(&hes_rx);else hes_bt_flush(&hes_rx);')
     s=once(s,'if(!what || (what&FREAD)) bt_tty.rx_head=bt_tty.rx_len=0;',
            'if(!what || (what&FREAD)){hes_bt_flush(&hes_rx);bt_tty.rx_head=bt_tty.rx_len=0;}')
+    # Power requests on a working controller must not tear down a scan.
+    # After a fault only a fresh open (or a request while closed) can
+    # start another session. Do not revive a descriptor that got EIO.
+    s=once(s,'static int bt_tty_power_on(void)','static int bt_tty_power_on(bool opening)')
+    s=once(s,'boot>0)error=bt_tty_power_on();','boot>0)error=bt_tty_power_on(true);')
+    s=once(s,'result=bt_tty_power_on();','result=bt_tty_power_on(false);')
+    s=once(s,'    if(bt_tty.power_pending || !bt_ops.power)', '''    if(!bt_tty.boot){lck_mtx_unlock(&bt_tty_lock);return 0;}
+    if(!opening && bt_tty.open && bt_tty.boot>0){lck_mtx_unlock(&bt_tty_lock);return EBUSY;}
+    if(bt_tty.power_pending || !bt_ops.power)''')
     # An old power-off must not satisfy a new power-on waiter.
     return once(s,'    bt_tty.power_pending=false;bt_tty.power_result=error;\n    printf(',
                 '    if(enabled || error){bt_tty.power_pending=false;bt_tty.power_result=error;}\n    printf(')
 
 def bluetooth():
     s=(pkg/'bluetooth/IcelandBluetoothProbe.cpp').read_text()
-    s='#include "HesBtHealth.h"\n#include "HesHamilton.h"\n#include "HesBtBridge.h"\n'+s
+    s='#include "HesBtHealth.h"\n#include "HesHamilton.h"\n#include "HesBtBridge.h"\n#include "HesBtRecovery.h"\n'+s
     s=once(s,'volatile uint32_t native_bt_stats[16] = {};','''volatile uint32_t native_bt_stats[16] = {};
-uint32_t hes_bt_live[7] = {},hes_bt_health[39]={};
+uint32_t hes_bt_live[7] = {},hes_bt_health[39]={},hes_bt_recovery[6]={},hes_bt_board[3]={};
 void read_random(void *,unsigned);
 int hes_bt_epoch_active(uint32_t);
 int hes_bt_private_ack(const uint8_t *);
@@ -401,7 +462,7 @@ uint32_t hes_bt_tx_take(uint8_t *,uint32_t,uint32_t *);''')
     s=region(s,'struct BtTxFramer {','struct BtLeAssist {','using BtTxFramer=hes::BtBatch;\n')
     s=region(s,'void btTxSendFramed(', 'uint32_t uartRxDrain(', (here/'HesBtLive.inc').read_text()+'\n')
     s=region(s,'// Switch WCN786x + host GENI','// Disable WCN786x unsolicited',
-             (here/'HesHamilton.inc').read_text()+'\n')
+             (here/'HesHamilton.inc').read_text()+'\n#include "HesBtTables.h"\n')
     s=region(s,'// Wait for an HCI event packet','// Scan arbitrary stream')
     s=region(s,'                // Step 1: HCI_Reset','                    // Step 2: Switch', '''                uint8_t rx[64]={};
                 if(!hesHciReset(b->se.va,200)){
@@ -432,18 +493,18 @@ uint32_t hes_bt_tx_take(uint8_t *,uint32_t,uint32_t *);''')
                         }
 ''')
     s=region(s,'bool sendTlvBlob(', 'void publishBluetoothService(', (here/'HesBtTransfer.inc').read_text()+'\n')
+    s=once(s,'        if (radio && radio->init()) {',
+           '        if(radio && !radio->init()){radio->release();return;}\n        if(radio){')
     s=region(s,'bool uartTxBytes(', '// Tighten macOS', (here/'HesBtUart.inc').read_text()+'\n')
     s=once(s,'                        (void)seSetBaud(b, 115200u);','''                        bool retry=seSetBaud(b,115200u);
                         (void)uartRxDiscardMs(b->se.va,10);
                         if(!retry || !hesHciVersion(b->se.va)){
-                            if(iceland_wcn_bt_reset)(void)iceland_wcn_bt_reset(false);
-                            btFailed(9);thread_terminate(current_thread());return;
+                            return 9;
                         }''')
     s=once(s,'                    if (patchOk && nRc == 0', '                    if(patchOk)native_bt_stats[3]=12;\n                    if (patchOk && nRc == 0')
     s=once(s,'                    if (patchOk && nvmOk) {','                    if (patchOk && nvmOk) {\n                        native_bt_stats[3]=13;')
     s=once(s,'#include "qbt_transport.h"','#include <sys/errno.h>\n#include "qbt_transport.h"')
-    # qbt_tty reserves -1 for pending. Every terminal failure must wake
-    # readers, and subsequent power requests must not queue to a dead worker.
+    # qbt_tty reserves -1 for pending. Wake readers on a failed attempt.
     s=once(s,'BtCtx *gBt = nullptr;', '''void btFailed(unsigned stage) {
     native_bt_stats[1]=stage;
     __atomic_store_n(&native_bt_stats[0],0xffffffffu,__ATOMIC_RELEASE);
@@ -455,29 +516,40 @@ uint32_t hes_bt_tx_take(uint8_t *,uint32_t,uint32_t *);''')
     s=once(s,'                            native_bt_stats[0] = 3u;', '')
     s=once(s,'    IOSleep(3200);','')
     s=region(s,'    if (!b) return -1;\n    iceland_power_log("iceland-bt: btOnPower','    __atomic_store_n(&b->powerReq,',
-             '''    if(!b || __atomic_load_n(&native_bt_stats[0],__ATOMIC_ACQUIRE)==0xffffffffu)return EIO;
+             '''    const auto owner=__atomic_load_n(hes_bt_recovery,__ATOMIC_ACQUIRE);
+    if(!b || !owner || owner==hes::Blocked)return EIO;
 ''')
-    s=once(s,'        thread_deallocate(th);','        thread_deallocate(th);\n    else btFailed(2);')
+    s=once(s,'        thread_deallocate(th);','''        thread_deallocate(th);
+    else {
+        __atomic_store_n(hes_bt_recovery,0u,__ATOMIC_RELEASE);
+        btFailed(2);
+        return false;
+    }
+    return true;''')
     s=region(s,'        // Wait for WCN786x Wi-Fi to finish','        // Power shared', '''        // Do not hold up BlueTool while waiting for ath12k configuration or scanning.
-        for(unsigned w=0;w<180;w++){
+        for(unsigned w=0;cold && w<180;w++){
             int ws=(int32_t)__atomic_load_n(&native_wifi_stats[0],__ATOMIC_ACQUIRE);
             if(ws<0 || ws>=17)break;
             IOSleep(50);
         }
 ''')
-    s=once(s,'        const int rstLoRc =','''        if(wcnRc){btFailed(4);thread_terminate(current_thread());return;}
+    s=once(s,'        const int rstLoRc =','''        if(wcnRc)return 4;
         const int rstLoRc =''')
     s=once(s,'        for (unsigned g = 0; g < 4u; ++g) wr32(b->tlmmPins.va,',
-        '''        if(rstLoRc){btFailed(5);thread_terminate(current_thread());return;}
+        '''        if(rstLoRc)return 5;
         for (unsigned g = 0; g < 4u; ++g) wr32(b->tlmmPins.va,''')
     # GPIO18 is WCN_SW_CTRL on HES. Never replace that pinmux with a GPIO pull-down.
     s=region(s,'        Region tlmmWcn = {};','        IOSleep(100);')
     s=once(s,'iceland_wcn_bt_reset(true) : -38;', '''iceland_wcn_bt_reset(true) : -38;
-                if(rstHiRc){btFailed(6);thread_terminate(current_thread());return;}''')
+                if(rstHiRc)return 6;''')
     addr='boardAddress' if os.getenv('HES_BT_PERSONAL')=='1' else 'nullptr'
     s=region(s,'                        // Patch NVM tag 17','                    if (patchBuf) IOFree(', f'''
-                        nvmOk = hes::hamiltonUart(nvmBuf,nvmLen,opBaudCode,{addr}) &&
+                        const unsigned rf=hes::hamiltonRf(nvmBuf,nvmLen,hesRf117);
+                        __atomic_store_n(hes_bt_board,0x2eu,__ATOMIC_RELEASE);
+                        __atomic_store_n(hes_bt_board+1,rf,__ATOMIC_RELEASE);
+                        nvmOk = rf && hes::hamiltonUart(nvmBuf,nvmLen,opBaudCode,{addr}) &&
                             sendTlvBlob(b->se.va,nvmBuf,nvmLen,true,nvmSegs,nvmSt);
+                        __atomic_store_n(hes_bt_board+2,unsigned(nvmOk),__ATOMIC_RELEASE);
                     }}
 ''')
     s=once(s,'extern volatile int native_gpu_addon_stage;','')
@@ -490,11 +562,11 @@ uint32_t hes_bt_tx_take(uint8_t *,uint32_t,uint32_t *);''')
     s=s.replace('ngpu/firmware/bt/brhbtfw20.tlv','firmware/bt/hmtbtfw20.tlv').replace('ngpu/firmware/bt/brhbtnv20.bin','firmware/bt/hmtnv20.b2e')
     s=once(s,'if (!PE_parse_boot_argn("bt", &mode, sizeof mode) || mode == 0u) return;', 'mode=2u;')
     s=once(s,'    qbt_transport_boot_result(0, "wcn786x-brhbtfw20", b->activeBaud);',
-           '''    qbt_transport_boot_result(0,"hamilton",3200000u);''')
+           '''    return 0;
+}
+static unsigned btServe(BtCtx *b){''')
     s=once(s,'    // Configure hardware CTS/RTS flow control and attach', '''    if (!b->fwLoaded || !b->uartReady || !b->radio) {
-        if(iceland_wcn_bt_reset)(void)iceland_wcn_bt_reset(false);
-        btFailed(7);
-        thread_terminate(current_thread());return;
+        return 7;
     }
     // Configure hardware CTS/RTS flow control and attach''')
     # Split registration from hardware. Only the service thread creates
@@ -533,13 +605,16 @@ uint32_t hes_bt_tx_take(uint8_t *,uint32_t,uint32_t *);''')
 #endif
     return hesFront->radio?2u:1u;
 }
-'''+probe+'''
-    if(!hesFront)return;
+'''+'''extern "C" bool iceland_bluetooth_probe(void) {
+    if(!hesFront)return false;
+    unsigned idle=0;
+    if(!__atomic_compare_exchange_n(hes_bt_recovery,&idle,unsigned(hes::Starting),false,
+                                    __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return true;
 #ifdef HES_BT_PERSONAL
     if(!hesFront->radio)hesBtPublishKnown(hesFront);
 #endif''')
-    s=once(s,'qbt_transport_boot_result(0, "wcn786x-brhbtfw20", 115200u);',
-             'btFailed(3);')
+    s=region(s,'        qbt_transport_boot_result(0, "wcn786x-brhbtfw20", 115200u);',
+             '    (void)mapRegion(kQup3Cmn','        return 3;\n    }\n')
     s=region(s,'                            auto waitCmdComplete =', '                        }\n                    }\n                }', '''
                             auto query=[&](const uint8_t *request,unsigned length,hes::ControllerReply &reply){
                                 if(!uartTxBytes(b->se.va,request,4))return false;
@@ -564,14 +639,18 @@ uint32_t hes_bt_tx_take(uint8_t *,uint32_t,uint32_t *);''')
                                 memcpy(mac,boardAddress,sizeof mac);
                                 native_bt_stats[15]=gotAddress?2:3;
                             }else native_bt_stats[15]=identity.fault?4:5;
-                            if(b->radio && memcmp(b->bdaddr,mac,6)){
+                            // Missing identity evidence is a retryable probe
+                            // failure. Only a confirmed *different* identity
+                            // can put this already-published radio in Blocked.
+                            if(!hes::validController(mac)){
+                                b->fwLoaded=false;
+                            }else if(b->radio && memcmp(b->bdaddr,mac,6)){
                                 native_bt_stats[15]=7;
                                 b->fwLoaded=false;
-                            }else if(hes::validController(mac)){
-                                publishBluetoothService(b,mac,3200000u);
-                                if(b->radio)native_bt_stats[0]=3u;
-                                else native_bt_stats[15]=6;
-                            }else b->fwLoaded=false;
+                            }else{
+                                publishBluetoothService(b,mac,b->activeBaud);
+                                if(!b->radio)native_bt_stats[15]=6;
+                            }
 ''')
     for i,step in enumerate(('const int wcnRc =','const int rstLoRc =','bool clkOk = false;',
             'const int rstHiRc =','b->uartReady = true;','if (switchBaud3200000(b)) {',
@@ -593,9 +672,7 @@ uint32_t hes_bt_tx_take(uint8_t *,uint32_t,uint32_t *);''')
             if(txN || resume){
                 unsigned sent=0;
                 if(!(resume?btTxResume(b,sent):btTxSendFramed(b,txBuf,txN,epoch,sent))){
-                    // Stop this bridge on uncertain completion. Wake blocked
-                    // tty callers with EIO. Do not recycle the shared radio.
-                    btFailed(10);thread_terminate(current_thread());return;
+                    return 10; // isolate, never replay an uncertain batch
                 }
                 txTotal+=sent;
                 batches+=sent!=0;
@@ -635,7 +712,23 @@ uint32_t hes_bt_tx_take(uint8_t *,uint32_t,uint32_t *);''')
     s=once(s,'btWaitMs(b, 50u);','btWaitMs(b,idle);')
     s=once(s,'btWaitMs(b, 1u);','btWaitMs(b,b->rtsPaused || b->rxLen ? 1u : idle);')
     s=once(s,'qbt_transport_power_result(pr > 0, 0, "wcn786x-brhbtfw20", b->activeBaud);',
-           'qbt_transport_power_result(pr > 0, 0, "hamilton", 3200000u);')
+           'qbt_transport_power_result(pr > 0, 0, "hamilton", b->activeBaud);')
+    s=region(s,worker,'    if (!mapRegion(kGcc + (kVoteOff',
+             'static unsigned btBringUp(BtCtx *b,unsigned mode,bool cold){\n')
+    s=once(s,'    bool uartReady;', '    bool engine;\n    bool uartReady;')
+    s=once(s,'    IODeviceMemory *m = IODeviceMemory::withRange(phys, len);',
+           '    if(r.va)return true;\n    IODeviceMemory *m = IODeviceMemory::withRange(phys, len);')
+    s=once(s,'                // Full GENI UART FIFO setup',
+           '                b->engine=true;\n                // Full GENI UART FIFO setup')
+    s=once(s,'wr32(b->se.va, kGeniSeIrqEn, rd32(b->se.va, kGeniSeIrqEn) | 0xfu);',
+           'wr32(b->se.va,kGeniSeIrqEn,b->irqAttached?0u:rd32(b->se.va,kGeniSeIrqEn)|0xfu);')
+    s=once(s,'        if (rd32(b->se.va, kGeniSeIrqEn) == 0u &&',
+           '        if (b->irqAttached)return 0;\n        if (rd32(b->se.va, kGeniSeIrqEn) == 0u &&')
+    s=once(s,'        if (pr != 0) {','''        if(pr>0){
+            qbt_transport_power_result(true,0,"hamilton",b->activeBaud);
+        }else if(pr<0){''')
+    s=once(s,'}  // namespace\n\nextern "C" unsigned hes_bt_announce',
+           (here/'HesBtRecovery.inc').read_text()+'\n}  // namespace\n\nextern "C" unsigned hes_bt_announce')
     return s.replace('wcn786x-brhbtfw20','hamilton')
 
 def rpc_header():
@@ -756,10 +849,9 @@ extern void sheng_fastrpc_start(void);
     s=region(s,'    const int useAls =','    const uint32_t n = qcom_servloc_answer',
              '    const QcomPdDomain *domains = kDomains;\n'
              '    const unsigned count = (unsigned)(sizeof kDomains / sizeof kDomains[0]);\n')
-    s=region(s,'    if (&sheng_als_attach)', '    gChannel = sheng_adsp_channel(','''    if (hes_motion_attach()) {
-        sheng_tftp_attach();
-        sheng_fastrpc_start();
-    }
+    s=region(s,'    if (&sheng_als_attach)', '    gChannel = sheng_adsp_channel(','''    (void)hes_motion_attach();
+    sheng_tftp_attach();
+    sheng_fastrpc_start();
 ''')
     s=once(s,'        native_qrtr_stats[11]++;','        hes_motion_offline();\n        native_qrtr_stats[11]++;')
     assert 'sheng_als_' not in s and 'msm/adsp/sensor_pd", 74, kSensors' in s
@@ -775,6 +867,7 @@ def build(env,peripherals_only=False):
     def obj(src,*,mac=False,bs=False,late=False):
         out=dest/(src.stem+'.o')
         args=flags+(('-DXNU_TARGET_OS_OSX=1',) if mac else ())
+        if src.name=='HesBacklight.cpp' and os.getenv('HES_DFPS')=='1':args+=('-DHES_DFPS=1',)
         if bs:bsd(env,src,out,args)
         else:env['compile_c' if src.suffix=='.c' else 'compile_cpp'](src,out,args)
         if late:
@@ -802,6 +895,8 @@ def build(env,peripherals_only=False):
         chassis_flags='#define HES_CHASSIS 1\n' if usb else ''
         if os.getenv('HES_VIDEO')=='1':
             chassis_flags+='#define HES_VIDEO 1\n'
+        if os.getenv('HES_DFPS')=='1':
+            chassis_flags+='#define HES_DFPS 1\n'
         if os.getenv('HES_REUSE_M6')=='1' and os.getenv('HES_FAST_PRESENT')=='1':
             chassis_flags+='#define HES_BT_HW_PROFILE 1\n'
         emit('HesServices.cpp',chassis_flags+'#define HES_IMU 1\n'+(here/'HesServices.cpp').read_text())
@@ -851,6 +946,8 @@ def build(env,peripherals_only=False):
     else:
         obj(here/'HesCoreTime.c',bs=True)
     emit('qbt_tty.c',bluetooth_tty(),bs=True)
+    import hamilton
+    (dest/'HesBtTables.h').write_text(hamilton.tables())
     emit('HesBluetooth.cpp',bluetooth())
     obj(here/'HesBacklight.cpp',mac=True,late=True)
     if not microphone.enabled():obj(shared/'ShengAudioService.cpp',mac=True,late=True)

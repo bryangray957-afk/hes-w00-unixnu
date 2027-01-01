@@ -10,6 +10,11 @@
 #include <kern/task.h>
 #include <mach/kmod.h>
 #include "HesPanel.h"
+#ifdef HES_DFPS
+#include "HesRefresh.h"
+extern "C" uint64_t hes_dfps_status();
+extern "C" bool hes_dfps_request(uint64_t,bool);
+#endif
 #include "../usb/HesConnectorInfo.h"
 #include "../package/HesBrightness.h"
 #include <libkern/c++/OSData.h>
@@ -32,6 +37,9 @@ class HesBacklight : public IOService {
     unsigned lastJoin=~0u,lastPaired=~0u,lastUp=~0u;
     unsigned lastStage=~0u,lastReason=~0u,lastFrames=~0u,lastEvents=~0u,lastUSB=~0u;
     unsigned lastRate[5]={};
+#ifdef HES_DFPS
+    uint64_t lastRefresh=~0ull;
+#endif
     void metric(const char *key,unsigned v,unsigned &old){
         if(v!=old || !getProperty(key)){
             setProperty(key,(unsigned long long)v,32);
@@ -58,6 +66,11 @@ public:
         if((s^last)&HesLevelMask)params(s&HesLevelMask);
         refreshNative(s);
         metric("HESDisplay",s,last);
+#ifdef HES_DFPS
+        const uint64_t selection=hes_dfps_status();
+        if(selection!=lastRefresh && setProperty(HES_REFRESH_STATUS,(unsigned long long)selection,64))
+            lastRefresh=selection;
+#endif
         metric("HESWLAN",native_wifi_stats[0],lastWifi);
         metric("HESWiFiSession",__atomic_load_n(&hes_wifi_session,__ATOMIC_ACQUIRE),lastSession);
         metric("HESAutoJoin",__atomic_load_n(&hes_join_state,__ATOMIC_ACQUIRE),lastJoin);
@@ -82,6 +95,15 @@ public:
             return kIOReturnNotPrivileged;
         unsigned s=__atomic_load_n(&hes_panel_status,__ATOMIC_ACQUIRE);
         if(!(s&HesDisplay) || (s&HesDark))return kIOReturnNotReady;
+#ifdef HES_DFPS
+        if(dict->getObject(HES_REFRESH_SET) || dict->getObject(HES_REFRESH_KEEP)){
+            const bool keep=dict->getObject(HES_REFRESH_KEEP)!=nullptr;
+            auto *v=OSDynamicCast(OSNumber,dict->getObject(keep?HES_REFRESH_KEEP:HES_REFRESH_SET));
+            if(dict->getCount()!=1 || !v || (!keep && !hes_valid_selection(v->unsigned64BitValue())))
+                return kIOReturnBadArgument;
+            return hes_dfps_request(v->unsigned64BitValue(),keep)?kIOReturnSuccess:kIOReturnNotReady;
+        }
+#endif
         unsigned cmd=0;
         if(auto *v=OSDynamicCast(OSNumber,dict->getObject("brightness"))){
             if(v->unsigned64BitValue()>HesMaxLevel)return kIOReturnBadArgument;

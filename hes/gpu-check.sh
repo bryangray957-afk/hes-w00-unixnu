@@ -1,6 +1,7 @@
 #!/bin/bash
 # Offline arm64e build. Optional argument: prepared UniXNU tree with an XNU compile record.
 set -euo pipefail
+source "$(dirname "$0")/scripts/hes-toolchain.sh"
 cd "$(dirname "$0")/.."
 shasum -a256 -c hes/gpu-firmware.sha256
 dt=private/live.dtb
@@ -11,8 +12,8 @@ test "$(fdtget -tx "$dt" /soc/kgsl-smmu@3da0000 reg)" = '0 3da0000 0 40000'
 test "$(fdtget -tx "$dt" /soc/qcom,gmu@3d37000 reg)" = '0 3d37000 0 68000 0 3d40000 0 10000'
 out=private/gpu
 K="$(xcrun --show-sdk-path)/System/Library/Frameworks/Kernel.framework/Headers"
-python3 hes/gpu/kernelcache.py
-python3 hes/gpu/prepare.py
+"$PYTHON" hes/gpu/kernelcache.py
+"$PYTHON" hes/gpu/prepare.py
 a="$out/src"
 d=upstream/drivers/Adreno740
 k=upstream/kits
@@ -20,8 +21,8 @@ flags=(-target arm64e-apple-macos26 -O2 -ffreestanding -fno-stack-protector -DXN
 clang -fsanitize=address,undefined -I"$a" hes/gpu/firmware-test.c "$a"/Iceland{Gmu,Hfi,CmdDb}.c -o "$out/fwtest"
 "$out/fwtest"
 if [[ "${HES_HWSCHED_PROBE:-0}" == 1 ]]; then
-    python3 -B hes/gpu/secure_csw.py --test
-    python3 -B - <<'PY'
+    "$PYTHON" -B hes/gpu/secure_csw.py --test
+    "$PYTHON" -B - <<'PY'
 import subprocess, tempfile
 with tempfile.TemporaryDirectory() as tmp:
     d = 'upstream/kits/AdrenoFirmware'
@@ -33,7 +34,7 @@ PY
 fi
 if [[ $# == 1 ]]; then
     test -f "$1/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json" || { echo "Missing XNU compile record" >&2; exit 1; }
-    exec python3 hes/gpu/archive.py "$1"
+    exec "$PYTHON" hes/gpu/archive.py "$1"
 fi
 test $# = 0
 ok=0
@@ -59,4 +60,4 @@ done
 echo "$ok compiled, $bad failed"
 test "$bad" = 0
 
-python3 hes/gpu/archive.py
+"$PYTHON" hes/gpu/archive.py

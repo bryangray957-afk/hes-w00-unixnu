@@ -1,0 +1,209 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -462,33 +462,30 @@
+ 
+ }
+ 
++/* Opt-in only. The caller must have completed SavePanicInfo. */
++unsigned hes_panic_to_fastboot;
+ void hes_panic_fastboot(void);
+ void
+ hes_panic_fastboot(void)
+ {
+ 	uint64_t freq, start, now;
+-	char label[] = "D49 FASTBOOT IN 10 S";
+-	hes_reset_status(label);
++	if (!hes_restart_reason) {
++		return;
++	}
++	hes_reset_status("HES FASTBOOT IN 2 S");
+ 	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+ 	if (!freq || freq > 0xffffffffULL) {
+-		hes_reset_status("D49 INVALID TIMER");
+ 		return;
+ 	}
+ 	__asm__ volatile("dsb sy\n\tisb\n\tmrs %0, cntvct_el0" : "=r"(start) :: "memory");
+-	for (unsigned elapsed = 1; elapsed <= 10; elapsed++) {
+-		do {
+-			__asm__ volatile("yield\n\tisb\n\tmrs %0, cntvct_el0" : "=r"(now));
+-		} while (now - start < freq * elapsed);
+-		if (elapsed < 10) {
+-			label[16] = '0' + (10 - elapsed) / 10;
+-			label[17] = '0' + (10 - elapsed) % 10;
+-			hes_reset_status(label);
+-		}
+-	}
+-	if (!hes_restart_reason) {
+-		hes_reset_status("D49 NO IMEM MAP");
+-		return;
+-	}
++	/* Bound both wall time and iterations if the counter stops. */
++	unsigned spins = 64000000;
++	do {
++		__asm__ volatile("yield\n\tisb\n\tmrs %0, cntvct_el0" : "=r"(now));
++		if (!--spins) {
++			return;
++		}
++	} while (now - start < freq * 2);
+ 	hes_reset_status("D49 IMEM WRITE");
+ 	/* Qualcomm IMEM bootloader request. No PMIC or storage writes. */
+ 	*hes_restart_reason = 0x77665500U;
+@@ -962,37 +959,26 @@
+ {
+ 	extern unsigned hes_gui_events, hes_message_ready;
+ 	extern char hes_first_message[391];
+-	uint64_t freq, start, now;
+ 	if (hes_trace_active != 2 || !hes_trace_base ||
+ 	    !(__atomic_load_n(&hes_gui_events, __ATOMIC_ACQUIRE) & 3u) ||
+ 	    !__atomic_load_n(&hes_message_ready, __ATOMIC_ACQUIRE) ||
+ 	    !hes_first_message[0]) {
+ 		return;
+ 	}
+-	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+-	if (!freq || freq > 0xffffffffULL) {
+-		return;
+-	}
+-	__asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(start) :: "memory");
+-	for (unsigned sec = 0; sec < 30; ++sec) {
+-		if (__atomic_load_n(&hes_panic_sent, __ATOMIC_ACQUIRE)) {
+-			return;
+-		}
+-		hes_draw(1948, "HES LATE PANIC", 0xffff9040U);
+-		const char *p = hes_first_message;
+-		for (unsigned row = 0; row < 5; ++row) {
+-			char line[79];
+-			unsigned n = 0;
+-			while (n < 78 && *p) {
+-				unsigned char ch = *p++;
+-				line[n++] = ch >= 32 && ch < 127 ? ch : ' ';
+-			}
+-			line[n] = 0;
+-			hes_draw(1972 + 24 * row, line, 0xffff9040U);
+-		}
+-		do {
+-			__asm__ volatile("yield\n\tisb\n\tmrs %0, cntvct_el0" : "=r"(now));
+-		} while (now - start < freq * (sec + 1));
++	if (__atomic_load_n(&hes_panic_sent, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	hes_draw(1948, "HES LATE PANIC", 0xffff9040U);
++	const char *p = hes_first_message;
++	for (unsigned row = 0; row < 5; ++row) {
++		char line[79];
++		unsigned n = 0;
++		while (n < 78 && *p) {
++			unsigned char ch = *p++;
++			line[n++] = ch >= 32 && ch < 127 ? ch : ' ';
++		}
++		line[n] = 0;
++		hes_draw(1972 + 24 * row, line, 0xffff9040U);
+ 	}
+ }
+ void arm_static_if_init(boot_args *args);
+@@ -1386,7 +1372,8 @@
+ 	hes_early_line(0, "D12 16 ARM VM INIT");
+ 	arm_vm_init(xmaxmem, args);
+ 	// TTBR0 is gone. Access just the bottom of the active scanout via XNU.
+-	vm_offset_t hes_imem = ml_io_map(0x14680000UL, 0x1000UL);
++	(void)PE_parse_boot_argn("hes-panic-fastboot", &hes_panic_to_fastboot, sizeof(hes_panic_to_fastboot));
++	vm_offset_t hes_imem = hes_panic_to_fastboot == 1 ? ml_io_map(0x14680000UL, 0x1000UL) : 0;
+ 	if (hes_imem) {
+ 		hes_restart_reason = (volatile uint32_t *)(hes_imem + 0x65c);
+ 	}
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1331,8 +1331,6 @@
+ 		  }
+ 		  extern void hes_late_panic_hold(void);
+ 		  hes_late_panic_hold();
+-		  extern void hes_panic_fastboot(void);
+-		  hes_panic_fastboot();
+ 	  }
+ 	  hes_registers("CALLER REASON FLAGS", panic_caller, reason, panic_options_mask); }
+ 	/* For very early panics before XNU serial initialization. */
+@@ -1611,6 +1609,16 @@
+ 		 * hooked up for embedded
+ 		 */
+ 		SavePanicInfo(debugger_message, debugger_panic_data, debugger_panic_options, debugger_panic_initiator);
++#if defined(__arm64__)
++		/* Never reset from the message formatter or before panic persistence. */
++		extern unsigned hes_panic_to_fastboot;
++		if (debugger_current_op == DBOP_PANIC && hes_panic_to_fastboot == 1 &&
++		    !(debugger_panic_options & DEBUGGER_OPTION_PANICLOGANDREBOOT)) {
++			extern void hes_panic_fastboot(void);
++			paniclog_flush();
++			hes_panic_fastboot();
++		}
++#endif
+ 
+ #if DEVELOPMENT || DEBUG
+ 		INJECT_NESTED_PANIC_IF_REQUESTED(PANIC_TEST_CASE_RECURPANIC_POSTLOG);
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -169,7 +169,9 @@
+ 	     !strncmp(s+11, "SENSORFS ", 9))) frame = true;
+ 	struct hes_events *q = frame ? &hes_frames : critical ? &hes_critical :
+ 	    urgent ? &hes_important : &hes_normal;
++	bool irq = ml_set_interrupts_enabled(false);
+ 	if (!__sync_bool_compare_and_swap(&hes_gate, 0, 1)) {
++		(void)ml_set_interrupts_enabled(irq);
+ 		__atomic_fetch_add(&hes_drops, 1, __ATOMIC_RELAXED);
+ 		return;
+ 	}
+@@ -179,14 +181,19 @@
+ 	}
+ 	char *dst = q->records[q->head++ & 255];
+ 	memset(dst, 0, 96);
+-	strlcpy(dst, s, 96);
++	memcpy(dst, s, strnlen(s, 95));
+ 	__atomic_store_n(&hes_gate, 0, __ATOMIC_RELEASE);
++	(void)ml_set_interrupts_enabled(irq);
+ }
+ unsigned
+ hes_take(char *dst)
+ {
+ 	unsigned id = 0;
+-	if (!__sync_bool_compare_and_swap(&hes_gate, 0, 1)) return 0;
++	bool irq = ml_set_interrupts_enabled(false);
++	if (!__sync_bool_compare_and_swap(&hes_gate, 0, 1)) {
++		(void)ml_set_interrupts_enabled(irq);
++		return 0;
++	}
+ 	struct hes_events *q = hes_critical.head != hes_critical.tail ? &hes_critical :
+ 	    hes_important.head != hes_important.tail ? &hes_important : &hes_normal;
+ 	/* Keep at least one in four reads for other diagnostic traffic. */
+@@ -204,6 +211,7 @@
+ 		    q == &hes_important ? 0x20000000 : q == &hes_frames ? 0x10000000 : 0);
+ 	}
+ 	__atomic_store_n(&hes_gate, 0, __ATOMIC_RELEASE);
++	(void)ml_set_interrupts_enabled(irq);
+ 	return id;
+ }
+ /* HES: repeated D4 samples survive event queue overflow. These counts
+@@ -555,6 +563,15 @@
+ 	}
+ #endif /* CONFIG_DEBUG_SYSCALL_REJECTION */
+ 
++	/* A successful exec replaces the user address space. Snapshot only
++	 * paths selected for the existing early-boot diagnostics. */
++	char hes_exec_path[64] = { 0 };
++	if (__improbable(code == SYS_execve && pid > 0 && (pid < 128 ||
++	    !strcmp(child_name, "WindowServer") || !strcmp(child_name, "loginwindow")))) {
++		size_t copied = 0;
++		(void)copyinstr((user_addr_t)uthread->uu_arg[0], hes_exec_path,
++		    sizeof(hes_exec_path) - 1, &copied);
++	}
+ 	AUDIT_SYSCALL_ENTER(code, proc, uthread);
+ 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
+@@ -774,8 +791,9 @@
+ 		int arg = -1;
+ 		switch (code) {
+ 		case SYS_mount: case SYS_posix_spawn: case SYS_openat: case SYS_openat_nocancel: arg = 1; break;
++		case SYS_execve: memcpy(path, hes_exec_path, sizeof(path)); break;
+ 		case SYS___mac_syscall: case SYS_open: case SYS_open_nocancel: case SYS_unmount: case SYS_access:
+-		case SYS_execve: case SYS_stat64: case SYS_lstat64: case SYS_fsctl: arg = 0; break;
++		case SYS_stat64: case SYS_lstat64: case SYS_fsctl: arg = 0; break;
+ 		}
+ 		if (arg >= 0) {
+ 			size_t copied = 0;

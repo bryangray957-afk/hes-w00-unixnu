@@ -7,6 +7,7 @@
 #else
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/time.h>
 #include <sys/conf.h>
 #include <sys/errno.h>
 #include <sys/fcntl.h>
@@ -22,12 +23,17 @@ extern void hes_record(const char *);
 static LCK_GRP_DECLARE(bulk_group, "hes.usb.pipe");
 static LCK_MTX_DECLARE(bulk_lock, &bulk_group);
 struct bulk_request {
-    unsigned busy, ticket, claimed, done, complete;
+    unsigned busy, ticket, claimed, done, complete, retiring;
     uint8_t data[HES_BULK_BLOCK];
 };
 static struct bulk_request slots[2];
 static unsigned sequence, connection, handle, received, sent, errors;
 static int opened;
+uint64_t hes_bulk_now_ms(void){
+    struct timespec ts;
+    nanouptime(&ts);
+    return (uint64_t)ts.tv_sec*1000+ts.tv_nsec/1000000;
+}
 
 // A stale handle remains stale even when a new host selects alt 1 before
 // the sleeping reader wakes up. Neither cable changes nor stalls reopen it.
@@ -45,14 +51,20 @@ void hes_bulk_online(int on){
     unsigned rx=received,tx=sent,bad=errors;
     received=sent=errors=0;
     connection=on?serial():0;
-    for(unsigned i=0;i<2;i++)if(slots[i].busy)wakeup(&slots[i]);
+    for(unsigned i=0;i<2;i++){
+        // A new alternate setting is published only after the old
+        // resources have ended, or a fresh controller session was armed.
+        if(on)slots[i].retiring=0;
+        if(slots[i].busy)wakeup(&slots[i]);
+    }
     lck_mtx_unlock(&bulk_lock);
     report(on?1:2,rx,tx,bad);
 }
 static int pipe_open(dev_t dev,int flags,int type,struct proc *p){
     if(minor(dev) || kauth_cred_getuid(kauth_cred_get())!=501)return EPERM;
     lck_mtx_lock(&bulk_lock);
-    int rc=opened || slots[0].busy || slots[1].busy?EBUSY:!connection?ENXIO:0;
+    int rc=opened || slots[0].busy || slots[1].busy ||
+           slots[0].retiring || slots[1].retiring?EBUSY:!connection?ENXIO:0;
     if(!rc){opened=1;handle=connection;}
     lck_mtx_unlock(&bulk_lock);
     return rc;
@@ -74,7 +86,7 @@ static int pipe_io(struct uio *uio,int flags,unsigned dir){
     struct bulk_request *r=&slots[dir];
     lck_mtx_lock(&bulk_lock);
     unsigned session=handle;
-    if(!valid(session) || r->busy){
+    if(!valid(session) || r->busy || r->retiring){
         int rc=valid(session)?EBUSY:ENXIO;
         lck_mtx_unlock(&bulk_lock);
         return rc;
@@ -88,8 +100,12 @@ static int pipe_io(struct uio *uio,int flags,unsigned dir){
     if(!rc){
         r->ticket=serial();
         wakeup(&connection);
-        struct timespec timeout={30,0};
+        const uint64_t deadline=hes_bulk_now_ms()+30000;
         while(valid(session) && !r->done){
+            const uint64_t now=hes_bulk_now_ms();
+            if(now>=deadline){rc=EWOULDBLOCK;break;}
+            const unsigned left=(unsigned)(deadline-now);
+            struct timespec timeout={left/1000,(long)(left%1000)*1000000};
             rc=msleep(r,&bulk_lock,PZERO|PCATCH,"hesbulk",&timeout);
             if(rc)break;
         }
@@ -102,6 +118,10 @@ static int pipe_io(struct uio *uio,int flags,unsigned dir){
         // silently turn a cancelled write into a successful short I/O.
         else if(dir && rc)rc=EIO;
     }
+    // The devfs staging area and the TRB payload are separate. A caller
+    // can leave immediately, but do not accept a replacement while the
+    // role worker still has a live token for this connection.
+    if(r->claimed && !r->done && session==connection)r->retiring=r->ticket;
     r->ticket=r->claimed=r->done=r->complete=0;
     if(rc)wakeup(&connection);
     lck_mtx_unlock(&bulk_lock);
@@ -153,6 +173,7 @@ void hes_bulk_finish(unsigned dir,unsigned token,const uint8_t *bytes,int ok){
     if(dir>1)return;
     lck_mtx_lock(&bulk_lock);
     struct bulk_request *r=&slots[dir];
+    if(token && token==r->retiring)r->retiring=0;
     if(in_flight(r,token)){
         r->done=1;
         r->complete=ok && bytes;
@@ -163,6 +184,10 @@ void hes_bulk_finish(unsigned dir,unsigned token,const uint8_t *bytes,int ok){
             memcpy(r->data,bytes,HES_BULK_BLOCK);
         }
         wakeup(r);
+    }else if(token && r->ticket==token && !r->done){
+        // close() invalidated the handle, but the worker retired this
+        // exact resource before its blocked caller reacquired bulk_lock.
+        r->claimed=0;
     }
     lck_mtx_unlock(&bulk_lock);
 }

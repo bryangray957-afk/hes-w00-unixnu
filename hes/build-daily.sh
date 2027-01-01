@@ -1,12 +1,11 @@
 #!/bin/bash
 # HES-W00, macOS 26C5035r. Build locally. No partition or boot-mode operations.
 set -euo pipefail
+source "$(dirname "$0")/scripts/hes-toolchain.sh"
 cd "$(dirname "$0")/.."
 umask 077
 ulimit -c 0
 export PYTHONDONTWRITEBYTECODE=1
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-export PATH="$PWD/private/bin:/opt/homebrew/opt/llvm/bin:$PATH"
 export HES_WIFI_PERSONAL=0 HES_BT_PERSONAL=0 HES_BOOT_MENU=0 UNIXNU_PAGE_SIZE=4096
 export HES_EXTERNAL_SEED=0 HES_EXTERNAL_ADSP=0 HES_ALB_DAILY=0 HES_YK_DAILY=0 HES_REUSE_XFK3XM=0 HES_REUSE_M6=0
 export HES_EDGE_INPUT=${HES_EDGE_INPUT:-0}
@@ -151,7 +150,7 @@ if [[ $HES_USB_FASTBOOT == 1 ]]; then
         echo 'USB Fastboot requires the personal Baldur desktop with --reuse-m6 and SSH off.' >&2
         exit 2
     }
-    PYTHONPATH=hes/scripts python3.14 -B -c 'from hes_fb_key import pairing; pairing(create=True)'
+    PYTHONPATH=hes/scripts "$PYTHON" -B -c 'from hes_fb_key import pairing; pairing(create=True)'
 fi
 if [[ ( $HES_FRAME_BW == 1 || $HES_BLANK_PACE == 1 || $HES_BALDUR_SRGB == 1 ) && $HES_WS_OVERLAP != 1 ]]; then
     echo '--frame-bandwidth, --blank-pace and --baldur-srgb require --ws-overlap' >&2
@@ -173,7 +172,7 @@ if [[ $HES_ORDERED_PREFIX == 1 ]]; then hes_submit_version=27; fi
 if [[ $HES_SINGLE_RESET == 1 ]]; then hes_submit_version=28; fi
 if [[ $HES_PARALLEL_RESET == 1 ]]; then hes_submit_version=29; fi
 if [[ $HES_READY_TEXTURES == 1 ]]; then hes_submit_version=30; fi
-if [[ $HES_DESKTOP_POOL == 1 ]]; then hes_submit_version=31; fi
+if [[ $HES_DESKTOP_POOL == 1 ]]; then hes_submit_version=31.1; fi
 if [[ $HES_WS_OVERLAP == 1 && ( $HES_BALDUR_DESKTOP != 1 || $HES_EDGE_INPUT != 1 ||
         ${HES_GPU_PIPELINE:-1} != 1 || $HES_GMU_YIELD != 0 || ${HES_BALDUR_DVFS:-0} != 0 ||
         ! -f private/gpu/hes-a840-render-v${hes_submit_version}/hes-baldur.json ) ]]; then
@@ -218,7 +217,7 @@ if [[ $HES_YK_DAILY == 1 && $HES_BOOT_MENU == 1 ]]; then
 fi
 if [[ $HES_YK_DAILY == 0 && $HES_BOOT_MENU == 0 ]]; then
     export HES_ALB_DAILY=1
-    python3.14 -B hes/scripts/test-yk-daily.py --alb
+    "$PYTHON" -B hes/scripts/test-yk-daily.py --alb
 fi
 [[ $HES_EXTERNAL_SEED == 0 || ( $HES_ALB_DAILY == 1 && $HES_EXTERNAL_ADSP == 0 ) ]] || exit 2
 [[ $HES_EXTERNAL_ADSP == 0 || $HES_ALB_DAILY == 1 ]] || exit 2
@@ -230,16 +229,16 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/hes-daily.XXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 export HES_DAILY_WORK
 HES_DAILY_WORK=$(cd "$tmp" && pwd -P)
-if [[ $HES_WIFI_PERSONAL == 1 ]]; then python3.14 -B hes/daily/network.py; fi
-if [[ $HES_BT_PERSONAL == 1 ]]; then python3.14 -B hes/daily/identity.py "$stock"; fi
+if [[ $HES_WIFI_PERSONAL == 1 ]]; then "$PYTHON" -B hes/daily/network.py; fi
+if [[ $HES_BT_PERSONAL == 1 ]]; then "$PYTHON" -B hes/daily/identity.py "$stock"; fi
 if [[ $HES_REUSE_XFK3XM == 1 ]]; then
     export HES_WIFI_PERSONAL=1 HES_BT_PERSONAL=1
-    python3.14 -B hes/scripts/yk-daily-input.py
+    "$PYTHON" -B hes/scripts/yk-daily-input.py
 fi
-python3.14 -B hes/daily/ath12k.py "$HES_DAILY_WORK" > "$tmp/ath.log"
+"$PYTHON" -B hes/daily/ath12k.py "$HES_DAILY_WORK" > "$tmp/ath.log"
 for service in hal bluetooth supplicant;do
-    python3.14 -B "hes/daily/$service.py"
+    "$PYTHON" -B "hes/daily/$service.py"
 done
-if [[ ${HES_REUSE_M6:-0} == 1 ]]; then python3.14 -B hes/daily/controls.py;fi
+if [[ ${HES_REUSE_M6:-0} == 1 ]]; then "$PYTHON" -B hes/daily/controls.py;fi
 bash hes/scripts/test-daily.sh | tee "$tmp/daily-tests.log"
 bash hes/scripts/package-daily.sh

@@ -72,6 +72,15 @@ static void checkScanoutAudit(){
         assert(!audit.retainedIsolated(guard,s,14,6,false));
         assert(!audit.retainedIsolated(guard,s,14,7,true));
         guard.blocked=1;assert(!tail());guard.blocked=0;
+        // The proof and both retained frames each have a full page list.
+        for(unsigned i=0;i<2;++i){
+            guard.pool[i+1]=b;
+            guard.prior[i]={&guard.pool[i+1],0};
+        }
+        assert(tail());
+        ++guard.prior[1].frame->epoch;
+        assert(!tail()); // Last slot still goes through the full audit.
+        guard.forgetPrior();
         guard.multiple=true;assert(!tail());guard.multiple=false;
         b.ring=1;assert(!tail());b.ring=0;
         guard.issued(false,0,14,7,tail(),true,false);

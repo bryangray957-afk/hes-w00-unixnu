@@ -21,6 +21,12 @@ static inline void hes_bt_flush(struct hes_bt_input *p){
     if(p->staged)p->skip=1;
 }
 
+static inline void hes_bt_input_down(struct hes_bt_input *p){
+    // No old packet can continue past BT_EN reset. An ordinary tty
+    // close instead uses hes_bt_flush and drains the rest of the frame.
+    p->header=p->staged=p->bytes=p->skip=0;
+}
+
 static inline unsigned hes_bt_hdr(const struct hes_bt_input *p){
     switch(p->hdr[0]){
         case 1:case 3:return 4;

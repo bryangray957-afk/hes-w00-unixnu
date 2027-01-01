@@ -1,5 +1,5 @@
 """Bigger guest UI preferences, keeping the existing display path untouched."""
-import os, plistlib, runpy, tempfile
+import os, hashlib, plistlib, runpy, tempfile
 from pathlib import Path
 from hes_symbol_seed import OPTIONS, checked_file, read_policy
 
@@ -7,6 +7,10 @@ PREF = Path('Users/hes/Library/Preferences')
 DOCK = PREF / 'com.apple.dock.plist'
 AGENT = Path('Library/LaunchAgents/local.hes.screen-size.plist')
 
+# Immutable M6 contains the legacy shell entry. Verify it here, then replace
+# only that exact file in the temporary Data copy before login.
+M6_FB_SIZE=1117
+M6_FB_SHA='0f6355040c9f55da157513e4b7a6e33f833c666abfe47f5168a2eb57b456257f'
 FB = Path("Users/hes/Desktop/重启到 Fastboot.command")
 METER = Path("Users/hes/Desktop/UFS 只读测速.command")
 SYSTEM_PREF = Path('Library/Preferences/.GlobalPreferences.plist')
@@ -164,7 +168,11 @@ def prepare(verify_only=False):
             for rel, values in expected.items():
                 p = m / rel
                 if rel in (FB,METER):
-                    assert p.resolve() == p and p.read_bytes() == values
+                    assert p.resolve() == p
+                    if rel==FB and os.getenv('HES_REUSE_M6')=='1':
+                        data=p.read_bytes()
+                        assert len(data)==M6_FB_SIZE and hashlib.sha256(data).hexdigest()==M6_FB_SHA
+                    else:assert p.read_bytes()==values
                     st=p.stat()
                     assert st.st_nlink == 1 and p.is_file()
                     assert (st.st_uid,st.st_gid,st.st_mode & 0o777)==(501,20,0o700)

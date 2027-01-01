@@ -73,6 +73,10 @@ def preempt(cpu,addr,thread,stack,slide,load,write,read,preempt_offset):
     run(119999,0,False)
     run(gross,gross-119999,False)
     run(gross,gross-net,True,enabled=False)
+    for ticks in (292464,359999,360000,360001):
+        run(ticks,0,ticks>=360000,threshold=360000,enabled=False)
+    run(370000,10001,False,threshold=360000,enabled=False)
+    run(370000,10000,True,threshold=360000,enabled=False)
     if traced:
         assert not read('hes_preempt_slow',4)
         run(gross,gross-net,False)
@@ -199,6 +203,10 @@ def replay(path, legacy, events=None):
     real=2024198161-start
     run(11999,resume)
     run(real,panic,trace=False)
+    for threshold in (840000,192000):
+        for handler in (False,True):
+            run(threshold-1,resume,trace=False,limit=threshold,handler=handler)
+            run(threshold,('timeout',int(handler)),trace=False,limit=threshold,handler=handler)
     if legacy:
         print('Original image reproduced masked interrupt timeout at 13170 ticks')
         return
@@ -243,13 +251,9 @@ if __name__=='__main__':
             flags=entry['args'].split()
             assert 'timebase-hz=24000000' in flags
             from hes_persona_adt import parse
-            defaults=parse(get(entry['path']+'.adt')).get(('defaults',),{})
-            for key in ('hes-irq-trace','hes-preempt-trace'):
-                active=[a for a in flags if a.partition('=')[0]==key]
-                if key in defaults:
-                    assert key=='hes-preempt-trace' and defaults[key]==struct.pack('<I',1) and 'armcpu-edge=1' in flags
-                    active.append(key+'=1')
-                assert active==([key+'=1'] if os.getenv('HES_APP_BASELINE')=='1' else [])
+            tree=parse(get(entry['path']+'.adt'))
+            import hes_hygiene
+            hes_hygiene.verify_tree(flags,tree,'armcpu-edge=1' in flags,hes_hygiene.tracing())
             assert not any(f.split('=')[0] in ('interrupt-masked-debug-mode','wdt','sched_preemption_disable_debug_mode') for f in flags)
             kernel=t/'kernel.macho'
             data=get(entry['path'])

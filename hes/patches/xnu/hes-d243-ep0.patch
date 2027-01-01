@@ -12,7 +12,7 @@
      void   *segmentsP,
      UInt32 *numSegmentsP)
  {
-+	bool control = hesControlSegment243(__builtin_return_address(0));
++	bool control = (fOutSeg == OutputHost64 || fOutSeg == OutputLittle64) && hesControlSegment243(__builtin_return_address(0));
  	hes_reg_mark243(__builtin_return_address(0), 0x778, 2);
  	IOReturn result = genIOVMSegments(kWalkClient, clientOutputSegment, (void *) fOutSeg,
  	           offsetP, segmentsP, numSegmentsP);

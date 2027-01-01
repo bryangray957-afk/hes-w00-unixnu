@@ -412,7 +412,7 @@ with staged, tempfile.TemporaryDirectory() as d:
  if strict:flags.append('-DNM_HES_A840_ONLY=1')
  def compile(f):
   o=t/(f.stem+'.o');sp.run(flags+['-c',f,'-o',o],check=True);return o
- sp.run(['clang','-c','upstream/kits/AdrenoPM4/AdrenoPM4.c','-o',t/'pm4.o'],check=True)
+ sp.run([os.environ.get('CC','clang'),'-c','upstream/kits/AdrenoPM4/AdrenoPM4.c','-o',t/'pm4.o'],check=True)
  with cf.ThreadPoolExecutor(6) as pool:
   objs=list(pool.map(compile,[t/'test.cpp',tier2]+[p/f for f in (p/'sources.txt').read_text().splitlines() if f.endswith('.cpp') and not (strict and f.endswith('_g7.cpp'))]))
  sp.run(['c++',*objs,t/'pm4.o','-o',t/'test'],check=True)

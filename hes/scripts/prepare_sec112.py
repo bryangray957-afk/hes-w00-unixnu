@@ -4,7 +4,9 @@ import shutil
 
 def replace_once(path, old, new):
     data = path.read_text()
-    assert data.count(old) == 1, (path, old)
+    count = data.count(old)
+    if not old or count != 1:
+        raise ValueError(f"{path}: expected one UEFI anchor, got {count}: {old[:80]!r}")
     path.write_text(data.replace(old, new))
 
 

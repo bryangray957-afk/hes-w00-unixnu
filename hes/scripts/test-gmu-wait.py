@@ -33,3 +33,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                     '-I'+tmp,root/'hes/tests/gmu-wait.cpp','-o',work/'wait'],check=True)
     subprocess.run([work/'wait'],check=True)
+    subprocess.run(['xcrun','clang++','-std=c++17','-O2','-Wall','-Wextra','-Werror',
+                    '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                    root/'hes/tests/hfi-irq.cpp','-o',work/'irq'],check=True)
+    subprocess.run([work/'irq'],check=True)

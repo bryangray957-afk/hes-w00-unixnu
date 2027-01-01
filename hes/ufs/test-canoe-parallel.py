@@ -1,4 +1,5 @@
 """Two real ring pumps, real pool and lease against a delayed mock controller."""
+import os
 from pathlib import Path
 import tempfile,subprocess
 here=Path(__file__).resolve().parent
@@ -194,7 +195,7 @@ int main(){
 '''
 def exercise(source, runs=((),)):
     with tempfile.TemporaryDirectory() as d:
-        subprocess.run(['clang++','-std=c++17','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+        subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
                         '-fno-sanitize-recover=all','-pthread','-I',str(here),'-x','c++','-','-o',d+'/test'],
                        input=source,text=True,check=True)
         for run in runs:

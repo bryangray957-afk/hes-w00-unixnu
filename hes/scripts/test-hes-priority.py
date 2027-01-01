@@ -7,6 +7,15 @@ src=(Path(source) if source else next(root.glob('upstream/out/hes/*/*/tree/.cach
 start=src.index('struct hes_events {')
 end=src.index('\n}',src.index('\nhes_take(char *',start))+2
 queue=src[start:end]+'\n'
+stub=r'''
+static bool irq_enabled=true;
+static unsigned masks,restores;
+static bool ml_set_interrupts_enabled(bool on){
+    bool old=irq_enabled;
+    if(on)restores++;else masks++;
+    irq_enabled=on;return old;
+}
+'''
 main=r'''
 int main(void) {
     char buf[96];
@@ -24,7 +33,11 @@ int main(void) {
     for(int i=0;i<256;i++) assert(hes_take(buf)==745+i && !strcmp(buf,"normal"));
     assert(!hes_take(buf));
     hes_gate=1; hes_record("collision"); assert(!hes_take(buf)); hes_gate=0;
-    assert(hes_drops==745);
+    assert(hes_drops==745 && irq_enabled && masks==restores);
+    irq_enabled=false;hes_gate=1;
+    hes_record("nested");assert(!hes_take(buf) && !irq_enabled);
+    hes_gate=0;assert(!hes_take(buf) && !irq_enabled);
+    irq_enabled=true;
     hes_record("OD DB 118 authd db open err=13");
     for(int i=0;i<1000;i++) hes_record("EXEC 72 xpcproxy");
     hes_record("EXIT 105 WindowServer");
@@ -72,7 +85,7 @@ int main(void) {
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'test'
     subprocess.run(['xcrun','clang','-fsanitize=address,undefined','-x','c','-','-o',exe],
-        input='#include <assert.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n'+queue+main,text=True,check=True)
+        input='#include <assert.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n'+stub+queue+main,text=True,check=True)
     subprocess.run([exe],check=True)
 print('Compiled queue overflow, priority order, contention and drain passed')
 de=root/'private/boot-log.SwzVBv/raw.jsonl'

@@ -362,6 +362,12 @@ static void continuousDrag(geni_spi &spi){
 }
 #endif
 int main(){
+    for(unsigned fail=0;fail<=4;fail++){
+        unsigned attempts=0,slept=0;
+        assert(hes::retryGoodixRail([&](){return attempts++>=fail;},[&](unsigned ms){slept+=ms;})==(fail<4));
+        assert(attempts==(fail<4?fail+1:4));
+        assert(slept==((2u<<(attempts-1))-2));
+    }
     for(unsigned fail:{0u,1u,2u,4u,6u}){
         const unsigned sequence[]={0,1800,7,3200,12,1,200};
         unsigned index=0;

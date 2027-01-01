@@ -73,12 +73,17 @@ static unsigned hesClientAddresses(IOMemoryDescriptor *b,Direct direct,uint64_t 
     return 0;
 }
 }
-static void hesClientSync(unsigned char *const *addresses,unsigned pages){
+// Every address here is a pinned, 4 KiB-aligned full page. The board
+// checked the cache stride against the page size before enabling DMA.
+// Transfer dirty lines before handoff. After a successful CQE and unmap,
+// only invalidate stale CPU aliases. Never write them over the new data.
+static void hesClientSync(unsigned char *const *addresses,unsigned pages,bool inbound=false){
     for(unsigned n=0;n<pages;++n){
         const auto address=reinterpret_cast<uintptr_t>(addresses[n]);
         for(unsigned i=0;i<4096;i+=diskIO.stride){
             auto line=address+i;
-            __asm__ volatile("dc civac, %0"::"r"(line):"memory");
+            if(inbound)__asm__ volatile("dc ivac, %0"::"r"(line):"memory");
+            else __asm__ volatile("dc civac, %0"::"r"(line):"memory");
         }
     }
     __asm__ volatile("dsb sy" ::: "memory");
@@ -189,7 +194,7 @@ extern "C" int hesWideClient(IOMemoryDescriptor *buffer,uint64_t offset,
 #endif
     if(!ok)return quarantine();
     if(!queued)return fallback(4);
-    hesClientSync(result,pages);
+    hesClientSync(result,pages,true);
     hesWideRelease(id);
 #if defined(HES_DAILY_ROUTES) && defined(HES_UFS_S1)
     if(pair && pages<2*width){
@@ -311,7 +316,7 @@ extern "C" int hesRootClient(IOMemoryDescriptor *b,uint64_t offset,unsigned lba,
     if(!queued)return cancel(4,failed);
     if(coherent)hesRootFence();
     else if(eligible)hesRootReadback(work->va,pages);
-    else hesClientSync(work->va,pages);
+    else hesClientSync(work->va,pages,true);
     hesWideRelease(id);
     // Hex keeps all five full-width counters inside a 96-byte event.
     // Both timers measure elapsed ticks; concurrent readers overlap.

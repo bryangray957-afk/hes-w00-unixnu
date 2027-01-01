@@ -498,16 +498,19 @@ POSSIBILITY OF SUCH DAMAGE.
          let req = ResourceAllocRequest {
 --- a/rust/native-metal-v2-ffi/src/lib.rs
 +++ b/rust/native-metal-v2-ffi/src/lib.rs
-@@ -507,6 +507,8 @@
+@@ -507,6 +507,11 @@
      next_view_seq: u64,
      last_submitted_fence: u64,
      last_completed_fence: u64,
 +    /// Number of unlocked kernel SUBMIT ioctls currently in flight (protects unleased Tier-2 BOs).
 +    submits_in_flight: u32,
++    /// The kernel assigns a *global* fence. Until SUBMIT returns, no
++    /// arithmetic on this client's counters can prove the BO is idle.
++    pending_submit_bo_frees: Vec<NmResourceToken>,
      start_time: std::time::Instant,
      telemetry: DeviceTelemetry,
      /// Maps aliased view token id -> owning root BO token (for cache maintenance & non-BO retire).
-@@ -525,6 +527,10 @@
+@@ -525,6 +530,10 @@
      /// kept mapped in SMMU until `retire_fence` completes so Tier-2 bindless shaders referencing
      /// them via `gpuAddress`/`gpuResourceID` can never hit a use-after-unmap translation fault.
      pending_fence_bo_frees: std::collections::VecDeque<(u64, NmResourceToken)>,
@@ -518,7 +521,7 @@ POSSIBILITY OF SUCH DAMAGE.
      /// Root BOs that returned `NM_V2_DESTROY_PENDING` or `FAILED` from `nm_v2_resource_destroy_ex`.
      pending_ex_roots: BTreeSet<ExRootKey>,
      /// Root BOs from `pending_ex_roots` whose kernel `BO_FREE` subsequently succeeded on retire/retry.
-@@ -809,6 +815,122 @@
+@@ -809,6 +818,160 @@
          }
      }
  
@@ -582,6 +585,7 @@ POSSIBILITY OF SUCH DAMAGE.
 +        }
 +        if !self.pending_lrz_bo_frees.is_empty()
 +            && self.lrz_commit_pins == 0
++            && self.submits_in_flight == 0
 +            && self.submitted_fences.is_empty()
 +        {
 +            let lrz_pending = core::mem::take(&mut self.pending_lrz_bo_frees);
@@ -595,6 +599,7 @@ POSSIBILITY OF SUCH DAMAGE.
 +        }
 +        if !self.pending_vsc_bo_frees.is_empty()
 +            && self.vsc_commit_pins == 0
++            && self.submits_in_flight == 0
 +            && self.submitted_fences.is_empty()
 +        {
 +            let vsc_pending = core::mem::take(&mut self.pending_vsc_bo_frees);
@@ -620,7 +625,43 @@ POSSIBILITY OF SUCH DAMAGE.
 +        }
 +    }
 +
++    fn queue_root_until_safe(&mut self, tok: NmResourceToken, force: bool) -> bool {
++        if self.submits_in_flight != 0 {
++            self.pending_submit_bo_frees.push(tok);
++        } else if self.last_submitted_fence > self.last_completed_fence || force {
++            self.pending_fence_bo_frees.push_back((self.last_submitted_fence, tok));
++        } else {
++            return false;
++        }
++        true
++    }
++
++    fn finish_submit_window(&mut self, returned: Option<u64>) {
++        // submit_ioctl_lock serializes the trap, inner serializes both
++        // destruction paths. Also handle overlapping traps conservatively.
++        if let Some(fence) = returned {
++            self.last_submitted_fence = self.last_submitted_fence.max(fence);
++        }
++        self.submits_in_flight -= 1;
++        if self.submits_in_flight == 0 {
++            for tok in self.pending_submit_bo_frees.drain(..) {
++                self.pending_fence_bo_frees.push_back((self.last_submitted_fence, tok));
++            }
++        }
++    }
++
++    fn has_retryable_frees(&self) -> bool {
++        !self.pending_bo_free_retries.is_empty()
++            || self.backend.has_quarantined_raw_frees()
++            || (self.submits_in_flight == 0 && self.submitted_fences.is_empty()
++                && ((self.lrz_commit_pins == 0 && !self.pending_lrz_bo_frees.is_empty())
++                    || (self.vsc_commit_pins == 0 && !self.pending_vsc_bo_frees.is_empty())))
++    }
++
 +    fn should_wake_bg_free_worker(&self, newly_deferred_large: bool) -> bool {
++        if self.has_retryable_frees() {
++            return true;
++        }
 +        const DEFERRED_BO_FREE_MAX_COUNT: usize = 64;
 +        const DEFERRED_BO_FREE_MAX_BYTES: u64 = 32 * 1024 * 1024;
 +        let count = self.ready_deferred_bo_frees.len() + self.backend.deferred_raw_free_count();
@@ -641,7 +682,7 @@ POSSIBILITY OF SUCH DAMAGE.
      fn retry_pending_bo_frees(&mut self) {
          if self.pending_bo_free_retries.is_empty() {
              return;
-@@ -888,47 +1010,42 @@
+@@ -888,47 +1051,42 @@
      fn finish_retired_tokens_collecting(
          &mut self,
          retired_tokens: Vec<NmResourceToken>,
@@ -713,7 +754,7 @@ POSSIBILITY OF SUCH DAMAGE.
                      }
                  }
              }
-@@ -946,6 +1063,11 @@
+@@ -946,6 +1104,11 @@
                  let key = ex_root_key(tok);
                  if self.pending_ex_roots.remove(&key) {
                      self.retired_freed_ex_roots.insert(key);
@@ -725,7 +766,7 @@ POSSIBILITY OF SUCH DAMAGE.
                  }
              } else if let Some(ref mut out) = unlocked_frees {
                  self.note_lrz_bo_freed(tok);
-@@ -982,6 +1104,7 @@
+@@ -982,6 +1145,7 @@
                  }
              }
          }
@@ -733,7 +774,7 @@ POSSIBILITY OF SUCH DAMAGE.
      }
  
      fn finish_retired_tokens(&mut self, retired_tokens: Vec<NmResourceToken>) {
-@@ -1019,8 +1142,23 @@
+@@ -1019,8 +1183,23 @@
          &mut self,
          fence_value: u64,
          fallback_fence: NmFenceToken,
@@ -758,7 +799,7 @@ POSSIBILITY OF SUCH DAMAGE.
          let mut max_per_gen: BTreeMap<(u32, u32, u64), NmFenceToken> = BTreeMap::new();
          let keys_to_drain: Vec<u64> = self
              .submitted_fences
-@@ -1074,8 +1212,11 @@
+@@ -1074,8 +1253,11 @@
          self.last_completed_fence = self.last_completed_fence.max(fence_value);
          self.retired_fence
              .fetch_max(self.last_completed_fence, Ordering::Release);
@@ -772,7 +813,7 @@ POSSIBILITY OF SUCH DAMAGE.
      }
  
      fn retire_completed_fences_up_to(&mut self, fence_value: u64, fallback_fence: NmFenceToken) {
-@@ -1085,31 +1226,46 @@
+@@ -1085,31 +1267,46 @@
      fn drain_retired_fence_bo_frees_collecting(
          &mut self,
          force_all: bool,
@@ -826,7 +867,7 @@ POSSIBILITY OF SUCH DAMAGE.
      }
  
      fn drain_retired_fence_bo_frees(&mut self, force_all: bool) {
-@@ -1141,10 +1297,32 @@
+@@ -1141,10 +1338,32 @@
      }
  }
  
@@ -859,7 +900,7 @@ POSSIBILITY OF SUCH DAMAGE.
      next_batch_id: AtomicU64,
      /// Highest fence value submitted to the kernel ring (0-lock read for `nm_v2_device_fence_state`).
      submitted_fence: AtomicU64,
-@@ -1187,7 +1365,63 @@
+@@ -1187,7 +1406,63 @@
      inner: Mutex<DeviceInner>,
  }
  
@@ -924,7 +965,7 @@ POSSIBILITY OF SUCH DAMAGE.
      fn checkout_plan(&self, batch_id: u64) -> CommandPlan {
          // Pop under `self.pools` in O(1), then initialize/attach leases outside the lock so
          // `nm_v2_batch_create` on worker threads never contends with `checkin_plan`'s reset/free.
-@@ -1346,18 +1580,30 @@
+@@ -1346,18 +1621,30 @@
          &self,
          g: &mut DeviceInner,
          defer_bo_frees: bool,
@@ -959,16 +1000,15 @@ POSSIBILITY OF SUCH DAMAGE.
              }
              core::mem::take(&mut *pd)
          };
-@@ -1381,35 +1627,28 @@
+@@ -1381,35 +1668,25 @@
                      g.tiled_sample_counts.remove(&token_id);
                      g.cache.remove(tok);
                  } else {
 -                    let retire_fence = g.last_submitted_fence;
-+                    let retire_fence = g
-+                        .last_submitted_fence
-+                        .saturating_add(u64::from(g.submits_in_flight));
-                     if retire_fence > g.last_completed_fence || defer_bo_frees {
-                         g.pending_fence_bo_frees.push_back((retire_fence, tok));
+-                    if retire_fence > g.last_completed_fence || defer_bo_frees {
+-                        g.pending_fence_bo_frees.push_back((retire_fence, tok));
++                    if g.queue_root_until_safe(tok, defer_bo_frees) {
++                        continue;
 +                    } else if defer_non_ex && !g.pending_ex_roots.contains(&key) {
 +                        let sz = g.enqueue_deferred_bo_free(tok);
 +                        if sz >= DEFERRED_BO_FREE_LARGE_BO_BYTES {
@@ -1006,7 +1046,7 @@ POSSIBILITY OF SUCH DAMAGE.
                          } else {
                              g.queue_failed_bo_free(tok);
                          }
-@@ -1424,6 +1663,7 @@
+@@ -1424,6 +1701,7 @@
                  }
              }
          }
@@ -1014,7 +1054,7 @@ POSSIBILITY OF SUCH DAMAGE.
      }
      fn drain_pending_cpu_writes(&self, g: &mut DeviceInner) {
          let toks = {
-@@ -1538,8 +1778,16 @@
+@@ -1538,6 +1816,12 @@
      let chip_id = di.chip_id;
      let batch_flags = xnu_batch_flags(chip_id, di.gmem_bytes, di.gmem_base,
          xnu_gmem_disabled(std::env::var("NATIVE_METAL_DISABLE_GMEM").ok().as_deref()));
@@ -1026,12 +1066,8 @@ POSSIBILITY OF SUCH DAMAGE.
 +    let mut backend = backend;
      #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test), not(feature = "host-mock")))]
      let wait_fence_handle = backend.transport().wait_fence_handle();
-+    #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test), not(feature = "host-mock")))]
-+    backend.set_defer_raw_bo_frees(wait_fence_handle.is_some());
      #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test), not(feature = "host-mock")))]
-     let queue_id = backend.queue_id() as u32;
-     #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test), not(feature = "host-mock")))]
-@@ -1557,10 +1805,13 @@
+@@ -1557,10 +1841,13 @@
          ..BatchPools::default()
      }));
      let retired_fence = Arc::new(AtomicU64::new(0));
@@ -1046,15 +1082,16 @@ POSSIBILITY OF SUCH DAMAGE.
          next_batch_id: AtomicU64::new(1),
          submitted_fence: AtomicU64::new(0),
          retired_fence: Arc::clone(&retired_fence),
-@@ -1597,6 +1848,7 @@
+@@ -1597,6 +1884,8 @@
              next_view_seq: 1,
              last_submitted_fence: 0,
              last_completed_fence: 0,
 +            submits_in_flight: 0,
++            pending_submit_bo_frees: Vec::new(),
              start_time: std::time::Instant::now(),
              telemetry: DeviceTelemetry::default(),
              view_to_root: metal_plan::FxHashMap::default(),
-@@ -1605,6 +1857,8 @@
+@@ -1605,6 +1894,8 @@
              submitted_fences: BTreeMap::new(),
              pending_bo_free_retries: Vec::new(),
              pending_fence_bo_frees: std::collections::VecDeque::new(),
@@ -1063,7 +1100,7 @@ POSSIBILITY OF SUCH DAMAGE.
              pending_ex_roots: BTreeSet::new(),
              retired_freed_ex_roots: BTreeSet::new(),
              root_cpu_write_gen: metal_plan::FxHashMap::default(),
-@@ -1639,7 +1893,80 @@
+@@ -1639,7 +1930,97 @@
              last_frozen_as_gen: 0,
          }),
      });
@@ -1079,6 +1116,13 @@ POSSIBILITY OF SUCH DAMAGE.
 +    };
 +    #[cfg(any(not(any(target_os = "macos", target_os = "ios")), test, feature = "host-mock"))]
 +    let bg_handle: Option<std::thread::JoinHandle<()>> = None;
++    if bg_handle.is_some() {
++        // The worker starts asleep. Do not enqueue work before the thread
++        // exists. No caller has received the device yet.
++        if let Ok(mut g) = core.inner.lock() {
++            g.backend.set_defer_raw_bo_frees(true);
++        }
++    }
 +    let dev = Box::new(NmV2Device {
 +        core,
 +        bg_free_thread: Mutex::new(bg_handle),
@@ -1109,6 +1153,9 @@ POSSIBILITY OF SUCH DAMAGE.
 +        if should_stop {
 +            return;
 +        }
++        // Permanent BO_FREE errors must not spin the compositor worker.
++        // Give failures a bounded retry, then wait for a fresh wakeup.
++        let mut failed_rounds = 0;
 +        loop {
 +            if let Ok(ctl) = core.bg_free_ctl.0.lock() {
 +                if ctl.stop {
@@ -1116,17 +1163,13 @@ POSSIBILITY OF SUCH DAMAGE.
 +                }
 +            }
 +            let mut preps: Vec<(backend_xnu_adreno::PreparedBoFree, bool)> = Vec::new();
-+            let mut raw_preps: Vec<backend_xnu_adreno::PreparedRawBoFree> = Vec::new();
-+            let mut more_work = false;
++            let mut raw_preps;
 +            if let Ok(mut g) = core.inner.lock() {
 +                g.prepare_deferred_bo_frees_into(BATCH, &mut preps);
 +                raw_preps = g.backend.take_deferred_raw_frees(BATCH);
-+                if preps.is_empty() && raw_preps.is_empty() {
++                if g.has_retryable_frees() {
 +                    g.prepare_pending_retries_and_aux_into(&mut preps);
-+                    raw_preps = g.backend.take_quarantined_raw_frees(BATCH);
-+                } else {
-+                    more_work = !g.ready_deferred_bo_frees.is_empty()
-+                        || g.backend.has_deferred_raw_frees();
++                    raw_preps.extend(g.backend.take_quarantined_raw_frees(BATCH));
 +                }
 +            } else {
 +                return;
@@ -1134,17 +1177,28 @@ POSSIBILITY OF SUCH DAMAGE.
 +            if preps.is_empty() && raw_preps.is_empty() {
 +                break;
 +            }
-+            let _ = finish_unlocked_bo_frees(&core, connect, selector, preps);
-+            let _ = finish_unlocked_raw_bo_frees(&core, connect, selector, raw_preps);
-+            if !more_work {
++            let failed = finish_unlocked_bo_frees(&core, connect, selector, preps)
++                | finish_unlocked_raw_bo_frees(&core, connect, selector, raw_preps);
++            let Ok(g) = core.inner.lock() else { return; };
++            let normal = !g.ready_deferred_bo_frees.is_empty() || g.backend.has_deferred_raw_frees();
++            let retry = g.has_retryable_frees();
++            drop(g);
++            if !normal && !retry {
 +                break;
++            }
++            if failed {
++                failed_rounds += 1;
++                if failed_rounds >= 3 && !normal {
++                    break;
++                }
++                std::thread::sleep(std::time::Duration::from_millis(2));
 +            }
 +        }
 +    }
  }
  
  /// Create a NativeAdrenoMetalV2 device bound to XNU `AGXAccelerator` `io_service_t`.
-@@ -1694,9 +2021,34 @@
+@@ -1694,9 +2075,34 @@
          if !dev.is_null() {
              unsafe {
                  let d = Box::from_raw(dev);
@@ -1180,7 +1234,7 @@ POSSIBILITY OF SUCH DAMAGE.
                  drop(d);
              }
          }
-@@ -1889,14 +2241,25 @@
+@@ -1889,14 +2295,25 @@
          if dev.is_null() {
              return NM_V2_ERR_INVALID_ARG;
          }
@@ -1210,7 +1264,7 @@ POSSIBILITY OF SUCH DAMAGE.
              if g.lifecycle.inflight_count() == 0 && g.last_completed_fence >= g.last_submitted_fence
              {
                  0
-@@ -1904,6 +2267,8 @@
+@@ -1904,6 +2321,8 @@
                  g.last_submitted_fence
              }
          };
@@ -1219,7 +1273,7 @@ POSSIBILITY OF SUCH DAMAGE.
          if target_fence == 0 {
              return NM_V2_OK;
          }
-@@ -2024,44 +2389,80 @@
+@@ -2024,44 +2443,80 @@
              return NM_V2_ERR_INVALID_ARG;
          }
          let d = unsafe { &*dev };
@@ -1335,7 +1389,7 @@ POSSIBILITY OF SUCH DAMAGE.
          NM_V2_OK
      })
  }
-@@ -2084,6 +2485,7 @@
+@@ -2084,6 +2539,7 @@
          }
          let d = unsafe { &*dev };
          let mut unlocked_frees = Vec::new();
@@ -1343,7 +1397,7 @@ POSSIBILITY OF SUCH DAMAGE.
          let mut next_ms: Option<u64> = None;
          {
              let mut g = if max_idle_ms == 0 {
-@@ -2103,17 +2505,25 @@
+@@ -2103,17 +2559,25 @@
                      Err(std::sync::TryLockError::Poisoned(_)) => return NM_V2_ERR_FAULT,
                  }
              };
@@ -1372,7 +1426,7 @@ POSSIBILITY OF SUCH DAMAGE.
              let ttl = if max_idle_ms == 0 {
                  std::time::Duration::ZERO
              } else {
-@@ -2135,13 +2545,20 @@
+@@ -2135,13 +2599,20 @@
              }
              #[cfg(any(not(any(target_os = "macos", target_os = "ios")), test, feature = "host-mock"))]
              let _ = ttl;
@@ -1397,7 +1451,7 @@ POSSIBILITY OF SUCH DAMAGE.
              {
                  fold_ms(500);
              }
-@@ -2158,7 +2575,14 @@
+@@ -2158,7 +2629,14 @@
                          .unwrap_or(lrz_ttl);
                      if elapsed >= lrz_ttl {
                          if let Some((_, tok, _, _)) = g.lrz_scratch_bo.take() {
@@ -1413,7 +1467,7 @@ POSSIBILITY OF SUCH DAMAGE.
                                  g.queue_lrz_bo_free(tok);
                                  fold_ms(500);
                              }
-@@ -2184,7 +2608,14 @@
+@@ -2184,7 +2662,14 @@
                          .unwrap_or(vsc_ttl);
                      if elapsed >= vsc_ttl {
                          if let Some((_, tok, _, _)) = g.vsc_bo.take() {
@@ -1429,7 +1483,7 @@ POSSIBILITY OF SUCH DAMAGE.
                                  g.queue_vsc_bo_free(tok);
                                  fold_ms(500);
                              }
-@@ -2198,7 +2629,7 @@
+@@ -2198,7 +2683,7 @@
                  }
              }
          }
@@ -1438,7 +1492,7 @@ POSSIBILITY OF SUCH DAMAGE.
              next_ms = Some(next_ms.map_or(500, |cur| cur.min(500)));
          }
          if !out_next_retry_ms.is_null() {
-@@ -2310,24 +2741,51 @@
+@@ -2310,24 +2795,51 @@
              }
          }
          let d = unsafe { &*dev };
@@ -1504,7 +1558,7 @@ POSSIBILITY OF SUCH DAMAGE.
  }
  
  fn resource_alloc_impl(
-@@ -2517,16 +2975,18 @@
+@@ -2517,16 +3029,18 @@
                                  ..
                              }
                      );
@@ -1531,7 +1585,7 @@ POSSIBILITY OF SUCH DAMAGE.
                      (g1, res)
                  }
              }
-@@ -2556,13 +3016,11 @@
+@@ -2556,13 +3070,11 @@
                          );
                          return NM_V2_ERR_BACKEND;
                      }
@@ -1550,18 +1604,19 @@ POSSIBILITY OF SUCH DAMAGE.
                      g.backend.allocate_or_import(&req)
                  }
              };
-@@ -2610,7 +3068,9 @@
+@@ -2610,7 +3122,10 @@
                  let should_drain = (is_import_alias_conflict || is_reclaimable_oom)
                      && (g.registry.has_pending_destroy()
                          || g.lifecycle.inflight_count() > 0
 -                        || !g.pending_fence_bo_frees.is_empty())
++                        || !g.pending_submit_bo_frees.is_empty()
 +                        || !g.pending_fence_bo_frees.is_empty()
 +                        || !g.ready_deferred_bo_frees.is_empty()
 +                        || g.backend.has_deferred_raw_frees())
                      && g.last_submitted_fence > 0;
                  if !should_drain {
                      g.last_error = format!(
-@@ -2628,20 +3088,22 @@
+@@ -2628,20 +3143,22 @@
                  if wrc == NM_V2_ERR_FAULT {
                      return NM_V2_ERR_FAULT;
                  }
@@ -1590,7 +1645,7 @@ POSSIBILITY OF SUCH DAMAGE.
                  match g2.backend.allocate_or_import(&req) {
                      Ok(desc) => (g2, desc),
                      Err(e2) => {
-@@ -3646,8 +4108,35 @@
+@@ -3646,8 +4163,35 @@
  }
  
  #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test), not(feature = "host-mock")))]
@@ -1627,13 +1682,21 @@ POSSIBILITY OF SUCH DAMAGE.
      connect: u32,
      selector: u32,
      preps: Vec<(backend_xnu_adreno::PreparedBoFree, bool)>,
-@@ -3757,6 +4246,29 @@
+@@ -3757,6 +4301,37 @@
      let mut target_prep: Option<(backend_xnu_adreno::PreparedBoFree, Option<usize>)> = None;
      let mut immediate_ret: Option<(i32, u32)> = None;
  
 +    // 0. If this token was queued for background non-ex BO_FREE and a caller now polls `destroy_ex`,
 +    // pull it out of `ready_deferred_bo_frees` and execute immediate unlocked BO_FREE.
-+    if track_ex_status && !is_view && g.remove_deferred_bo_free(tok) {
++    if !is_view && (g.pending_submit_bo_frees.contains(&tok)
++        || g.pending_fence_bo_frees.iter().any(|&(_, queued)| queued == tok)) {
++        // A repeated destroy_ex must not fall through the registry-miss
++        // recovery path and free a BO that is still fenced.
++        if track_ex_status {
++            g.pending_ex_roots.insert(key);
++        }
++        immediate_ret = Some((NM_V2_OK, NM_V2_DESTROY_PENDING));
++    } else if track_ex_status && !is_view && g.remove_deferred_bo_free(tok) {
 +        g.note_lrz_bo_freed(tok);
 +        if tunnel_handle.is_some() {
 +            if let Ok(prep) = g.backend.prepare_free_bo(tok) {
@@ -1657,18 +1720,33 @@ POSSIBILITY OF SUCH DAMAGE.
      // 1. If a previous kernel BO_FREE failed for this exact token, retry `free_bo()` directly.
      if let Some(pos) = g.pending_bo_free_retries.iter().position(|t| *t == tok) {
          g.note_lrz_bo_freed(tok);
-@@ -3814,7 +4326,9 @@
+@@ -3812,16 +4387,16 @@
+                     g.cache.remove(tok);
+                     immediate_ret = Some((NM_V2_OK, NM_V2_DESTROY_FREED));
                  } else {
-                     let mut deferred_for_fence = false;
-                     if !track_ex_status {
+-                    let mut deferred_for_fence = false;
+-                    if !track_ex_status {
 -                        let retire_fence = g.last_submitted_fence;
-+                        let retire_fence = g
-+                            .last_submitted_fence
-+                            .saturating_add(u64::from(g.submits_in_flight));
-                         if retire_fence > g.last_completed_fence {
-                             g.pending_fence_bo_frees.push_back((retire_fence, tok));
-                             deferred_for_fence = true;
-@@ -11187,10 +11701,15 @@
+-                        if retire_fence > g.last_completed_fence {
+-                            g.pending_fence_bo_frees.push_back((retire_fence, tok));
+-                            deferred_for_fence = true;
+-                            immediate_ret = Some((NM_V2_OK, NM_V2_DESTROY_FREED));
++                    if g.queue_root_until_safe(tok, false) {
++                        if track_ex_status {
++                            g.pending_ex_roots.insert(key);
+                         }
+-                    }
+-                    if !deferred_for_fence {
++                        immediate_ret = Some((NM_V2_OK, if track_ex_status {
++                            NM_V2_DESTROY_PENDING
++                        } else {
++                            NM_V2_DESTROY_FREED
++                        }));
++                    } else {
+                         g.note_lrz_bo_freed(tok);
+                         if tunnel_handle.is_some() {
+                             if let Ok(prep) = g.backend.prepare_free_bo(tok) {
+@@ -11187,10 +11762,15 @@
                          core::ffi::CStr::from_ptr(p).to_str().unwrap_or("")
                      }
                  };
@@ -1685,7 +1763,7 @@ POSSIBILITY OF SUCH DAMAGE.
                      }
                      g.last_error = format!(
                          "nm_pm4_a740_emit_batch_inprocess status={} [{}] batch_bytes={} cmds={} leases={} gmem={} sysmem={}",
-@@ -11203,6 +11722,7 @@
+@@ -11203,6 +11783,7 @@
                          frozen.telemetry.sysmem_pass_count
                      );
                  }
@@ -1693,7 +1771,7 @@ POSSIBILITY OF SUCH DAMAGE.
                  d.checkin_wire_buf(core::mem::take(&mut frozen.batch_bytes));
                  d.checkin_prepared_vecs(recycled_vecs);
                  return NM_V2_ERR_EMIT;
-@@ -11967,6 +12487,7 @@
+@@ -11967,6 +12548,7 @@
                          }
                      };
                      drop(borrowed_pm4);
@@ -1701,28 +1779,32 @@ POSSIBILITY OF SUCH DAMAGE.
                      drop(g);
                      let outcome = backend_xnu_adreno::execute_prepared_submit_tunnel_raw(
                          connect, selector, &prep,
-@@ -11975,6 +12496,7 @@
-                         Ok(guard) => guard,
+@@ -11976,6 +12558,7 @@
                          Err(_) => return NM_V2_ERR_FAULT,
                      };
-+                    g.submits_in_flight = g.submits_in_flight.saturating_sub(1);
                      let r = g.backend.finish_prepared_submit(prep, outcome);
++                    g.finish_submit_window(r.as_ref().ok().map(|f| f.value));
                      if dump_commit {
                          eprintln!("[NM-V2-RUST] COMMIT-STEP5 unlocked submit_ib_segments_with_manifest returned {:?}", r);
-@@ -11983,8 +12505,11 @@
+                     }
+@@ -11983,8 +12566,15 @@
                          Ok(f) => (f, true),
                          Err(e) => {
                              let freed = g.registry.unpin_prepared_leases(prepared_submit.leases());
 -                            g.finish_retired_tokens(freed);
 +                            let mut err_frees = Vec::new();
 +                            g.finish_retired_tokens_collecting(freed, Some(&mut err_frees));
++                            g.drain_retired_fence_bo_frees_collecting(false, Some(&mut err_frees));
++                            if d.bg_free_active && g.should_wake_bg_free_worker(false) {
++                                d.wake_bg_free_worker();
++                            }
                              g.last_error = format!("submit_ibs failed: {:?}", e);
 +                            drop(g);
 +                            let _ = d.run_unlocked_bo_frees(err_frees);
                              return NM_V2_ERR_BACKEND;
                          }
                      }
-@@ -12593,22 +13118,48 @@
+@@ -12593,22 +13183,48 @@
                      as_gen,
                      retire_to,
                  );
@@ -1773,7 +1855,7 @@ POSSIBILITY OF SUCH DAMAGE.
                  return NM_V2_OK;
              }
              // Mailbox fallback: poll in short <=2ms slices bounded by remaining deadline,
-@@ -12931,6 +13482,106 @@
+@@ -12931,6 +13547,155 @@
  }
  
  #[cfg(test)]
@@ -1789,6 +1871,50 @@ POSSIBILITY OF SUCH DAMAGE.
 +        assert_eq!(nm_v2_device_kernel_has_seed(dev), 0);
 +        assert_eq!(nm_v2_device_kernel_has_seed(core::ptr::null_mut()), 0);
 +        nm_v2_device_destroy(dev);
++    }
++
++    #[test]
++    fn hes_inflight_destroy_ex_repoll_error_and_real_fence() {
++        for succeeded in [false, true] {
++            let mut dev = core::ptr::null_mut();
++            assert_eq!(nm_v2_device_create(0, &mut dev), NM_V2_OK);
++            let d = unsafe { &*dev };
++            let mut r = NmV2ResourceInfo::default();
++            assert_eq!(nm_v2_resource_alloc(dev, 0, 65536, 4096, 0, 0, 0, 0, 0, &mut r), NM_V2_OK);
++            let tok = token_from_raw(r.token_id, r.token_generation, r.token_kind, r.token_flags);
++            let destroy = || {
++                let mut status = 99;
++                assert_eq!(nm_v2_resource_destroy_ex(dev, r.token_id, r.token_generation,
++                    r.token_kind, r.token_flags, &mut status), NM_V2_OK);
++                status
++            };
++            d.inner.lock().unwrap().submits_in_flight = 2;
++            assert_eq!(destroy(), NM_V2_DESTROY_PENDING);
++            assert_eq!(destroy(), NM_V2_DESTROY_PENDING);
++            {
++                let mut g = d.inner.lock().unwrap();
++                g.finish_submit_window(Some(50));
++                g.drain_retired_fence_bo_frees(false);
++                assert!(g.backend.bo_descriptor(tok).is_some());
++                g.finish_submit_window(succeeded.then_some(71));
++                assert_eq!(g.pending_fence_bo_frees.len(), 1);
++            }
++            assert_eq!(destroy(), NM_V2_DESTROY_PENDING);
++            {
++                let mut g = d.inner.lock().unwrap();
++                g.last_completed_fence = 50;
++                g.drain_retired_fence_bo_frees(false);
++                assert_eq!(g.backend.bo_descriptor(tok).is_some(), succeeded);
++                g.last_completed_fence = 71;
++                g.drain_retired_fence_bo_frees(false);
++                assert!(!g.has_retryable_frees());
++                g.pending_bo_free_retries.push(tok);
++                assert!(g.should_wake_bg_free_worker(false));
++                g.pending_bo_free_retries.clear();
++            }
++            assert_eq!(destroy(), NM_V2_DESTROY_FREED);
++            nm_v2_device_destroy(dev);
++        }
 +    }
 +
 +    #[test]
@@ -1811,9 +1937,11 @@ POSSIBILITY OF SUCH DAMAGE.
 +        let tok1 = token_from_raw(r1.token_id, r1.token_generation, r1.token_kind, r1.token_flags);
 +        let tok2 = token_from_raw(r2.token_id, r2.token_generation, r2.token_kind, r2.token_flags);
 +
-+        // Simulate an in-flight unlocked submit ioctl while last_submitted_fence == last_completed_fence == 0.
++        // Simulate an unlocked SUBMIT while another task advances the shared ring.
 +        {
 +            let mut g = d.inner.lock().unwrap();
++            g.last_completed_fence = 100;
++            g.last_submitted_fence = 100;
 +            g.submits_in_flight = 1;
 +        }
 +        assert_eq!(
@@ -1822,16 +1950,19 @@ POSSIBILITY OF SUCH DAMAGE.
 +        );
 +        {
 +            let mut g = d.inner.lock().unwrap();
-+            // tok1 MUST NOT have been freed while submits_in_flight > 0; must be queued at fence 1!
 +            assert!(g.backend.bo_descriptor(tok1).is_some());
-+            assert_eq!(g.pending_fence_bo_frees.len(), 1);
-+            assert_eq!(g.pending_fence_bo_frees[0], (1, tok1));
-+            g.submits_in_flight = 0;
-+
-+            // Retiring fence 1 in defer_non_ex mode moves non-ex tok1 to ready_deferred_bo_frees
-+            // (still resident in backend.bos, NOT freed synchronously on completion thread).
-+            g.last_submitted_fence = 1;
-+            g.last_completed_fence = 1;
++            assert_eq!(g.pending_submit_bo_frees, vec![tok1]);
++            assert!(g.pending_fence_bo_frees.is_empty());
++            // Intervening global fences 101..120 are not ours.
++            g.last_completed_fence = 115;
++            g.drain_retired_fence_bo_frees(false);
++            assert!(g.backend.bo_descriptor(tok1).is_some());
++            g.finish_submit_window(Some(121));
++            assert_eq!(g.pending_fence_bo_frees[0], (121, tok1));
++            g.last_completed_fence = 120;
++            g.drain_retired_fence_bo_frees(false);
++            assert!(g.backend.bo_descriptor(tok1).is_some());
++            g.last_completed_fence = 121;
 +            let mut unlocked = Vec::new();
 +            let _ = g.drain_retired_fence_bo_frees_mode(false, Some(&mut unlocked), true);
 +            assert!(unlocked.is_empty());

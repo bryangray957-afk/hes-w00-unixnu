@@ -11,6 +11,7 @@
 #include "HesDma.h"
 #include "HesSystemPower.inc"
 #include "HesSmmuGuard.h"
+#include "HesRsc.inc"
 #include "../package/HesTouchStage.h"
 static IOLock *streamLock;
 extern "C" void hes_smmu_acquire(){IOLockLock(streamLock);}
@@ -20,10 +21,10 @@ extern "C" {
 void hes_record(const char *);
 int sheng_fw_open(const char *,void **,uint64_t *);
 void sheng_fw_close(void *);
-void iceland_adsp_start(unsigned);
+bool iceland_adsp_start(unsigned);
 void iceland_wifi_probe();
 unsigned hes_bt_announce();
-void iceland_bluetooth_probe();
+bool iceland_bluetooth_probe();
 void qbt_transport_boot_result(int,const char *,uint32_t);
 bool hes_audio_register();
 void hes_audio_start();
@@ -32,6 +33,13 @@ void hes_battery_start();
 extern volatile int32_t native_video_stats[24];
 extern volatile uint32_t vt_paravirt_stage,vt_paravirt_opens,vt_paravirt_messages,vt_paravirt_refused;
 extern volatile uint32_t iris_media_stats[14],native_video_fw_errors;
+extern uint32_t hes_iris_recovery[8];
+extern volatile uint32_t vt_host_frames_in,vt_host_frames_out,vt_host_frames_dropped;
+extern volatile uint32_t vt_host_errors,vt_host_error_stage;
+extern volatile int32_t vt_host_error_value;
+#endif
+#ifdef HES_DFPS
+void hes_dfps_snapshot(unsigned *);
 #endif
 #ifdef HES_CHASSIS
 int hes_light_power();
@@ -49,7 +57,7 @@ extern volatile int32_t native_adsp_stats[16],native_audio_service[8];
 extern volatile uint32_t native_wifi_stats[29],native_bt_stats[16];
 extern volatile int32_t native_audio_stats[16];
 extern unsigned hes_wifi_session,hes_join_state;
-extern uint32_t hes_bt_live[7],hes_bt_frame_stats[6],hes_bt_health[39];
+extern uint32_t hes_bt_live[7],hes_bt_frame_stats[6],hes_bt_health[39],hes_bt_recovery[6],hes_bt_board[3];
 extern volatile uint32_t qbt_transport_activity[4];
 extern uint32_t hes_bt_tty_stats[7],hes_bt_services[3];
 #ifdef HES_BT_HW_PROFILE
@@ -93,7 +101,16 @@ void btSnapshot(unsigned sec){
     const unsigned query=f(8),results=f(15),done=f(28),cancel=f(29);
     snprintf(classic,sizeof classic,"MARK DAILY BTCLASSIC %u %u %u %u %u %u %u %u %u %u %u %u %u",
         query,done,cancel,results,f(30),f(31),f(32),f(33),f(34),f(35),f(36),f(37),f(38));
-    static unsigned previousQuery,previousResults,previousDone,previousCancel;
+    char recovery[104];
+    snprintf(recovery,sizeof recovery,"MARK DAILY BTRECOVER %u %u %u %u %u %u",
+        count(hes_bt_recovery),count(hes_bt_recovery+1),count(hes_bt_recovery+2),
+        count(hes_bt_recovery+3),count(hes_bt_recovery+4),count(hes_bt_recovery+5));
+    static unsigned previousState=~0u,previousAttempt,previousQuery,previousResults,previousDone,previousCancel;
+    const auto state=count(hes_bt_recovery),attempts=count(hes_bt_recovery+1);
+    if(sec%30==21 || previousState!=state || previousAttempt!=attempts){
+        hes_record(recovery);
+        previousState=state;previousAttempt=attempts;
+    }
     if(sec%30==24 || previousQuery!=query || previousResults!=results ||
        previousDone!=done || previousCancel!=cancel){
         hes_record(classic);
@@ -123,6 +140,46 @@ void btSnapshot(unsigned sec){
         publish("HESBtAddress",addr+sizeof("MARK DAILY BTADDR ")-1);
         publish("HESBtDelivery",delivery+sizeof("MARK DAILY BTDELIVERY ")-1);
         publish("HESBtClassic",classic+sizeof("MARK DAILY BTCLASSIC ")-1);
+        publish("HESBtRecovery",recovery+sizeof("MARK DAILY BTRECOVER ")-1);
+        char board[60];
+        snprintf(board,sizeof board,"%u %u %u",count(hes_bt_board),count(hes_bt_board+1),count(hes_bt_board+2));
+        publish("HESBtBoard",board);
+        if(sec%30==27)note("BTBOARD",count(hes_bt_board),count(hes_bt_board+1),count(hes_bt_board+2));
+#ifdef HES_DFPS
+        unsigned rates[6]{};
+        hes_dfps_snapshot(rates);
+        char rate[100];
+        snprintf(rate,sizeof rate,"MARK DAILY PANELRATE %u %u %u %u %u %u",
+            rates[0],rates[1],rates[2],rates[3],rates[4],rates[5]);
+        publish("HESPanelRate",rate+sizeof("MARK DAILY PANELRATE ")-1);
+        if(sec%30==9)hes_record(rate);
+#endif
+#ifdef HES_VIDEO
+        char flow[196];
+        // All processes together. Never log video bytes, URLs or player IDs.
+        snprintf(flow,sizeof flow,"MARK DAILY VTFLOW %u %u %u %u %u %u %u %d %u %u %u %u %u %u",
+                 vt_host_frames_in,iris_media_stats[9],iris_media_stats[11],vt_host_frames_out,
+                 vt_host_frames_dropped,vt_host_errors,vt_host_error_stage,vt_host_error_value,
+                 iris_media_stats[12],iris_media_stats[4],iris_media_stats[5],native_video_fw_errors,
+                 iris_media_stats[13],vt_paravirt_stage);
+        publish("HESVideoFlow",flow+sizeof("MARK DAILY VTFLOW ")-1);
+        const auto vr=[](unsigned i){return __atomic_load_n(hes_iris_recovery+i,__ATOMIC_ACQUIRE);};
+        const unsigned failures=vr(0);
+        static unsigned lastFailures,lastGood;
+        if(failures && (sec%15==0 || failures!=lastFailures || vr(3)!=lastGood)){
+            lastFailures=failures;lastGood=vr(3);
+            char recover[128];
+            snprintf(recover,sizeof recover,"MARK DAILY VTRECOVER %u %u %u %u %u %u %u %u",
+                     failures,vr(1),vr(2),lastGood,vr(4),vr(5),vr(6),vr(7));
+            publish("HESVideoRecovery",recover+sizeof("MARK DAILY VTRECOVER ")-1);
+            hes_record(recover);
+        }
+        static unsigned lastIn,lastOut,lastErr;
+        if(sec%30==12 || lastIn!=vt_host_frames_in || lastOut!=vt_host_frames_out || lastErr!=vt_host_errors){
+            hes_record(flow);
+            lastIn=vt_host_frames_in;lastOut=vt_host_frames_out;lastErr=vt_host_errors;
+        }
+#endif
     }
 }
 // Re-emit snapshots out of phase with each other. The initial USB burst
@@ -219,13 +276,16 @@ bool available(const char *path){
     sheng_fw_close(file);
     return length!=0;
 }
+bool audioFiles(){
+    return available("/private/var/firmware/audio/adsp.mbn") &&
+           available("/private/var/firmware/audio/adsp_dtb.mbn");
+}
 unsigned firmware(){
     // These come from the guest's APFS seed, independently of the GPU addon.
     // Inspect just vnode attributes, without reading a second copy into RAM.
     unsigned ready=0;
     for(unsigned i=0;i<6;i++){
-        if(!(ready&1) && available("/private/var/firmware/audio/adsp.mbn") &&
-           available("/private/var/firmware/audio/adsp_dtb.mbn"))ready|=1;
+        if(!(ready&1) && audioFiles())ready|=1;
         if(!(ready&2) && available("/private/var/firmware/kiwi/amss20.bin") &&
            available("/private/var/firmware/kiwi/phy_ucode20.elf") &&
            available("/private/var/firmware/kiwi/hes_w00_bdwlan.elf") &&
@@ -236,6 +296,24 @@ unsigned firmware(){
         IOSleep(1000);
     }
     return ready;
+}
+// Data can arrive after the initial six checks. This one service thread
+// owns registration. Never republish the tty or spawn a second UART owner.
+static bool startBluetooth(unsigned sec,unsigned &front,bool haveFiles){
+    static bool reported=false;
+    if(sec>30 && sec%15)return false;
+    if(!front)front=hes_bt_announce();
+    if(!front)return false;
+    if(haveFiles || (available("/private/var/firmware/bt/hmtbtfw20.tlv") &&
+                     available("/private/var/firmware/bt/hmtnv20.b2e")))
+        return iceland_bluetooth_probe();
+    if(!reported && sec>=30){
+        reported=true;
+        native_bt_stats[1]=11;
+        native_bt_stats[0]=0xffffffffu;
+        qbt_transport_boot_result(ENOENT,"hamilton",0);
+    }
+    return false;
 }
 void waitTouch(){
     // Goodix takes the first active TCS0 votes. Do not let WLAN/BT vote
@@ -254,23 +332,24 @@ void run(void *,wait_result_t){
     hesInstallPower();
     // Register the TTY while the other services are starting. The TTY
     // blocks opens until the UART owner signals boot success or failure.
-    const unsigned front=hes_bt_announce();
+    unsigned front=hes_bt_announce();
     note("BTFRONT",front,0,0);
     if(!hes_backlight_start())note("PANEL",-1,0,0);
     hes_battery_start();
     streamLock=IOLockAlloc();
     if(!streamLock)note("LOCK",-1,0,0);
     auto *chosen=IORegistryEntry::fromPath("/chosen",gIODTPlane);
-    bool audio=streamLock && allowed(chosen,hes::audioSensors),wifi=streamLock && allowed(chosen,hes::wlan);
+    const bool audioAllowed=streamLock && allowed(chosen,hes::audioSensors);
+    bool wifi=streamLock && allowed(chosen,hes::wlan);
     if(chosen)chosen->release();
-    note("RAM",audio,wifi,0);
+    note("RAM",audioAllowed,wifi,0);
     waitTouch();
     const unsigned fw=firmware();
-    audio=audio && (fw&1);
+    bool audio=audioAllowed && (fw&1);
     wifi=wifi && (fw&2);
     note("FW",fw,audio,wifi);
     // Keep the ADSP locator available even when the audio graph cannot start.
-    const bool speaker=audio && hes_audio_register();
+    bool speaker=audio && hes_audio_register();
 #ifdef HES_CHASSIS
     // Lamp and fan power live on PMIC GPIO11 pins reached over SPMI. They
     // do not depend on the audio graph, so report them on every start.
@@ -280,42 +359,55 @@ void run(void *,wait_result_t){
         note("RGBPOWER",pin,0,0);
     }
 #endif
-#ifdef HES_IMU
-    // The sensor PD behind IPCRTR owns the lamp service; keep the locator
-    // available even when the audio graph cannot start. The audio client
-    // still rechecks the graph before playback.
-    iceland_adsp_start(2);
-#else
-    if(audio)iceland_adsp_start(2);
-#endif
+    // The sensor PD and audio share the ADSP DMA arena. Failure to
+    // publish a speaker is independent; a missing reservation is not.
+    if(audio)audio=iceland_adsp_start(2);
+    auto lateAdsp=[&](unsigned second){
+        if(audio || !audioAllowed || (second>30 && second%15) || !audioFiles())return;
+        if(!speaker)speaker=hes_audio_register();
+        audio=iceland_adsp_start(2);
+        note("FW",fw|1,audio,wifi);
+    };
     if(!wifi)native_wifi_stats[0]=0xffffffffu;
     // Defer hardware power changes until Goodix releases shared TCS0.
-    if(front && (fw&4))iceland_bluetooth_probe();
-    else if(front){native_bt_stats[0]=0xffffffffu;qbt_transport_boot_result(ENOENT,"hamilton",0);}
+    bool btLaunched=startBluetooth(0,front,fw&4);
     int oldDsp=-99,oldRadio=-99,oldBt=-99;
-    bool sound=false,radio=false;
+    bool radio=false;
     // Only one shared-rail transition at a time. A missing DSP must not
     // hold the radios or physical keys hostage.
     for(unsigned i=0;i<480;i++){
         hes_backlight_refresh();
         int dsp=native_adsp_stats[0], nw=static_cast<int32_t>(native_wifi_stats[0]);
         int btState=static_cast<int32_t>(native_bt_stats[0]);
-        if(oldDsp!=dsp){oldDsp=dsp;note("DSP",dsp,native_adsp_stats[1],native_adsp_stats[3]);}
+        const bool dspChanged=oldDsp!=dsp;
+        if(dspChanged){oldDsp=dsp;note("DSP",dsp,native_adsp_stats[1],native_adsp_stats[3]);}
         if(oldRadio!=nw){oldRadio=nw;note("WLAN",nw,native_wifi_stats[1],native_wifi_stats[2]);}
         if(oldBt!=btState){oldBt=btState;note("BT",btState,native_bt_stats[1],native_bt_stats[4]);}
-        if(speaker && !sound && dsp>=12){sound=true;hes_audio_start();}
+        if(i && i%5==0)lateAdsp(i/5);
+        if(audio && !speaker && i && i%25==0)speaker=hes_audio_register();
+        if(speaker && dsp>=12 && (dspChanged || i%25==0))hes_audio_start();
         // ADSP uses TCS1, WLAN/BT TCS0. StRails has initialized the
         // shared RSC interrupt mask. Bound the wait for an absent DSP.
         if(wifi && !radio && (!audio || dsp<0 || dsp>=7 || i>=15)){
             radio=true;
             iceland_wifi_probe();
         }
+        if(i && i%5==0 && !btLaunched)btLaunched=startBluetooth(i/5,front,false);
         if(i%5==0)snapshot(i/5);
         if(i==240 || i==479)note("HAL",native_audio_service[0],0,0);
         if(i==479)note("LINK",nw,btState,logs);
         IOSleep(200);
     }
-    for(unsigned sec=96;;sec++){hes_backlight_refresh();snapshot(sec);IOSleep(1000);}
+    for(unsigned sec=96;;sec++){
+        hes_backlight_refresh();
+        lateAdsp(sec);
+        if(audio && sec%5==1){
+            if(!speaker)speaker=hes_audio_register();
+            if(speaker && native_adsp_stats[0]>=12)hes_audio_start();
+        }
+        if(!btLaunched)btLaunched=startBluetooth(sec,front,false);
+        snapshot(sec);IOSleep(1000);
+    }
 }
 }
 // Count reference diagnostics without forwarding arbitrary format strings.

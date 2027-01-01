@@ -32,6 +32,21 @@ int main(int argc,char **argv){
         assert(b.d[448]==(ss?0x80400005u:0x80400000u));
         b.clean();
     }
+#ifdef HES_USB_DUAL_ROLE
+    for(unsigned ss=0;ss<=1;ss++)for(unsigned mode=16;mode<=24;mode++){
+        Board b(ss);
+        b.mode=mode;
+        const bool ok=b.board.start(11,true);
+        if(mode<18){
+            if(!ok)std::fprintf(stderr,"USB mode=%u ss=%u %08X\n",mode,ss,b.board.fault);
+            assert(ok && !b.board.fault && b.board.parked && b.settles==(mode==17));
+        }else{
+            assert(!ok && (b.board.fault&0xfffff000)==0xc0108000u && (b.board.fault&4095));
+            assert(b.q[0x828/4]==0x400 && b.d[68]==0x102004 && !b.board.parked);
+        }
+        assert(b.ref[21]==0x12345678 && !(b.q[0x810/4]&(1u<<20)));
+    }
+#endif
     // Exercise the exact post-DCFG guard. Neither drift in any other
     // register nor a real transfer appearing during the wait can pass.
     for(unsigned ss=0;ss<=1;ss++){

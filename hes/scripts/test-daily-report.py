@@ -105,11 +105,26 @@ import subprocess
 guest=Path(__file__).with_name('guest-power.command').read_text()
 subprocess.run(['/bin/zsh','-fn'],input=guest,text=True,check=True)
 run=guest.split("print '电量与功率")[0]
+for line in ('', '"HESPanelRate" = "0 0 0 0 0 165"',
+             '"HESPanelRate" = "60 3 2 0 0 165" "HESVideoFlow" = "6 4 3 2 1 5 4 -33 4 7 8 5 4 2"',
+             '"HESPanelRate" = "60 3 2 0 0 165" "HESVideoFlow" = "6 4 3 2 1 5 4 -33 4 7 8 5 4 2"'):
+    run+='show_panel_video '+repr(line)+'\n'
 for s in power_rows+power_rows[-1:]*10:
     run+="show_power_sample "+repr('"HESPowerSample" = "' + s + '"')+" || echo stale\n"
+for sample in ('7 4 3 2 7','8 6 3 2 7','8 6 3 2 8','80 80 75 74 8',
+               '80 80 75 75 8','80 80 75 75 8','1 1 1 1 0','4 4 4 4 0'):
+    submit,feed,decode,deliver,fault=sample.split()
+    line=f'"HESVideoFlow" = "{submit} {feed} {decode} {deliver} 0 0 0 0 0 {fault} 0 0 0 2"'
+    run+='show_panel_video '+repr(line)+'\n'
 for s in ['1 530 0 0 -1 0 0 1','2 654 9800 64 -1 0 12 2','3 633 9800 64 9775 0 12 2','3 633 9800 64 9775 0 12 2','4 -1 0 0 -1 5 12 -1']:
     run+="show_fan_sample "+repr('"HESFanSample" = "' + s + '"')+" || exit 2\n"
 out=subprocess.check_output(['/bin/zsh','-f'],input=run,text=True)
+assert '面板启动档 165 Hz' in out and out.count('面板最近确认 60 Hz')==1
+assert out.count('视频累计　提交 6　硬件输入 4　硬解返回 3')==1 and '交回播放器 2' in out and '接口 5（4/-33）' in out
+assert out.count('正在采样，累计帧数仅供参考')==2 and out.count('无法据此判定软解')==2
+assert '硬件暂未收到新帧' in out and '硬件已收到输入，暂未出帧' in out and '硬解会话报错' in out
+assert '硬解有输出　新增 72 帧　交回播放器 72 帧' in out and '正在交回已解码的帧　新增 1 帧' in out
+assert '硬解有输出　新增 3 帧' in out and out.count('硬解有输出')==2
 assert '65.4 °C' in out and '等待转速反馈' in out and out.count('实测 9775 RPM')==1
 assert '缺少有效反馈' in out and '灯效供电尚未确认' in out
 fan=parse([marker(20,'DAILY FAN 633 9800 64 9775 0 12 2'),marker(20,'DAILY FAN 650 13000 101 1 1 1 1')])['20']
@@ -299,6 +314,15 @@ assert '发现报告' in bt_card(live,seen,'1 0 1 2 0 0 0 1 43').stdout
 snap=bt_card(live,'336 336 2 8204 64828 1 0 0','10 87 0 97 0 0 0 0 725',
              '\n"HESBtDelivery" = "101 3 7 3 600 0 21540"\n"HESBtAddress" = "1 1 0 1 1 0 87 0 16595969"')
 assert snap.returncode==0 and '声明可发现 3' in snap.stdout and '系统已读串口 21540' in snap.stdout
+resume=parse([marker(7,'DAILY '+row) for row in [
+    'BTBOARD 46 243 1','BTBOARD 46 300 1','BTRECOVER 2 3 1 1 10 1','BTRECOVER 5 1 1 1 1 1',
+    'PANELRATE 60 3 2 0 0 165','PANELRATE 61 3 2 0 0 165',
+    'VTFLOW 6 4 3 2 1 5 4 -33 4 7 8 5 4 2','VTFLOW 2 0 0 0 0 0 0 -2147483649 0 0 0 0 0 0',
+    'FANBUSY 0 1 1','RGBIDS 2 1 1','RGBIDS 8 8 0']])['7']
+resume_text='\n'.join(resume.report())
+for text in ('bytes_changed=243 NVM_sent=1','state=online attempts=3','TE_confirmed=60Hz',
+             'decoded=3 returned=2','stage=4/-33','pauses=1','candidates=2 probing=2'):
+    assert text in resume_text,text
 classic=parse([marker(7,'DAILY BTCLASSIC 30 24 6 0 1 8 3 15 1 0 0 0 1'),
                marker(7,'DAILY BTCLASSIC 99 24 6 0 1 8 3 16 1 0 0 0 1'),
                marker(7,'DAILY BTCLASSIC 99 24 6 0 1 8 3 10 5 0 0 0 1')])['7']
@@ -330,3 +354,12 @@ e=parse([marker(29,'DAILY UCSI 5 0 8 3221225472 544 0 3 2'),
 assert e.usb==['UCSI op=status phase=5 last=status CCI=0xc0000000 bytes=544 rc=0 setup=1 status=0 errors=2']
 assert any('nonempty_dirs=1/1 RGB_reads=4 IMU_reads=6' in row for row in e.report())
 assert any('RGB lookup empty=4 rejected=0' in row for row in e.report())
+for hz in (60,90,120,165,185,240):
+    events=parse([marker(1,'DAILY '+row) for row in [
+        f'PANELRATE {hz} 3 2 0 0 165', 'VIDEO 6 0 0 2 3 5239 0 1034 1034 992 0 6129 0 0',
+        'VTRECOVER 1 600 1 1 1635148593 1920 1080 1','VTRECOVER -1 1 1 1 1 1 1 1',
+        'USBRESET 1 1 0 1 8389121 1 2 17','USBRESET 0 1 0 1 0 1 1 17']])['1']
+    results='\n'.join(events.report())
+    assert f'TE_confirmed={hz}Hz' in results and 'opened=1034 closed=1034 decoded=992' in results
+    assert 'output_resumed=1 last_codec=avc1' in results
+    assert 'retained=1 count=2' in results and 'USB disconnect' not in results

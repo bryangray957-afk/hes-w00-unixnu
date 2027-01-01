@@ -401,7 +401,7 @@ if not offline:
     builder=relocate(builder,root,False)
 tool.write_text(builder)
 env=dict(os.environ)
-env['PATH']+=os.pathsep+'/opt/homebrew/opt/llvm/bin'
+if env.get('HES_LLVM_BIN'):env['PATH']+=os.pathsep+env['HES_LLVM_BIN']
 check(shutil.which('llvm-objcopy',path=env['PATH']),'llvm-objcopy missing')
 tree=out if offline else Path(sys.argv[1]).resolve()
 sp.run([sys.executable,tool,'--device',root/'hes','--tree',tree],env=env,check=True)

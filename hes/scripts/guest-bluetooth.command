@@ -17,7 +17,14 @@ bt_status() {
     s=("${reply[@]}")
     (( $#b==15 && $#h==8 && $#s==9 && b[1]>=-1 && b[1]<=3 && b[14]<=1 &&
        h[6]<=255 && h[5]<=65535 && s[7]<=255 && s[6]<=65535 )) || return 1
-    local -a steps=('分配内存' '启动串口线程' '映射控制器' '无线供电' '复位拉低' '复位释放' '固件或身份应答' '串口注册' '切换波特率' '串口发送')
+    local -a steps=('分配内存' '启动串口线程' '映射控制器' '无线供电' '复位拉低' '复位释放' '固件或身份应答' '串口注册' '切换波特率' '串口发送或等待应答' '等待固件文件')
+    if bt_fields HESBtRecovery 5 "$1"; then
+        if (( reply[1]==3 )); then print '上次传输已停止，等待系统重新打开蓝牙。'
+        elif (( reply[1]==4 )); then print '控制器身份不匹配，已停止加载。'; fi
+        if (( reply[2]>1 || reply[5] )); then
+            printf '初始化 %u 次　自动重试 %u 次　恢复 %u 次　上次故障阶段 %u　传输中止 %u 次\n' $reply[2] $reply[3] $reply[4] $reply[5] $reply[6]
+        fi
+    fi
     if (( b[1]<0 )); then
         if (( b[2]>=1 && b[2]<=$#steps )); then
             printf '蓝牙启动失败，停在%s。' "$steps[$b[2]]"
@@ -65,9 +72,13 @@ bt_status() {
         c=("${reply[@]}")
         if (( $#c==13 && c[5]>=0 && c[5]<=3 && c[7]<=3 && c[8]<=15 && c[9]<=4 )); then
             printf '经典查询 %u　完成 %u　取消 %u　报告 %u　名称请求 %u　名称返回 %u\n' $c[1] $c[2] $c[3] $c[4] $c[10] $c[11]
+            printf '查询范围 %u　时长 %u × 1.28 秒　模式 %u　事件格式 %u　过滤状态 %u　短报告 %u\n' $c[5] $c[6] $c[7] $c[8] $c[9] $c[12]
         fi
     fi
     local hardware='"HESBtHw" = "([0-9]{1,10})"'
+    if bt_fields HESBtBoard 2 "$1" && (( reply[1] )); then
+        printf '原厂配置 .b%02x　射频修订 %u 字节　下载应答 %u\n' $reply[1] $reply[2] $reply[3]
+    fi
     if [[ $1 =~ $hardware ]]; then
         printf '系统服务读取实体蓝牙配置 %u 次。\n' "$match[1]"
     fi

@@ -9,7 +9,7 @@ path=Path(sys.argv[1])
 image=Image(path.read_bytes())
 sym=subprocess.check_output(['xcrun','nm','-n',path],text=True)
 def address(label):
-    return int(re.search(r'(?m)^([0-9a-f]+) [SsTt] _'+label+'$',sym)[1],16)
+    return int(re.search(r'(?m)^([0-9a-f]+) [SsTtBbDd] _'+label+'$',sym)[1],16)
 prepare=address('hes_fb_prepare')
 commit=address('hes_desktop_fastboot')
 kernel=address('reboot_kernel')
@@ -28,6 +28,7 @@ assert links.count(prepare)==links.count(commit)==1
 bias=prepare-0x2000000-(prepare&4095)
 entry=prepare-bias
 finish=commit-bias
+busy=address('hes_spmi_busy')-bias
 code=image.read(prepare&~4095,0x3000)
 core=0xc400000
 ids=0xc403000
@@ -45,7 +46,7 @@ def scenario(mode):
     u.mem_write(0x2000000,code)
     u.mem_map(mapper-bias&~4095,4096)
     # Only the pages addressed by ADRP are candidates for simulated globals.
-    pages=set()
+    pages={busy&~4095}
     for i in range(entry-0x2000000,finish-0x2000000+640,4):
         w=struct.unpack_from('<I',code,i)[0]
         if w&0x9f000000==0x90000000:
@@ -62,10 +63,15 @@ def scenario(mode):
     if mode=='duplicate':put(ids+4,0x71)
     if mode=='owner':put(owner+idx*4,4)
     events=[]
+    mappings=[]
+    if mode in ('busy','retry'):put(busy,1)
+    def locked():return struct.unpack('<I',bytes(u.mem_read(busy,4)))[0]
     def step(u,addr,size,_):
         if addr==mapper-bias:
             pa=u.reg_read(UC_ARM64_REG_X0)
             assert regs[pa]==u.reg_read(UC_ARM64_REG_X1)
+            assert pa not in mappings
+            mappings.append(pa)
             u.reg_write(UC_ARM64_REG_X0,0 if mode=='unmapped' and pa==core else pa)
             u.reg_write(UC_ARM64_REG_PC,u.reg_read(UC_ARM64_REG_LR))
         elif bytes(u.mem_read(addr,4))==bytes.fromhex('030000d4'):
@@ -81,6 +87,7 @@ def scenario(mode):
     def write(u,access,addr,size,val,_):
         if addr<core:return
         assert size==4
+        assert locked()==1
         if addr==obs:
             assert val==0x8000480
             events.append('read')
@@ -105,13 +112,23 @@ def scenario(mode):
     run(finish)
     assert not events
     result=run(entry)
-    assert bool(result)==(mode in ('version','identity','owner','duplicate','unmapped','nonzero','read-error','unsupported')),(mode,result)
+    if mode in ('busy','retry'):
+        assert result==6 and locked()==1 and not events and len(mappings)==5
+        if mode=='retry':
+            put(busy,0)
+            result=run(entry)
+            assert not result and len(mappings)==5
+    assert bool(result)==(mode in ('version','identity','owner','duplicate','unmapped','nonzero','read-error','unsupported','busy')),(mode,result)
+    assert locked()==(mode=='busy')
+    if mode=='late-busy':put(busy,1)
     run(finish)
+    assert locked()==(mode in ('busy','late-busy'))
+    if mode=='late-busy':put(busy,0)
     last=events.copy()
     run(finish)
-    assert events==last and events.count('write')==int(mode in ('ok','timeout','denied','bad-readback')),(mode,events)
-    assert events.count('reset')==int(mode=='ok'),(mode,events)
-    if mode=='ok':assert events==['read','read','data','write','read','reset']
-for mode in 'version identity owner duplicate unmapped nonzero read-error unsupported lost changed timeout denied bad-readback ok'.split():
+    assert events==last and events.count('write')==int(mode in ('ok','retry','timeout','denied','bad-readback')),(mode,events)
+    assert events.count('reset')==int(mode in ('ok','retry')),(mode,events)
+    if mode in ('ok','retry'):assert events==['read','read','data','write','read','reset']
+for mode in 'version identity owner duplicate unmapped nonzero read-error unsupported lost changed timeout denied bad-readback ok busy late-busy retry'.split():
     scenario(mode)
-print('Linked ARM64 shutdown path, 14 SPMI/PSCI simulations, verified readback and no retry OK')
+print('Linked ARM64 shutdown path, 17 SPMI/PSCI simulations, lock, cached maps and single SDAM write OK')

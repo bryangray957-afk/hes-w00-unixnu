@@ -134,8 +134,7 @@ static NSString *bytes(uint64_t n){
     NSTask *task=[NSTask new];
     task.executableURL=[NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
     task.arguments=@[outbound?@"send":@"receive",file.path];
-    NSMutableDictionary *env=NSProcessInfo.processInfo.environment.mutableCopy;
-    env[@"HES_USB_PROGRESS"]=@"1";task.environment=env;
+    task.environment=@{@"HES_USB_PROGRESS":@"1",@"PATH":@"/usr/bin:/bin",@"LANG":@"C"};
     NSPipe *pipe=[NSPipe pipe];
     task.standardOutput=pipe;
     task.standardInput=NSFileHandle.fileHandleWithNullDevice;
@@ -168,11 +167,11 @@ static NSString *bytes(uint64_t n){
             [self->bar stopAnimation:nil];self->bar.indeterminate=NO;
             if(task.terminationReason==NSTaskTerminationReasonExit && !task.terminationStatus){
                 self->status.textColor=NSColor.systemGreenColor;
-                self->status.stringValue=@"传输完成，CRC32 校验通过。";
+                self->status.stringValue=@"传输完成，已验证配对和文件校验码。";
                 self->bar.doubleValue=1;
             }else{
                 self->status.stringValue=self->stopping?@"已取消，请检查接收位置。":
-                    @"传输未确认。请检查数据线、两端操作和剩余空间。";
+                    @"传输未确认。请检查设备配对、数据线和剩余空间。";
                 self->bar.doubleValue=0;
             }
             self->send.enabled=self->receive.enabled=YES;self->cancel.enabled=NO;

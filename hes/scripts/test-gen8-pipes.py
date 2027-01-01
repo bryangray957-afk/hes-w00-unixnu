@@ -1,4 +1,5 @@
 """Run the actual timeout reader against mock registers. Never touch a device."""
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -66,7 +67,7 @@ int main(){
 '''
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / 'pipes'
-    subprocess.run(['clang++','-std=c++17','-fsanitize=address,undefined','-x','c++','-','-o',exe],
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-fsanitize=address,undefined','-x','c++','-','-o',exe],
                    input=harness,text=True,check=True)
     subprocess.run([exe],check=True)
 print('GX guards, aperture ownership, read error restoration and BR/BV counts OK')

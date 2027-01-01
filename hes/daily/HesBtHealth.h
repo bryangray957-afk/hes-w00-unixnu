@@ -16,16 +16,12 @@ struct BtHealth {
     // the filter payload (it may contain an address), names or EIR data.
     unsigned access,units,mode,formats,filter,nameRequests,nameReplies,shortEir;
     unsigned pendingMode,pendingFormats,pendingFilter;
-    unsigned adjustedMasks;
-    // Separate inquiry-complete from the three formats of Inquiry
-    // Result. Hamilton may deliver a basic, RSSI or extended result
-    // according to both peers. Leave disabled inquiries, every unrelated
-    // event, LE masks and connection filters under bluetoothd's control.
-    void inquiryMask(uint8_t *h4,unsigned n){
-        if(n!=12 || h4[0]!=1 || word(h4+1)!=0x0c01 || h4[3]!=8 || !(h4[4]&1))return;
-        if((h4[4]&2) && (h4[8]&2) && (h4[9]&0x40))return;
-        h4[4]|=2;h4[8]|=2;h4[9]|=0x40;
-        ++adjustedMasks;
+    // Last BTCLASSIC field retained for older log readers. CEytWe sends
+    // the exact event mask selected by the OS, including partial masks.
+    static constexpr unsigned adjustedMasks=0;
+    void controllerDown(){
+        close();
+        address.controllerDown();
     }
     static unsigned word(const uint8_t *p){return p[0]|(unsigned(p[1])<<8);}
     static int index(unsigned op){

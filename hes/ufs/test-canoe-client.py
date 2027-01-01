@@ -1,4 +1,5 @@
 """Exercise the mixed DMA/loan path with simulated wired kernel pages."""
+import os
 from pathlib import Path
 import subprocess,tempfile
 here=Path(__file__).resolve().parent
@@ -70,7 +71,8 @@ uint64_t hesClientWritable(uintptr_t alias){
     if(fault==9 || (fault==20 && alias!=kernel+0x1000000))return 0;
     return bus+alias-(kernel+0x1000000);
 }
-void hesClientSync(unsigned char *const *v,unsigned n){
+void hesClientSync(unsigned char *const *v,unsigned n,bool inbound=false){
+    assert(inbound==(flushes==1));
     assert(held && n==clientBytes()/4096);
     for(unsigned i=0;i<n;i++){
         uintptr_t expected=kernel+i*4096;
@@ -103,6 +105,6 @@ int main(){
 }
 '''
 with tempfile.TemporaryDirectory() as d:
-    subprocess.run(['clang++','-std=c++17','-fsanitize=address,undefined','-I',str(here),'-x','c++','-','-o',d+'/test'],input=code,text=True,check=True)
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-fsanitize=address,undefined','-I',str(here),'-x','c++','-','-o',d+'/test'],input=code,text=True,check=True)
     subprocess.run([d+'/test'],check=True)
 print('Client pin, cache synchronization, fragment/translation fallback, saturation and quarantine OK')

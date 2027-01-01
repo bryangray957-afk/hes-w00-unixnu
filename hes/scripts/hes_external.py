@@ -3,7 +3,7 @@ import hashlib,os,struct
 from pathlib import Path
 OFFSET=20<<30
 LIMIT=128<<20
-M6=Path(__file__).resolve().parents[2]/'private/ufs-active.M6sKO1/external/hes-data.bin'
+M6=Path(os.environ.get('HES_M6_SEED',Path(__file__).resolve().parents[2]/'private/ufs-active.M6sKO1/external/hes-data.bin'))
 M6_SUM='748b039316d268dfb1a8b31d66445881c5bfbdfe4f86a4363cec44580a14f961'
 def reuse_m6(target):
     """Use the exact deployed seed, including its original APFS metadata."""
@@ -137,6 +137,9 @@ def audit(candidate, *, current=False, read_kernel=False, expected_srgb=None):
             if bgra and b'MARK DPU METAL8 ' not in kernel:
                 raise ValueError('BGRA display profile without HES native BGRA support')
             edge='-EDGE-' in image.name
+            if current:
+                import hes_hygiene
+                hes_hygiene.verify_tree(default['args'].split(),tree,edge,hes_hygiene.tracing())
             if (b'MARK DAILY EDGE ' in kernel)!=edge:
                 raise ValueError('unexpected HES CPU profile')
             if edge:
@@ -144,8 +147,12 @@ def audit(candidate, *, current=False, read_kernel=False, expected_srgb=None):
                     row,=[v for k,v in tree.items() if k and k[-1]==f'cpu{i}']
                     if row['cluster-type']!=struct.pack('<I',ord('E' if i<6 else 'P')):
                         raise ValueError('unexpected CPU affinity')
-                if tree['defaults',].get('hes-preempt-trace')!=struct.pack('<I',1):
-                    raise ValueError('missing packed preemption telemetry')
+                if not current:
+                    # Read-only audit also accepts legacy EDGE images that
+                    # carried an inactive DT trace key paired with an IRQ flag.
+                    legacy='hes-irq-trace=1' in default['args'].split()
+                    if tree['defaults',].get('hes-preempt-trace')!=(struct.pack('<I',1) if legacy else None):
+                        raise ValueError('inconsistent packed preemption telemetry')
             for required in (b'MARK DAILY RATE',b'HESRxKbps',b'HESTxKbps',b'HESAudio',b'HESWiFiSession',
                              b'avs/audio',b'charger/charger',
                              b'MARK DPU PACE ',b'MARK DPU FLOW ',b'MARK DPU PIPE ',

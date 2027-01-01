@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+source "$(dirname "$0")/scripts/hes-toolchain.sh"
 cd "$(dirname "$0")/.."
 umask 077
 export CCC_OVERRIDE_OPTIONS='#+-Wno-incompatible-sysroot x-Wno-unused-but-set-global'
@@ -10,10 +11,9 @@ case "${HES_PAGE_SIZE:-4096}" in
 esac
 export HES_OFFLINE_OD=1
 export HES_ACTIVE_BATCH=1 HES_SYSTEM_ROOT=1 HES_DATA_ROOT=1 HES_JOINT_USB=1
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 if [[ "${HES_DPU:-0}" == 1 ]]; then
-  python3.14 -B hes/scripts/check-hes-display.py >&2
-  python3.14 -B hes/scripts/test-hes-dpu.py >&2
+  "$PYTHON" -B hes/scripts/check-hes-display.py >&2
+  "$PYTHON" -B hes/scripts/test-hes-dpu.py >&2
 fi
 # Stop before any Data preparation or boot image packaging.
 case "${HES_KERNEL_ONLY:-0}" in
@@ -23,24 +23,24 @@ case "${HES_KERNEL_ONLY:-0}" in
 esac
 mkdir -p private/hes16
 if [[ ! -f private/hes16/data-od.dbr ]]; then
-  python3.14 -B hes/scripts/prepare-od16.py
+  "$PYTHON" -B hes/scripts/prepare-od16.py
 fi
 if [[ "${HES_AUTO_LOGIN:-0}" == 1 && ! -f private/hes16/data-hes-login.dbr ]]; then
-  python3.14 -B hes/scripts/prepare-hes-login.py
+  "$PYTHON" -B hes/scripts/prepare-hes-login.py
 fi
 if [[ "${HES_DOCK_VISIBLE:-0}" == 1 ]]; then
   [[ "${HES_DESKTOP_AWAKE:-0}" == 1 ]]
 fi
 if [[ "${HES_DESKTOP_AWAKE:-0}" == 1 ]]; then
   [[ "${HES_AUTO_LOGIN:-0}" == 1 ]]
-  if [[ ! -f private/hes16/data-hes-awake.dbr ]]; then python3.14 -B hes/scripts/prepare-hes-awake.py; fi
+  if [[ ! -f private/hes16/data-hes-awake.dbr ]]; then "$PYTHON" -B hes/scripts/prepare-hes-awake.py; fi
   if [[ "${HES_DOCK_VISIBLE:-0}" == 1 && ! -f private/hes16/data-hes-quiet.dbr ]]; then
-    python3.14 -B hes/scripts/prepare-hes-dock.py
+    "$PYTHON" -B hes/scripts/prepare-hes-dock.py
   fi
-  if [[ "${HES_USB_SSH:-0}" == 1 ]]; then python3.14 -B hes/scripts/prepare-hes-usb.py; fi
-  python3.14 -B hes/scripts/verify-hes-login.py
+  if [[ "${HES_USB_SSH:-0}" == 1 ]]; then "$PYTHON" -B hes/scripts/prepare-hes-usb.py; fi
+  "$PYTHON" -B hes/scripts/verify-hes-login.py
   if [[ "${HES_BOOTJOBS:-0}" == 1 && ! -f private/hes16/data-hes-bootjobs.dbr ]]; then
-    python3.14 -B hes/scripts/prepare-hes-bootjobs.py
+    "$PYTHON" -B hes/scripts/prepare-hes-bootjobs.py
   fi
 fi
 log=$(mktemp)
@@ -68,7 +68,7 @@ if [[ -n ${HES_RECHECK_PREFLIGHT:-} ]]; then
   # The normal kernel build creates the paired audio HALs and USB/RGB
   # tools in the temporary job directory. Recreate their reference bytes
   # on resume so preflight can compare the already packed copies.
-  PYTHONPATH=hes/scripts python3.14 -B - <<'PY'
+  PYTHONPATH=hes/scripts "$PYTHON" -B - <<'PY'
 import hes_daily as daily
 target=daily.work()/'recheck-bin'
 target.mkdir()
@@ -83,5 +83,5 @@ else
   w=$(head -1 "$log")
 fi
 mkdir -p "$w/release"
-python3.14 -B hes/scripts/preflight-e9.py "$w" | tee "$w/release/preflight.txt.tmp"
+"$PYTHON" -B hes/scripts/preflight-e9.py "$w" | tee "$w/release/preflight.txt.tmp"
 mv "$w/release/preflight.txt.tmp" "$w/release/preflight.txt"

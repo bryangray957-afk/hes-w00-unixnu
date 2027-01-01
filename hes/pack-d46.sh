@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
+source "$(dirname "$0")/scripts/hes-toolchain.sh"
 cd "$(dirname "$0")/.."
 umask 077
-export PATH="$PWD/private/bin:/opt/homebrew/opt/llvm/bin:$PATH"
 rev=${HES_PACK_REV:-46}
 [[ "$rev" =~ ^(4[6-9]|[5-8][0-9]|9[0-9]|100|101|102|103|104|107|108|110|111|112|113|114|115|116|117|118|119|120|121|122|124|125|126|127|128|129|130|131|132|133|134|135|136|137|138|139|141|142|143|144|145|146|147|148|149|150|151|152|153|154|155|156|157|159|164|165|166|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|186|187|188|189|190|191|192|193|194|195|196|197|198|199|200|201|202|203|204|205|206|207|208|209|210|211|212|213|214|215|216|217|218|219|220|221|222|223|224|225|226|227|228|229|230|231|232|233|234|235|236|237|238|239|240|241|242|243|211)$ ]]
 out=private/hes-d$rev
@@ -18,7 +18,7 @@ if [[ "${HES_QUIET_BOOT:-0}" == 1 ]]; then shim_flags+=(-DHES_QUIET_BOOT=1); fi
 if [[ "${HES_BOOT_MENU:-0}" == 1 ]]; then shim_flags+=(-DHES_BOOT_MENU=1); fi
 clang --target=aarch64-none-elf "${shim_flags[@]+"${shim_flags[@]}"}" -c hes/scripts/hes-shim.S -o "$out/shim.o"
 ld.lld --image-base=0 -Ttext=0 --oformat=binary "$out/shim.o" -o "$out/shim.bin"
-python3.14 - "$out" <<'PY'
+"$PYTHON" - "$out" <<'PY'
 import sys,os
 from pathlib import Path
 rev=Path(sys.argv[1]).name.removeprefix('hes-d')
@@ -31,8 +31,8 @@ assert d.startswith(b'HESLZMA1') and len(d)<=cap,(len(d),cap)
 PY
 dd if="$fw/SILICIUM_UEFI.fd" of="$out/fd.prefix" bs=1048576 count=1
 cat "$out/shim.bin" "$out/fd.prefix" "$out/packed.pad" > "$out/Image"
-python3.14 private/silicium/Resources/Scripts/mkbootimg.py --header_version 4 --kernel "$out/Image" --output "$out/candidate.tmp"
-python3.14 - "$out" "$fw" "$work" <<'PY'
+"$PYTHON" private/silicium/Resources/Scripts/mkbootimg.py --header_version 4 --kernel "$out/Image" --output "$out/candidate.tmp"
+"$PYTHON" - "$out" "$fw" "$work" <<'PY'
 import os,sys,struct,subprocess,hashlib
 from pathlib import Path
 o,f,w=map(Path,sys.argv[1:])
@@ -115,7 +115,7 @@ if missing_entries:
   entry,=[e for e in info['_PrelinkInfoDictionary'] if e['CFBundleIdentifier']==name]
   assert entry.get('_CodelessKextBundlePath') and not entry.get('CFBundleExecutable')
   return entry
- original=Path('private/d12-work/mac17j').read_bytes()
+ original=Path(os.environ['HES_KERNELCACHE']).read_bytes()
  for name in missing_entries:
   expected=bundle(original,name)
   if name in report['personalities_dropped']:expected.pop('IOKitPersonalities')
@@ -139,7 +139,7 @@ for name in ['com.apple.kernel','com.apple.kec.corecrypto']:
 config=get('unixnu.toml')
 if os.getenv('HES_BOOT_MENU')=='1':
  assert daily and rev=='121' and b'title = "macOS 27.3 (HES-W00)"' in config
- subprocess.run(['private/shim-test/bin/python','-B','hes/scripts/test-daily-menu.py',
+ subprocess.run([os.environ['HES_SHIM_PYTHON'],'-B','hes/scripts/test-daily-menu.py',
                  f.parent,o/'decoded.img'],check=True)
 else:
  assert ('HONOR HES-W00 D'+rev).encode() in config
@@ -148,7 +148,7 @@ import os
 if os.getenv("HES_SYSTEM_ROOT")=="1":
  assert b'rd=md0' not in config and b'offline-apfs-load=1' in config and b'native-ufs-root=1' in config
  assert 'com.apple.filesystems.apfs' in root.entries
- base=Path('private/d105-work/system-trust.bin').read_bytes()
+ base=Path(os.environ['HES_SYSTEM_TRUST']).read_bytes()
  assert hashlib.sha256(base).hexdigest()=='002db2e6ee9000c891bad43247bfa9c55ad6d3b2ee62e6c0b9e1965e78926da6'
  if os.getenv('HES_DATA_ROOT')=='1':
   assert 'com.apple.security.sandbox' in root.entries

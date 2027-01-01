@@ -5,6 +5,25 @@
 #include <assert.h>
 int main(void) {
     @autoreleasepool {
+        assert(retryInquiry(kIOReturnBusy,NO,1,0));
+        assert(retryInquiry(kIOReturnSuccess,YES,1,0));
+        assert(!retryInquiry(kIOReturnNotPermitted,NO,1,0));
+        assert(!retryInquiry(kIOReturnBusy,NO,2,0));
+        assert(!retryInquiry(kIOReturnBusy,NO,1,1));
+        assert(!retryInquiry(kIOReturnSuccess,NO,1,0));
+        HESClassic a=readClassic(@"30 24 6 0 1 10 3 15 1 0 0 0 0");
+        HESClassic b=readClassic(@"31 25 6 0 1 10 3 15 1 0 0 0 0");
+        assert(a.ok && b.ok && consistent(a,b) && !consistent(b,a));
+        assert([inquirySummary(a,b,NO,YES) containsString:@"完成"]);
+        assert([inquirySummary(a,a,NO,YES) containsString:@"未见新增"]);
+        assert([inquirySummary(b,a,NO,YES) containsString:@"未收到系统"]);
+        b.done=a.done;b.cancel++;
+        assert([inquirySummary(a,b,YES,YES) containsString:@"取消"]);
+        b.results++;
+        assert([inquirySummary(a,b,NO,YES) containsString:@"收到报告"]);
+        assert(!readClassic(@"3 2 1 0").ok && !readClassic(nil).ok);
+        assert(!readClassic(@"4294967296 0 0 0 0 0 0 0 0 0 0 0 0").ok);
+        assert(!readClassic(@"0 2 0 0 0 0 -1 0 0 0 0 0 0").ok);
         assert(touchReports(@9,@40,@3,@1,@2));
         assert(!touchReports(@9,@40,@3,@0,@2));
         assert(!touchReports(@9,@40,@3,@1,nil));

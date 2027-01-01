@@ -61,8 +61,8 @@
             // An interrupt normally wins. At 165 Hz a lost first wake used
             // to consume more than a whole period. Fit two guarded retries
             // in the first 4.8 ms, then retain the long backstop and cap.
-            const unsigned guard=vsyncHz==165 && hesProducerAttempts<2 ?
-                (hesProducerAttempts?1700u:3100u):6200u;
+            const unsigned guard=vsyncHz>=165 && hesProducerAttempts<2 ?
+                (hesProducerAttempts?1700u:3100u)*165u/vsyncHz:6200u;
             if(hesFlipTimer->setTimeoutUS(guard)==kIOReturnSuccess){
                 ++hesProducerAttempts;
                 hesProducerWake=true;

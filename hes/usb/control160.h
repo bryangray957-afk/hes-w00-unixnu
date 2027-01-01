@@ -20,7 +20,7 @@ struct Control160 {
 #ifdef HES_USB_BULK
     BulkControl bulk{};
 #endif
-    unsigned speed=0;
+    unsigned speed=0,lastStandard=0;
     bool super() const {return speed==4 || speed==5;}
     bool negotiate(unsigned s){
         if(s!=0 && s!=1 && s!=4 && s!=5)return false;
@@ -37,6 +37,9 @@ struct Control160 {
 #endif
     void reset(){
         address=config=value=0; pending=none;
+#ifdef HES_USB_DUAL_ROLE
+        speed=lastStandard=0;
+#endif
 #ifdef HES_USB_BULK
         bulk.reset();
 #endif
@@ -70,6 +73,10 @@ struct Control160 {
 #endif
         if(!s || len!=8 || !vid || vid==65535)return r;
         unsigned req=s[0]*256u+s[1], v=s[2]+256u*s[3], n=s[6]+256u*s[7];
+#ifdef HES_USB_DUAL_ROLE
+        // Never log a vendor request, address, payload, or descriptor bytes.
+        if(!(s[0]&0x60))lastStandard=(req<<8)|(req==0x8006?(v>>8):0u);
+#endif
 #ifdef HES_USB_SSH
         if(config && s[0]==0xc0 && s[1]>=0x60 && s[1]<=0x66 && n==96){
             hes_ssh_exchange(s,r.bytes);

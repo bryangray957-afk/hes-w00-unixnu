@@ -80,7 +80,7 @@ template<class Port> bool gpio(Port &p,Line line,Check *check=nullptr){
 }
 // The board's light_en_hog powers the ADSP peripheral before enumeration.
 // Never toggle it if already asserted. Setting this pin does not send color.
-template<class Port> int light(Port &p){
+template<class Port> int light(Port &p,bool readOnly=false){
     uint8_t mode,src,en,vin;
     if(!p.identify(Lamp) || !p.read(Lamp,0x46,en) || !p.read(Lamp,0x40,mode) ||
         !p.read(Lamp,0x44,src) || !p.read(Lamp,0x41,vin))return -1;
@@ -88,8 +88,26 @@ template<class Port> int light(Port &p){
         if((src&15) || (mode&3)>1)return -2;
         if((mode&3)==1 && (src&128))return (vin&7)==1?1:-2;
     }
-    return gpio(p,Lamp)?2:-3;
+    return !readOnly && gpio(p,Lamp)?2:-3;
 }
+struct LampPower {
+    int result=0;
+    unsigned failures=0,next=0;
+    bool readOnly=false,done=false;
+    template<class Port> bool sample(Port &p,unsigned sec){
+        if(done || int32_t(sec-next)<0)return false;
+        result=light(p,readOnly);
+        // Only read-only failures can be replayed. A failed GPIO write
+        // permits later confirmation, never a blind second write.
+        if(result>0 || result==-2 || (result==-1 && !p.mayRetry(Lamp)))done=true;
+        else{
+            if(result==-3)readOnly=true;
+            next=sec+(failures<3?(1u<<(failures*2)):60u);
+            if(failures<3)++failures;
+        }
+        return true;
+    }
+};
 constexpr unsigned startRPM=7000,minRPM=5800,maxRPM=13000,margin=250;
 constexpr unsigned stockPWM(unsigned rpm){
     return rpm==0?0:rpm<=minRPM?20:rpm>=maxRPM?100:20+(rpm-minRPM)*80/(maxRPM-minRPM);
@@ -118,25 +136,42 @@ template<class Port> bool pulse(Port &p,unsigned pct,Check *check=nullptr){
     // .117 lpg_apply latches the pair before and after enabling output.
     bool ok=!pct || (set(p,Lpg,0x41,wave.size,255,check) &&
                      set(p,Lpg,0x42,wave.prediv,255,check) && duty(5));
-    // Keep .117's full control write. On the PWM-only 0x0b channel the
-    // LPG buffer tristate bit is not proof of output. Verify output enable,
-    // source and ramp, including the disabled case. Keep 0x43 bit 5 strict.
-    if(ok)ok=set(p,Lpg,0x46,pct?0xa4:0x24,255,check,sub==11?0xdf:0xff) &&
+    // .117 lpg_pwm_get_state reads only bit 7 for enable. HES PWM-only
+    // subtype 0x0b reads back 0x80 after 0xa4 on the live sample. Keep
+    // the stock write and reject any unexpected ramp or reserved bits.
+    // Require the programmed duty too, before the GPIO supply can turn on.
+    if(ok)ok=set(p,Lpg,0x46,pct?0xa4:0x24,255,check,sub==11?0xdb:0xff) &&
              (!pct || duty(6));
     if(ok && !p.write(Lpg,0x47,1)){
         if(check)check->fail(Lpg,0x47,7,1);
         ok=false;
     }
-    return set(p,Lpg,0x43,0,32,check) && ok;
+    if(!set(p,Lpg,0x43,0,32,check) || !ok)return false;
+    if(pct && sub==11){
+        uint8_t actual=0;
+        if(!p.read(Lpg,0x44,actual)){
+            if(check)check->fail(Lpg,0x44,3,wave.value);
+            return false;
+        }
+        // PWM_SIZE_SELECT = 0, six valid bits, no active LUT.
+        if(actual!=wave.value){
+            if(check)check->fail(Lpg,0x44,4,wave.value,actual);
+            return false;
+        }
+    }
+    return true;
 }
 // A sample is useful only if the sleep intervals allow the shortest valid
 // pulses to be seen. The HES tachometer supplies two rising edges per turn.
+// Internal only. A missed try-lock submitted no SPMI read.
+constexpr int tachBusy=-2;
 struct Capture {
-    uint64_t last=0,previous=0,observed=0;
+    uint64_t last=0,previous=0,observed=0,first=0;
     unsigned periods=0;
-    bool high=false,valid=true,started=false,broken=false;
+    bool high=false,valid=true,started=false,broken=false,missed=false;
     static constexpr unsigned length=27500;
     bool add(uint64_t us,bool level){
+        if(!started)first=us;
         if(started && us<=previous){valid=false;return false;}
         if(started && us-previous>720){
             // Scheduler latency may hide full turns. Discard that interval
@@ -161,7 +196,10 @@ struct Capture {
     // -1 means missing timing evidence. Zero requires a complete window.
     int rpm(bool full)const{
         if(!valid)return -1;
-        if(periods<2 || !observed)return full && !broken?0:-1;
+        if(periods<2 || !observed){
+            if(missed)return tachBusy;
+            return full && started && !broken && previous-first>=length-720?0:-1;
+        }
         const uint64_t value=30000000ull*periods/observed;
         return value>20000?-1:int(value);
     }
@@ -175,6 +213,9 @@ struct Fan {
     Check check{};
     unsigned shutdownErrors=0;
     unsigned route=0,attempts=0,retryAt=0;
+    unsigned contention=0,pauses=0;
+    bool paused=false,spinning=false;
+    unsigned settleUntil=0;
     static constexpr unsigned maxAttempts=4;
     bool owns=false,on=false,retryable=false;
     // The Android PID starts from a linear PWM estimate. Use its limits and
@@ -230,7 +271,7 @@ struct Fan {
             shutdownErrors=unsigned(!cut) | (unsigned(!low)<<1) | (unsigned(!disabled)<<2);
             if(shutdownErrors)why=LostControl;
         }
-        on=false;owns=false;next=target=duty=warm=cool=bad=0;trim=0;
+        on=false;owns=false;paused=false;next=target=duty=warm=cool=bad=contention=0;trim=0;
         if(why==Good)rpm=-1;
         fault=why;
     }
@@ -238,6 +279,24 @@ struct Fan {
         peak=(sample && sample!=prior && (sample&4095)>0 && (sample&4095)<=1251)?
             int(sample&4095)-1:-1;
         prior=sample;
+        if(paused){
+            // Recover only a clean shutdown caused purely by contention.
+            // Re-verify owners, GPIOs and PWM, then require a full window
+            // with zero tach edges. The normal start also checks idle().
+            if(peak<0 || int32_t(sec-retryAt)<0)return;
+            retryAt=sec+5;
+            if(fault!=Feedback || shutdownErrors || on || owns){paused=false;return;}
+            if(!idle(p)){
+                if(fault==Route && p.mayRetry(Line(route)))fault=Feedback;
+                else paused=false;
+                return;
+            }
+            uint8_t power=0,signal=0;
+            if(!p.read(Power,0x44,power) || !p.read(Signal,0x44,signal))return;
+            if((power&0x8f) || (signal&0x8f)!=2){paused=false;fault=LostControl;return;}
+            if(p.measure(true)!=0)return;
+            fault=Good;paused=false;route=0;rpm=-1;
+        }
         // A bus arbiter can be busy during startup. Only an entirely
         // read-only preflight may be repeated. Recheck *all* owners, IDs
         // and outputs each time. A setup or runtime fault stays latched.
@@ -274,13 +333,33 @@ struct Fan {
             if(!on || int32_t(next-sec)>1)next=sec+1;
         }
         if(on && int32_t(sec-next)>=0){
-            rpm=p.measure();
+            const int measured=p.measure();
+            if(measured==tachBusy){
+                rpm=-1;
+                next=sec+1;
+                if(bad || ++contention>=2){
+                    const bool onlyBusy=!bad;
+                    stop(p,Feedback);
+                    if(onlyBusy && fault==Feedback && pauses<2){
+                        paused=true;retryAt=sec+5;++pauses;
+                    }
+                }
+                return;
+            }
+            contention=0;
+            rpm=measured;
             next=sec+6;
             if(rpm<5300 || rpm>int(maxRPM+margin)){
-                if(++bad>=2){stop(p,rpm<0?Feedback:rpm<5300?Stopped:Overspeed);return;}
+                // A cold rotor may need several turns. Sample each second
+                // during run-up. Never defer a bus fault or overspeed, and
+                // never restart this grace period on a new thermal target.
+                if(!spinning && !bad && rpm>=0 && rpm<5300 && int32_t(sec-settleUntil)<0){
+                    next=sec+1;
+                }else if(++bad>=2){stop(p,rpm<0?Feedback:rpm<5300?Stopped:Overspeed);return;}
                 next=sec+1;
                 if(rpm>int(maxRPM+margin))trim=-12;
             }else{
+                spinning=true;
                 if(unsigned(rpm)>bestRpm)bestRpm=unsigned(rpm);
                 bad=0;
                 if(changed)next=sec+1;
@@ -296,6 +375,7 @@ struct Fan {
                                            !set(p,Power,0x44,0x80,0x8f,&check)))){
             stop(p,Write);return;
         }
+        if(!on){spinning=false;settleUntil=sec+4;}
         on=true;duty=pct;
     }
 };

@@ -6,10 +6,45 @@ objects join libHesDisplay.a (the late display archive linked into the
 prelinked kernel) and are started by hes_video_probe() when the boot arg
 hesvideo=1 is present.
 """
+import io
 import os
 import runpy
 import struct
+import subprocess
+import tarfile
 from pathlib import Path
+
+# HES uses Iris 4.0 platform glue with the common Gen2 decoder. Keep the
+# shared Sheng checkout (and any work in it) on its own device's revision.
+IRIS_REV = '3944d594347d39c4723e6fb41ac37018483e13e5'
+
+
+def iris_sources(repo, destination, with_tests=False):
+    """Read the pinned sources from the local object database, offline."""
+    parts = ['kernel', 'src', 'include', 'shim', 'LICENSE']
+    if with_tests:
+        parts += ['tests', 'tools']
+    data = subprocess.run(['git', '-C', str(repo), 'archive', '--format=tar',
+                           IRIS_REV, '--', *parts], stdout=subprocess.PIPE)
+    if data.returncode:
+        raise RuntimeError(f'QcomIris {IRIS_REV} missing. Run git -C {repo} fetch --no-tags origin main')
+    with tarfile.open(fileobj=io.BytesIO(data.stdout), mode='r:') as archive:
+        for entry in archive:
+            if entry.isdir():
+                continue
+            path = Path(entry.name)
+            if not entry.isfile() or path.is_absolute() or '..' in path.parts:
+                raise ValueError('unsafe Iris archive entry')
+            dst = destination / path
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(archive.extractfile(entry).read())
+    # Apply the same local changes in the build and the full-stack replay.
+    # The pinned gitlink and the shared checkout remain untouched.
+    base = Path(__file__).resolve().parent
+    (destination / 'kernel/HesIrisRecovery.h').write_bytes((base / 'HesIrisRecovery.h').read_bytes())
+    subprocess.run(['git', 'apply', '--no-index', '--whitespace=error', '-'],
+                   cwd=destination, input=(base / 'hes-iris-recovery.patch').read_bytes(), check=True)
+    return destination
 
 
 def _move_text_const_to_data_const(obj_path: Path):
@@ -55,11 +90,12 @@ def build(env):
 
     video_dir = root / 'hes/video'
     iris_src_dir = root / 'iceland/package/video'
-    iris_dir = root / 'sheng/drivers/QcomIris'
+    iris_repo = root / 'sheng/drivers/QcomIris'
+    iris_dir = iris_sources(iris_repo, out / 'video' / 'QcomIris')
     iris_src = iris_dir / 'src'
     iris_inc = iris_dir / 'include'
     iris_kern = iris_dir / 'kernel'
-    iris_linux = iris_dir / 'deps/linux/drivers/media/platform/qcom/iris'
+    iris_linux = iris_repo / 'deps/linux/drivers/media/platform/qcom/iris'
     iris_shim = iris_dir / 'shim'
     sheng_pkg = root / 'sheng/package'
     smmu_dir = tree / 'kits/ArmSmmu4K'
@@ -127,31 +163,9 @@ def build(env):
         '-Wno-unused-variable',
     )
 
-    # Heap-allocate IrisMedia's static gTable/gRing so __DATA stays inside the
-    # prelinked kernel budget, matching iceland/package/video/build_video.py.
-    media_src = (iris_kern / 'IrisMedia.cpp').read_text()
-    media_src = media_src.replace(
-        'Media gTable[MaxSessions];\nuint32_t gNextId = 1;\nNote gRing[RingSize];',
-        'Media *gTable = nullptr;\nuint32_t gNextId = 1;\nNote *gRing = nullptr;\n'
-        'static bool ensureMediaHeap() {\n'
-        '    if (!gTable) gTable = static_cast<Media *>(IOMallocZeroData(sizeof(Media) * MaxSessions));\n'
-        '    if (!gRing) gRing = static_cast<Note *>(IOMallocZeroData(sizeof(Note) * RingSize));\n'
-        '    return gTable && gRing;\n'
-        '}',
-        1,
-    )
-    media_src = media_src.replace(
-        '    for (Media &m : gTable) if (m.used && m.id == id) return &m;',
-        '    if (!gTable) return nullptr;\n    for (unsigned i = 0; i < MaxSessions; ++i) if (gTable[i].used && gTable[i].id == id) return &gTable[i];',
-        1,
-    )
-    media_src = media_src.replace(
-        '    for (Media &candidate : gTable) if (!candidate.used) { m = &candidate; break; }',
-        '    if (ensureMediaHeap()) for (unsigned i = 0; i < MaxSessions; ++i) if (!gTable[i].used) { m = &gTable[i]; break; }',
-        1,
-    )
-    media_heap_cpp = video_out / 'IrisMediaHeap.cpp'
-    media_heap_cpp.write_text(media_src)
+    # Use the upstream synchronized heap mode. No encoding or additional
+    # VPU power domains are requested by the HES decoder.
+    cpp_flags += ('-DQCOM_IRIS_HEAP_TABLES=1',)
 
     media_o = video_out / 'IrisMedia.o'
     vthost_o = video_out / 'VtHost.o'
@@ -178,8 +192,8 @@ def build(env):
         objs.append(obj)
         cpp_flags += (f'-DHES_VIDEO_BOOT_BYTES={len(blob)}',)
 
-    compile_cpp(media_heap_cpp, media_o, cpp_flags)
-    compile_cpp(iris_kern / 'VtHost.cpp', vthost_o, cpp_flags)
+    compile_cpp(iris_kern / 'IrisMedia.cpp', media_o, cpp_flags)
+    compile_cpp(iris_kern / 'VtHost.cpp', vthost_o, cpp_flags + ('-DXNU_TARGET_OS_OSX=1',))
     compile_cpp(iris_kern / 'VtParavirt.cpp', vtpv_o, cpp_flags)
     make_late(objcopy, vtpv_o, vtpv_late, 'VtParavirt.cpp')
     compile_cpp(video_dir / 'HesVideoProbe.cpp', probe_o, cpp_flags)

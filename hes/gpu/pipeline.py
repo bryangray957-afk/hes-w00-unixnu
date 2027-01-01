@@ -80,7 +80,9 @@ def vm(src):
         },&hesImportProofs,ttbr0());
     }'''+src[end:]
     a='    if(alias_degraded_ || imported_aliases_owned_>0) {'
-    src=one(src,a,'''    if(hesTryFollow){
+    src=one(src,a,'''    static_assert(WorkAny==HesPipelinePolicy::WorkMask,"VM maintenance flags changed");
+    hesImportScope.comparison.observe(mode());
+    if(hesTryFollow){
         hesScopedOnly=maintainScoped() && !reassert_count_ && !alias_degraded_ &&
             !imported_aliases_owned_ && resolved->complete;
         for(size_t i=0;hesScopedOnly && i<care_count_;++i){
@@ -89,14 +91,15 @@ def vm(src):
         }
         for(unsigned i=0;hesScopedOnly && i<resolved->count;++i){
             const auto *m=find(resolved->entries[i].vm_handle);
-            if(!m || !m->memory || !m->memory->imported())hesScopedOnly=false;
+            if(!m || !m->memory || (!m->memory->imported() &&
+               !(hesImportScope.comparison.exact &&
+                 HesPipelinePolicy::privateMapping(m,resolved->entries[i].vm_handle))))hesScopedOnly=false;
         }
         if(hesScopedOnly && hesImportScope.firstNew){
             hesImportScope.privateGrowth=HesPipelinePolicy::privateGrowth(
                 hesImportScope.firstNew,nextHandle(),[&](uint64_t handle){
-                    const auto *m=find(handle);
-                    return m && !(m->work&WorkAny)?m:nullptr;
-                });
+                    return find(handle);
+                },hesImportScope.comparison.exact);
         }
     }
 '''+a)
@@ -152,8 +155,10 @@ def submit(src):
     src=one(src,a,a+'\n#include "'+str(scope)+'"\n'+flags+'''
 HesImportScope hesImportScope{};
 HesImportProofs hesImportProofs{};
+static HesPipelinePolicy::ImportWindow hesIssued{};
 extern "C" void hesImportsChanged(){
     hesImportProofs.invalidate();
+    if(hesImportProofs.epoch==1)hesIssued.clear();
     hesScanoutAudit.importsChanged();
 }
 extern "C" bool hesGmuRoom(int,bool);
@@ -202,7 +207,10 @@ extern "C" void hesGmuPlanFollow(unsigned);''')
             safe=prior && !prior->retiring && !prior->ring && !prior->replays &&
                 !prior->scoped_imports && prior->queue==queue && prior->vm==vm &&
                 prior->context==ring(0)->context() && prior->owner==next_owner_ && prior->is_ws==is_ws;
-            if(safe)hesCompare.prior[i]=&prior->manifest;
+            if(safe){
+                hesCompare.prior[i]=&prior->manifest;
+                hesCompare.cachedMode[i]=hesIssued.modeAt(last-i,vm->ttbr0(),recovery_epoch_,hesImportProofs.epoch);
+            }
             if(safe && prior->vm_next!=vm->nextHandle()){
                 // New private BOs need no publication. Only the desktop may
                 // use this exception, and only after rechecking every handle
@@ -240,6 +248,8 @@ extern "C" void hesGmuPlanFollow(unsigned);''')
     return one(src,a,'''    hesGmuPlanFollow(hesFollow?number:0);
 '''+a+'''
     hesGmuPlanFollow(0);
+    if(!status && !preemption() && !index)
+        hesIssued.record(value,vm->ttbr0(),recovery_epoch_,hesImportProofs.epoch,hesCompare.mode);
     if(!status && hesFollow && is_ws && (hesAdded || hesCompare.ranged))
         hesFollowClass=hesCompare.ranged?7:6;
     if(!status && hesGmuPending() && (is_ws || hesClient) && !preemption() && !index &&

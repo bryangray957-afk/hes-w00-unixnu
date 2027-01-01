@@ -2,7 +2,8 @@
 #include <stdint.h>
 namespace hesufs {
 // HES-W00 only. No reset or reclamation of an existing ITS. Every table
-// occupies a separate 64 KiB block and stays wired until reboot.
+// occupies a separate 64 KiB block. Once exposed to an enabled LPI
+// target or ITS it stays wired until reboot, even on a late failure.
 struct CanoeIts {
     static constexpr uint64_t valid=1ull<<63, block=65536, bytes=7*block;
     static constexpr unsigned translator=0x17050040, device=0x60;
@@ -20,6 +21,9 @@ struct CanoeIts {
         while(waits<1000){
             if(!wrote && (ctl&enable))break;
             if(!wrote && !(ctl&rwp)){
+                // Even a lost enable acknowledgement can mean a live
+                // hardware reference. Do not unpin those physical pages.
+                committed=true;
                 b.put32(r,0,ctl|enable);
                 wrote=true;
             }else b.pause();
@@ -32,22 +36,73 @@ struct CanoeIts {
                  (bits(ctl)<<12)|(seen<<10)|waits;
         return false;
     }
-    // The same pre-cleaned property table serves both targets. If a
-    // redistributor reports non-shareable, use non-cacheable accesses as
-    // in Linux its_cpu_init_lpis(). These tables stay wired until reboot.
+    // GICv3 BASER Shareability is not an Arm page-table SH field.
+    // 01 = Inner Shareable, 00 = Non-shareable, 11 is reserved.
+    static constexpr uint64_t inner=1ull<<10,shareMask=3ull<<10,ptz=1ull<<62;
+    struct Saved { unsigned r,off;uint64_t old; };
+    Saved saved[7]{};
+    unsigned changed=0;
+    bool allocated=false,committed=false;
+    template<class Bus> void remember(Bus &b,unsigned r,unsigned off){
+        saved[changed++]={r,off,b.get(r,off)};
+    }
+    // Check memory attributes as well as address, length and Valid. A
+    // non-shareable-only implementation must accept explicit nC. All tables
+    // are zeroed and cleaned before any base is programmed. PTZ is a hint
+    // for the new, empty pending tables and need not read back as one.
     template<class Bus> static bool base(Bus &b,unsigned r,unsigned off,uint64_t value){
-        const uint64_t mask=off==0x70?0x000ffffffffff01full:0x000fffffffff0000ull;
-        b.put(r,off,value|0xf80);
+        const bool queue=!r && off==0x80;
+        const uint64_t mask=r?(off==0x70?0x000ffffffffff01full:0x000fffffffff0000ull):
+            queue?(valid|0x000ffffffffff0ffull):(valid|(1ull<<62)|0x0000fffffffff3ffull);
+        const unsigned shift=r?7:59;
+        const uint64_t cache=7ull<<shift,attrs=cache|shareMask;
+        const uint64_t hint=r && off==0x78?ptz:0;
+        b.put(r,off,value|hint|inner|cache);
         uint64_t back=b.get(r,off);
         if((back&mask)!=value)return false;
-        if(!(back&0xc00)){
-            b.put(r,off,value|0x80);
-            back=b.get(r,off);
-            if((back&mask)!=value || (back&0xf80)!=0x80)return false;
+        if((back&attrs)==(inner|cache))return true;
+        if(back&shareMask)return false;
+        // Change CBASER/BASER attributes only while Valid is clear.
+        if(!r){
+            b.put(r,off,back&~valid);
+            if(b.get(r,off)&valid)return false;
         }
-        return true;
+        b.put(r,off,value|hint|(1ull<<shift));
+        back=b.get(r,off);
+        return (back&(mask|attrs))==(value|(1ull<<shift));
+    }
+    template<class Bus> static bool idle(Bus &b){
+        return (b.get32(0,0)&0x80000001u)==0x80000000u &&
+               !(b.get32(1,0)&9) && !(b.get32(2,0)&9);
+    }
+    template<class Bus> void unwind(Bus &b){
+        if(!allocated || committed)return;
+        if(changed && !idle(b))return;
+        bool safe=true;
+        while(changed){
+            const auto &s=saved[--changed];
+            if(!idle(b))return;
+            if(!s.r){
+                // The original ITS was quiescent, with every Valid bit clear.
+                b.put(0,s.off,s.old&~valid);
+                if(b.get(0,s.off)&valid)safe=false;
+            }else{
+                b.put(s.r,s.off,s.old&~ptz);
+                const uint64_t mask=s.off==0x70?0x000ffffffffff000ull:0x000fffffffff0000ull;
+                const uint64_t pa=b.get(s.r,s.off)&mask;
+                if(pa>=b.pa && pa-b.pa<bytes)safe=false;
+            }
+        }
+        if(safe && idle(b)){b.releaseTables();allocated=false;}
     }
     template<class Bus> bool setup(Bus &b){
+        if(allocated || committed)return false;
+        if(configure(b))return true;
+        unwind(b);
+        return false;
+    }
+private:
+    template<class Bus> bool configure(Bus &b){
         stage=1;detail=0;ctlTrace=0;
         unsigned ctl=b.get32(0,0);
         uint64_t type=b.get(0,8);
@@ -80,7 +135,9 @@ struct CanoeIts {
             target[q]=type&(1<<19)?b.redist[q]:(t&0xffff00)<<8;
         }
         stage=3;
-        if(!b.allocate() || !b.pa || (b.pa&65535) || b.pa+bytes>(1ull<<40))return false;
+        if(!b.allocate())return false;
+        allocated=true;
+        if(!b.pa || (b.pa&65535) || b.pa>(1ull<<40)-bytes)return false;
         // 0 device, 1 collection, 2 command queue, 3 ITT, 4 properties,
         // 5/6 pending. Group 1, priority 0xa0, enabled only for 8192/8193.
         uint64_t *cmd=b.data+2*block/8;
@@ -109,6 +166,7 @@ struct CanoeIts {
             // Linux its_probe_baser_psz probes the page size with Valid
             // clear. Always cover the same 64 KiB allocation.
             detail=1+i;
+            remember(b,0,tables[i]);
             unsigned code=2;
             for(;;){
                 b.put(0,tables[i],uint64_t(code)<<8);
@@ -120,14 +178,12 @@ struct CanoeIts {
             }
             uint64_t layout=addr|(code<<8)|((16u>>(2*code))-1);
             detail=3+i;
-            b.put(0,tables[i],valid|layout|0xc00|(7ull<<59));
-            uint64_t seen=b.get(0,tables[i]);
-            if((seen&(valid|(1ull<<62)|0x0000fffffffff3ffull))!=(valid|layout))return false;
+            if(!base(b,0,tables[i],valid|layout))return false;
         }
         detail=5;
         uint64_t queue=b.pa+2*block;
-        b.put(0,0x80,valid|queue|0xc00|(7ull<<59)|15);
-        if((b.get(0,0x80)&(valid|0x000ffffffffff0ffull))!=(valid|queue|15))return false;
+        remember(b,0,0x80);
+        if(!base(b,0,0x80,valid|queue|15))return false;
         detail=6;
         if(b.get(0,0x90))return false;
         b.put(0,0x88,0);
@@ -137,8 +193,11 @@ struct CanoeIts {
             unsigned r=q+1;
             uint64_t prop=b.pa+4*block,pend=b.pa+(5+q)*block;
             detail=1+3*q;
-            if((b.get32(r,0)&9) || !base(b,r,0x70,prop|idbits))return false;
+            if(b.get32(r,0)&9)return false;
+            remember(b,r,0x70);
+            if(!base(b,r,0x70,prop|idbits))return false;
             detail=2+3*q;
+            remember(b,r,0x78);
             if(!base(b,r,0x78,pend))return false;
         }
         for(unsigned q=0;q<2;q++){

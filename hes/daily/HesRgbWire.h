@@ -104,13 +104,27 @@ struct Packet {
         return n?qsh_qmi_encode_sns_req(wire,sizeof wire,a.txn,pb,uint16_t(n)):0;
     }
 };
+struct Candidates {
+    static constexpr unsigned capacity=8;
+    QshSuid values[capacity]{};
+    unsigned count=0;
+    bool add(QshSuid id){
+        if(!id.low && !id.high)return true;
+        if(!motion::valid(id))return false;
+        for(unsigned i=0;i<count;i++)if(motion::same(values[i],id))return true;
+        if(count==capacity)return false;
+        values[count++]=id;
+        return true;
+    }
+};
 struct Reply {
     QshSuid src,found;
     uint16_t txn;
     unsigned mask;
-    bool error,list,registry;
+    bool error,list,registry,lookup;
     sns::Completion result;
     uint32_t eventError;
+    Candidates candidates;
 };
 inline bool inventory(const uint8_t *data,size_t n,unsigned &mask){
     if(!data || !n || n>1024)return false;
@@ -120,16 +134,20 @@ inline bool inventory(const uint8_t *data,size_t n,unsigned &mask){
     int rc;
     while((rc=qshpb_next_field(&r,&f,&w))==QSHPB_OK){
         qshpb_reader light;
-        if(f!=1 || ++count>32 || qshpb_get_submsg(&r,w,&light))return false;
+        if(f!=1){if(!f || qshpb_skip(&r,w))return false;continue;}
+        if(++count>32 || qshpb_get_submsg(&r,w,&light))return false;
         uint32_t values[4]={},seen=0;
         while((rc=qshpb_next_field(&light,&f,&w))==QSHPB_OK){
             uint64_t value=0;
-            if(!f || f>4 || (seen&(1u<<f)) || qshpb_get_uint64(&light,w,&value) ||
+            if(f>4){if(qshpb_skip(&light,w))return false;continue;}
+            if(!f || (seen&(1u<<f)) || qshpb_get_uint64(&light,w,&value) ||
                value>0x7fffffff)return false;
             seen|=1u<<f;
             values[f-1]=uint32_t(value);
         }
-        if(rc!=QSHPB_END || (seen&14)!=14)return false;
+        // The first zone can omit proto3 ordinal=0. A missing ordinal
+        // for any other zone still fails the identity check below.
+        if(rc!=QSHPB_END || (seen&10)!=10)return false;
         if(values[0]<first || values[0]>=first+HesRgbZones)continue;
         const unsigned zone=values[0]-first;
         if(values[1]!=zone || values[2]!=application || values[3]>minPeriod || (res&(1u<<zone)))return false;
@@ -145,7 +163,7 @@ inline bool typeName(const uint8_t *p,size_t n,const char *want){
     size_t bytes=strlen(want);
     return (n==bytes || (n==bytes+1 && !p[bytes])) && !memcmp(p,want,bytes);
 }
-inline bool lookupEvent(const uint8_t *p,size_t n,bool &registry,QshSuid &found){
+inline bool lookupEvent(const uint8_t *p,size_t n,bool &registry,Candidates &found){
     qshpb_reader r;
     qshpb_reader_init(&r,p,n);
     uint32_t f,w;
@@ -164,9 +182,7 @@ inline bool lookupEvent(const uint8_t *p,size_t n,bool &registry,QshSuid &found)
             qshpb_reader sub;
             QshSuid id{};
             if(qshpb_get_submsg(&r,w,&sub) || qsh_pb_parse_suid_msg(&sub,&id))return false;
-            if(!id.low && !id.high)continue;
-            if(!motion::valid(id) || (motion::valid(found) && !motion::same(found,id)))return false;
-            found=id;
+            if(!found.add(id))return false;
         }else if(qshpb_skip(&r,w))return false;
     }
     return rc==QSHPB_END && named;
@@ -185,7 +201,7 @@ inline bool decode(const uint8_t *p,size_t n,Reply &out){
         qshpb_reader_init(&reader,pb,bytes);
         uint32_t f,w;
         int rc;
-        bool source=false,lookup=false;
+        bool source=false;
         unsigned count=0;
         while((rc=qshpb_next_field(&reader,&f,&w))==QSHPB_OK){
             if(f==1){
@@ -203,27 +219,29 @@ inline bool decode(const uint8_t *p,size_t n,Reply &out){
                     else if(f==3){if(data || qshpb_get_bytes(&e,w,&data,&len))return false;}
                     else if(qshpb_skip(&e,w))return false;
                 }
-                if(rc!=QSHPB_END || !data || !len)return false;
+                if(rc!=QSHPB_END || !code)return false;
                 if(code==QSH_MSGID_SUID_EVENT){
                     bool registry=false;
-                    QshSuid id{};
-                    if(!lookupEvent(data,len,registry,id) || (lookup && r.registry!=registry))return false;
-                    lookup=true;
+                    if(!data || !len || !lookupEvent(data,len,registry,r.candidates) ||
+                       (r.lookup && r.registry!=registry))return false;
+                    r.lookup=true;
                     r.registry=registry;
-                    r.found=id; // The most recent update in this batch wins.
+                    r.found=r.candidates.values[0]; // Most recent complete update in this batch.
                 }else if(code==sns::errorEvent){
-                    if(!sns::errorCode(data,len,r.eventError) || !r.eventError)return false;
-                    r.error=true;
+                    uint32_t status=0;
+                    if(!sns::errorCode(data,len,status))return false;
+                    if(status){r.eventError=status;r.error=true;}
                 }else if(code==ResultId || code==ListId){
                     unsigned mask=0;
                     if(!inventory(data,len,mask) || (r.list && r.mask!=mask))r.error=true;
                     r.list=true;
                     r.mask=mask;
-                }else return false;
+                } // Other framed events (ATTR, FLUSH, .117 0x519) have
+                  // no effect on discovery or the lifetime of a command.
             }else if(qshpb_skip(&reader,w))return false;
         }
         if(rc!=QSHPB_END || !source || !count)return false;
-        if(lookup){
+        if(r.lookup || motion::same(r.src,motion::lookup)){
             if(!motion::same(r.src,motion::lookup) || r.list || r.error)return false;
         }else if(!motion::valid(r.src))return false;
     }

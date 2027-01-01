@@ -97,6 +97,35 @@ static void lateAttach(){
         assert(!clock.attachMs(elapsed,tick,15,true,false,0,queue));
     }
 }
+static void prearmedSetup(){
+    for(unsigned variant=0;variant<=11;variant++){
+        ControlDeadline243 clock;
+        SetupPort io;
+        Command163 queue(true);
+        assert(queue.connect(io) && queue.waitingSetup());
+        auto &page=io.transfer;
+        assert(clock.attachMs(256,256,10,true,false,page.ctrl,queue,true)==4);
+        assert(!clock.attachMs(260,260,10,false,false,page.ctrl,queue,true));
+        assert(!clock.attachMs(260,260,15,true,false,page.ctrl,queue,true));
+        assert(!clock.attachMs(260,260,10,true,true,page.ctrl,queue,true));
+        clock.observe(260,7,0);
+        assert(!clock.attachMs(261,261,10,true,false,page.ctrl,queue,true));
+        TestPort port;
+        unsigned ring[1024]{};
+        if(variant==1)page.lo=0;
+        if(variant==2)page.hi=1;
+        if(variant==3)page.size=7;
+        if(variant==4)page.ctrl=0xc22;
+        if(variant==5)port.events=4;
+        if(variant==6)queue.firstOut=0;
+        if(variant==7)queue.error=Command163::timeout;
+        auto done=restartStream243(10,variant==8,variant==9,variant==10,port,
+            [&](){return port.next();},[&](){return port.next();},ring,page,
+            queue.firstOut,queue.error,false,variant!=11);
+        if(variant)assert(done==10 && !port.count);
+        else assert(!done && !page.ctrl && port.count==10);
+    }
+}
 static void hostApproval(){
     SetupPort port;
     Command163 queue(true);
@@ -143,6 +172,7 @@ static void hostApproval(){
     assert(!window.approvalIdle(0x41,ctrl,queue));
 }
 int main(){
+    prearmedSetup();
     hostApproval();
     for(unsigned variant=0;variant<=7;variant++){
         TestPort port;

@@ -185,8 +185,14 @@ static bool pan_gone(const char *where) {
     s=sub(s,'if (m->w > iceland_dpout_max_width()) {','''if (m->w > iceland_dpout_max_width() ||
         !hes_dp_mode_safe(m->w,m->h,m->htot,m->vtot,m->hfp,m->vfp,m->hsw,m->vsw,
                           m->pclk_khz,m->refresh_mhz)) {''')
+    # Keep the original kHz numerator. Doubling the parent instead
+    # preserves a half-kHz input to the stock rational divider.
+    s=sub(s,'s3_pclk_on(uint32_t ri, uint32_t pclk)',
+          's3_pclk_on(uint32_t ri, uint32_t pclk, bool wide)')
+    s=sub(s,'frac16(pclk, rate_px[ri], &m, &n);',
+          'frac16(pclk, rate_px[ri]*(wide?2u:1u), &m, &n);')
     s=sub(s,'if (!s3_pclk_on(ri, m->pclk_khz)) {','''const bool wide=hes_dp_wide(m->w,m->pclk_khz);
-    if (!s3_pclk_on(ri,m->pclk_khz/(wide?2:1))) {''')
+    if (!s3_pclk_on(ri,m->pclk_khz,wide)) {''')
     s=sub(s,'mv = dp->pm * 5;', 'mv = dp->pm * (wide ? 10 : 5);')
     s=sub(s,t(3082,3082),'    jw(p+P_INTF,(rd(p+P_INTF)&~0x10u)|(wide?0x10u:0));\n')
     s=sub(s,'k->lanes = dp->s3_ln;', '''k->wide_bus=hes_dp_wide(l->m[l->chosen].w,l->m[l->chosen].pclk_khz);
@@ -301,9 +307,12 @@ def external_source():
     s+=t(1176,1176)+t(1178,1182)+t(1196,1200)
     s+=t(1474,1482)+t(1489,1491)+t(1550,1556)+t(1558,1598)
     s+=t(1609,1623)+t(1633,1640)+t(1643,1706)+t(1710,1710).replace('} else if','if')+t(1711,1715)+'''
-        if(!latchTimer || !fenceTimer || !vsyncTimer)return false;
-        const int r=iceland_dpout_register(this,&dpoPrepCb,&dpoPlugCb);
-        if(r)return false;
+        if(!latchTimer || !fenceTimer || !vsyncTimer ||
+           iceland_dpout_register(this,&dpoPrepCb,&dpoPlugCb)){
+            // The superclass has already started. Detach alone would
+            // leave callback sources or a logical PM node on the workloop.
+            stop(provider);return false;
+        }
         // Lifetime is that of the independent connector, including while no
         // sink is present. A single DP head owns all subsequent re-plugs.
         retain();

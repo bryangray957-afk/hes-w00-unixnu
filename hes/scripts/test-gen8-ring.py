@@ -1,4 +1,5 @@
 """Exercise actual HES and Iceland command builders, with host-only I/O stubs."""
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from runpy import run_path
@@ -174,12 +175,12 @@ enum {kIOReturnSuccess,kIOReturnBadArgument,kIOReturnBusy,kIOReturnIOError,kIORe
     (tmp/'NativeAdrenoRing.h').write_text(src.replace('class NativeAdrenoRing final {','class NativeAdrenoRing final { public:'))
     (tmp/'test.cpp').write_text(main)
     san='-fsanitize=address,undefined'
-    sp.run(['clang',san,'-c',pm4/'AdrenoPM4.c','-o',tmp/'pm4.o'],check=True)
+    sp.run([os.environ.get('CC','clang'),san,'-c',pm4/'AdrenoPM4.c','-o',tmp/'pm4.o'],check=True)
     data=[]
     baseline=(root/'iceland/package/adreno840/NativeAdrenoRing.cpp').read_text()
     def run(source,hes):
         (tmp/'NativeAdrenoRing.cpp').write_text(source)
-        sp.run(['clang++','-std=c++17','-Wl,-dead_strip',san,f'-DHES={hes}','-I',tmp,'-I',driver,'-I',pm4,
+        sp.run([os.environ.get('CXX','clang++'),'-std=c++17',*(['-Wl,-dead_strip'] if os.uname().sysname=='Darwin' else ['-ffunction-sections','-fdata-sections','-Wl,--gc-sections']),san,f'-DHES={hes}','-I',tmp,'-I',driver,'-I',pm4,
                 tmp/'test.cpp',tmp/'pm4.o','-o',tmp/'test'],check=True)
         return sp.check_output([tmp/'test'])
     data.append(run(baseline,0))

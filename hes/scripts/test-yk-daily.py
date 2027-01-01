@@ -54,6 +54,20 @@ with tempfile.TemporaryDirectory(dir=build) as work:
     cfg, tree = read(current, Path(work))
     assert cfg['boot'] == ref['boot'] == dict(default='xnu', timeout=1)
     entry, = [e for e in cfg['entry'] if e['id']=='xnu']
+    import hes_hygiene
+    trace=hes_hygiene.tracing()
+    hes_hygiene.verify_tree(entry['args'].split(),tree,os.getenv('HES_EDGE_INPUT')=='1',trace)
+    # Normalize only the known reference's obsolete timing flags before
+    # comparing the rest of the entry exactly, including ordering.
+    old_entry,=[e for e in ref['entry'] if e['id']=='xnu']
+    reference=old_entry['args'].split()
+    assert reference.count('validation_disables=0x11040')==1
+    reference[reference.index('validation_disables=0x11040')]=hes_hygiene.mask(trace)
+    if not trace:
+        for token in ('hes-preempt-trace=1','hes-irq-trace=1','ml-timeout-interrupt-masked-b=8000000000'):
+            assert reference.count(token)==1
+            reference.remove(token)
+    old_entry['args']=' '.join(reference)
     video = os.getenv('HES_VIDEO')=='1'
     assert [arg for arg in entry['args'].split() if arg.startswith('hesvideo=')]==(['hesvideo=1'] if video else [])
     if video:
@@ -80,9 +94,10 @@ with tempfile.TemporaryDirectory(dir=build) as work:
         assert tree['defaults',]['kern.maxvnodes']==struct.pack('<I',65536)
         if os.getenv('HES_EDGE_INPUT')=='1':
             assert args.count('smp=1')==1 and not any(a.startswith('armcpu-edge=') for a in args)
-            assert args.count('hes-preempt-trace=1')==1
-            args.remove('hes-preempt-trace=1')
-            assert tree['defaults',]['hes-preempt-trace']==struct.pack('<I',1)
+            if trace:
+                assert args.count('hes-preempt-trace=1')==1
+                args.remove('hes-preempt-trace=1')
+                assert tree['defaults',]['hes-preempt-trace']==struct.pack('<I',1)
             args.insert(args.index('armcpu-spi-ipi=1'),'armcpu-edge=1')
             if os.getenv('HES_C4')=='1':
                 args.remove('armcpu-spi-ipi=1')
@@ -115,7 +130,9 @@ with tempfile.TemporaryDirectory(dir=build) as work:
     assert cfg == ref, 'unexpected change to direct boot configuration'
     if os.getenv('HES_REUSE_M6')=='1':
         print('HES physical UART routing, exact bluetoothd selection and retirement args OK')
-    assert tree.keys() - orig.keys() == {('arm-io','wlan'), ('arm-io','bluetooth')}
+    added={('arm-io','wlan'), ('arm-io','bluetooth')}
+    if not trace:added.add(hes_hygiene.NODE)
+    assert tree.keys() - orig.keys() == added
     assert orig.keys() <= tree.keys()
     kept = tree['chosen',]['darwinboot-memory-outside-kept']
     assert kept == struct.pack('<4Q', 0xafd00000,0x70000,0xb0000000,0x8000000)

@@ -7,6 +7,7 @@ from hes_metal_submit import desktop_version
 if not __debug__: raise SystemExit('run without -O')
 root=Path(__file__).resolve().parents[2]
 os.chdir(root)
+shim_python=Path(os.environ.get('HES_SHIM_PYTHON',root/'private/shim-test/bin/python'))
 os.umask(0o077)
 build=Path(sys.argv[1]).resolve()
 paced=os.getenv('HES_M5_PACE')=='1'
@@ -315,13 +316,13 @@ assert sum((word&~31)==0xd53be040 for word in body)>=2,'missing UFS timer reads'
 print('Root publication, USB worker and compiled UFS read path verified',flush=True)
 print('XNU hardware page and segment alignment verified',page_size,flush=True)
 if page_size==16384:
-    subprocess.run([root/'private/shim-test/bin/python',root/'hes/scripts/test-fb16.py',kernel],check=True)
+    subprocess.run([shim_python,root/'hes/scripts/test-fb16.py',kernel],check=True)
 bootname='HES-E9-4K-OD-boot_a.img'
 args=tomllib.loads((work/'hes/board.toml').read_text())['payload']['kernel_args']
 desktop='smp=1' in args
 if desktop and page_size==4096 and os.getenv('HES_A840_ONLY')=='1':
     assert not any(x.partition('=')[0]=='kernel_stack_pages' for x in args)
-    subprocess.run([root/'private/shim-test/bin/python','-B',root/'hes/scripts/test-hes-stack.py',work],check=True)
+    subprocess.run([shim_python,'-B',root/'hes/scripts/test-hes-stack.py',work],check=True)
 if os.getenv('HES_ISOLATE_DEXT')=='1':
     assert [a for a in args if a.startswith('dk=')]==['dk=0x1001']
     print('DriverKit launch isolation verified')
@@ -337,7 +338,7 @@ if os.getenv('HES_QUIET_BOOT')=='1':
         assert all(name in symbols for name in ('_hesWideRead','_hesWideRelease','CanoeDispatch'))
         assert '_hes_timer_health' in symbols and b'MARK PMIC n=%u rc=%u retry=%u peak_ms=%u' in kernel.read_bytes()
     print(('Visible boot' if menu else 'Quiet boot')+' kernel args and timing counters verified')
-edge=tomllib.loads((work/'hes/board.toml').read_text())['device_tree']['source']=='device:dts/hes-edge.dts'
+edge=tomllib.loads((work/'hes/board.toml').read_text())['device_tree']['source'] in ('device:dts/hes-edge.dts','device:dts/hes-daily-edge.dts')
 assert edge==('_sched_edge_dispatch' in symbols),'Edge scheduler and board mismatch'
 assert not edge or desktop
 assert [a for a in args if a.partition('=')[0]=='armcpu-edge']==(['armcpu-edge=1'] if edge else [])
@@ -422,7 +423,7 @@ if hwsched:
             cooperative=os.getenv('HES_GMU_YIELD')=='1'
             assert ('_hes_gmu_yield_locked' in addresses)==cooperative
             single_poll=not cooperative and os.getenv('HES_BALDUR_DESKTOP')=='1' and os.getenv('HES_DAILY')=='1'
-            for symbol in ('_hesGmuMessageIrq','_hesGmuMessageAsserted'):
+            for symbol in ('_hesGmuMessageIrq','_hesGmuMessageState'):
                 assert (symbol in addresses)==single_poll,symbol
             if single_poll:
                 assert all(name in addresses for name in ('_armcpu_spi_attach','_armcpu_spi_claim','_armcpu_spi_mask'))
@@ -515,11 +516,9 @@ if desktop:
         assert [a for a in args if a.partition('=')[0]==flag.partition('=')[0]]==[flag],flag
     assert not any(a.partition('=')[0]=='data-reset' for a in args)
     if os.getenv('HES_UFS_WIDE')=='1' and os.getenv('HES_QUIET_BOOT')=='1':
-        for key in ('hes-irq-trace','hes-preempt-trace'):
-            dt_trace=key=='hes-preempt-trace' and os.getenv('HES_EDGE_INPUT')=='1'
-            assert [a for a in args if a.partition('=')[0]==key]==([key+'=1'] if not dt_trace and os.getenv('HES_APP_BASELINE')=='1' else [])
+        import hes_hygiene
+        hes_hygiene.verify(args,None,os.getenv('HES_EDGE_INPUT')=='1',hes_hygiene.tracing())
         assert [a for a in args if a.partition('=')[0]=='timebase-user']==['timebase-user=1']
-        assert [a for a in args if a.partition('=')[0]=='validation_disables']==['validation_disables=0x11040']
         assert [a for a in args if a.partition('=')[0]=='boot-payload-release']==['boot-payload-release=1']
         assert all(n in symbols for n in ('_ml_timebase_user_scaled','_native_gpu_addon_released'))
         assert all(n in symbols for n in ('_hes_preempt_first','_hes_preempt_slow'))
@@ -530,8 +529,9 @@ if desktop:
         assert not any(a.partition('=')[0] in ('interrupt-masked-debug-mode','sched_preemption_disable_debug_mode','wdt') for a in args)
         assert all(n in symbols for n in ('_hes_irq_peak','_hes_irq_slow'))
         assert b'hes-irq-trace\0' in kernel.read_bytes()
-        subprocess.run([root/'private/shim-test/bin/python','-B',root/'hes/scripts/test-hes-irq.py',kernel],check=True)
-        print('Desktop IRQ/preemption telemetry policy verified, watchdog and handler policy retained',flush=True)
+        subprocess.run([shim_python,'-B',root/'hes/scripts/test-hes-irq.py',kernel],check=True)
+        print('Desktop IRQ/preemption timing: '+('diagnostic hooks enabled' if hes_hygiene.tracing()
+              else 'daily guards enabled, optional PMC sampling off'),flush=True)
     if metal:
         assert not any(a.partition('=')[0]=='data-persist' for a in args)
         assert b'HES writable RAM Data ready' in kernel.read_bytes()
@@ -617,12 +617,10 @@ imgs={
 for name,(p,h) in imgs.items():
     assert digest(p)==h,name
     if not (release/name).exists():
-        # Prefer copy-on-write for the unchanged 96 MiB stock image. Keep
-        # separate inodes so an export cannot modify the rollback source.
-        if sys.platform=='darwin':
-            subprocess.run(['/bin/cp','-c','-n',p,release/name],check=True)
-        else:
-            with p.open('rb') as src,(release/name).open('xb') as dst:shutil.copyfileobj(src,dst)
+        # Do not follow a link or share a writable inode with the rollback file.
+        with p.open('rb') as src,(release/name).open('xb') as dst:
+            shutil.copyfileobj(src,dst,1<<20)
+    assert not (release/name).is_symlink() and not p.samefile(release/name)
     assert digest(release/name)==h
 stock=(release/'HES-original-boot_a.img').read_bytes()
 assert len(stock)==96*1024**2 and stock[:8]==b'ANDROID!'
@@ -874,7 +872,9 @@ with tempfile.TemporaryDirectory() as td:
             assert b'HESReadMeter' not in kernel.read_bytes()
         assert all(tag in kernel.read_bytes() for tag in (b'FIFOCFG', b'IDLEWAIT'))
         assert entry['args'].split().count('hes-fbmenu=1')==1
-        assert b'/Users/hes/.hes-fastboot-once' in kernel.read_bytes()
+        assert b'/Users/hes/.hes-fastboot-once' not in kernel.read_bytes()
+        assert b'/private/var/ngpu/bin/hes-fbmenu' in kernel.read_bytes()
+        assert b'hes_menu_destination' in kernel.read_bytes()
         assert b'MARK TAP flip=' in kernel.read_bytes()
         print('Verified desktop Fastboot request, kernel switch and HID-to-flip timing')
         print('Verified default Dock, manual scaling only and HD224 FIFO diagnostics')
@@ -1100,6 +1100,9 @@ with tempfile.TemporaryDirectory() as td:
         if high_panel:
             assert not paced and os.getenv('HES_QUEUED_SCANOUT')=='1'
             direct='(vsyncHz==120 || vsyncHz==165)'
+            if os.getenv('HES_DFPS')=='1':
+                direct='('+direct+' || vsyncHz==90 || vsyncHz==185 || vsyncHz==240 || (vsyncHz==60 && hes_dfps_slow()))'
+                assert generated.count(direct)==2
         retained=generated.index(f'hesCopyView.take(source,regionSync && {direct},validatedCount());')
         assert cpu < generated.index('cost.reused=source && source==hesCopyView.previous;',cpu) < \
             generated.index('hes_sync_fp16(source->',cpu) < generated.index('convertHalfRows(hesTarget',cpu) < \
@@ -1153,7 +1156,9 @@ with tempfile.TemporaryDirectory() as td:
         assert defaults[b'kern.maxvnodes']==struct.pack('<I',vnodes)
         assert not any(s.startswith('hes-idle-smp=') for s in args)
         assert defaults.get(b'hes-idle-smp')==(struct.pack('<I',1) if larger else None)
-        assert defaults.get(b'hes-preempt-trace')==(struct.pack('<I',1) if os.getenv('HES_EDGE_INPUT')=='1' else None)
+        import hes_hygiene
+        from hes_persona_adt import parse as parse_timing_adt
+        hes_hygiene.verify_tree(args,parse_timing_adt(adt),os.getenv('HES_EDGE_INPUT')=='1',hes_hygiene.tracing())
         if larger:assert b'hes-idle-smp\0' in kernel.read_bytes()
         print('Packed ADT /defaults/kern.maxvnodes =',vnodes,'coherent WFI',int(larger))
         if store_probe:
@@ -1197,6 +1202,10 @@ with tempfile.TemporaryDirectory() as td:
             else:
                 print('System QuartzCore pixel format and layer ROI retained in packed ADT')
     assert hashlib.sha384((work/'owner-set.bin').read_bytes()).digest() in adt
+    if os.getenv('HES_DAILY')=='1':
+        import hes_owner_check
+        from hes_persona_adt import parse as parse_owner_adt
+        print(hes_owner_check.verify(kernel.read_bytes(), parse_owner_adt(adt)['chosen',], (work/'owner-set.bin').read_bytes()))
     assert b'84581E99-85BE-4957-AC53-2947E887B3E4' in adt
     addon=t/'addon'
     addon.write_bytes(get(entry['path']+'.gpuaddon'))
@@ -1439,6 +1448,11 @@ with tempfile.TemporaryDirectory() as td:
         else:
             assert b'AUTH OK ' in kernel.read_bytes()
         assert b'HES LATE PANIC' in kernel.read_bytes() and '_hes_panic_sent' in symbols
+        assert b'hes-panic-fastboot' in kernel.read_bytes() and '_hes_panic_to_fastboot' in symbols
+        assert b'OD mkdir ' not in kernel.read_bytes()
+        if os.getenv('HES_ALB_DAILY')=='1':assert '_hes_gic_test223' not in symbols
+        for legacy in ('_hes_dma_sink243','_hes_event_target243','_hes_caller243','_hes_regs243','_hes_dma_record243'):
+            assert legacy not in symbols, legacy
         assert struct.unpack_from('<8sIIQ',get(entry['initrd'])) == (b'DBRDISK1',1,4096,1<<34)
         print('16 GiB writable sparse RAM Data path and nonpersistent boot arguments verified')
     # CodeDirectory.pageSize is log2(bytes). codesign -d omits it on some hosts.
@@ -1536,7 +1550,10 @@ with tempfile.TemporaryDirectory() as td:
                     panel_image=kernel.read_bytes()
                     assert b'HIGHBACK\0' in panel_image and b'MARK DPU CAD165 ' in panel_image
                     if os.getenv('HES_DFPS')=='1':
-                        assert {'_hes_dfps_rate','_hes_dfps_busy'}<=set(symbols.split())
+                        assert {'_hes_dfps_rate','_hes_dfps_busy','_hes_dfps_slow','_hes_dfps_status','_hes_dfps_request'}<=set(symbols.split())
+                        assert all(k in panel_image for k in (b'HESRefreshStatus',b'HESRefreshMode',b'HESRefreshKeep'))
+                        for hz in (60,90,120,165,185,240):
+                            assert f'unsigned hd{hz}[]' in (work/'display/HesRates.h').read_text()
                         assert 'const unsigned hz=hes_dfps_rate();' in generated
                         assert 'if(hz && !hes_dfps_busy() && hz!=vsyncHz)' in generated
                         assert all(tag in panel_image for tag in (b'DFPSOK\0',b'DFPSBACK\0',b'DFPSREST\0'))
@@ -1562,7 +1579,7 @@ with tempfile.TemporaryDirectory() as td:
         assert b'HES-Desktop-1200x1920' in kernel.read_bytes()
         print('Medium 1200x1920 desktop on physical 1440x2304 scanout linked')
     subprocess.run(['codesign','--verify','--strict',t/'extracted/bootshim/apfs_boot_util'],check=True)
-    original=Path('private/d105-work/system-trust.bin')
+    original=Path(os.environ.get('HES_SYSTEM_TRUST','private/d105-work/system-trust.bin'))
     assert digest(original)=='002db2e6ee9000c891bad43247bfa9c55ad6d3b2ee62e6c0b9e1965e78926da6'
     if os.getenv('HES_DAILY')=='1':
         hashes=sorted(hashes+hes_daily.code_hashes())
@@ -1573,26 +1590,26 @@ with tempfile.TemporaryDirectory() as td:
     print(chunks,'LZMA chunks, boot entry, args, OS kernel, RAM Data, root identity and trust cache OK',flush=True)
     (t/'private').mkdir()
     (t/'private/hes-d121').symlink_to(out,target_is_directory=True)
-    subprocess.run([root/'private/shim-test/bin/python',root/'hes/scripts/test-shim-d88.py'],cwd=t,env=dict(os.environ,HES_REV='121'),check=True)
+    subprocess.run([shim_python,root/'hes/scripts/test-shim-d88.py'],cwd=t,env=dict(os.environ,HES_REV='121'),check=True)
 subprocess.run([sys.executable,'hes/scripts/check-hes-e1.py',build],check=True)
 (release/'SHA256SUMS').write_text(''.join(f'{h}  {name}\n' for name,(_,h) in imgs.items()))
 subprocess.run(['shasum','-a','256','-c','SHA256SUMS'],cwd=release,check=True)
 if os.getenv('HES_HIGH_RAM')=='1':
     # The early translation tables can fit while KMEM claims overflow.
     # Replay both from the signed-off payload before publishing the report.
-    subprocess.run([root/'private/shim-test/bin/python','-B',root/'hes/scripts/test-high-ram.py',build],
+    subprocess.run([shim_python,'-B',root/'hes/scripts/test-high-ram.py',build],
                    check=True)
 if os.getenv('HES_S1_FOUR_READS')=='1':
-    subprocess.run([root/'private/shim-test/bin/python','-B',
+    subprocess.run([shim_python,'-B',
                     root/'hes/scripts/test-s1-revoke-linked.py',kernel],check=True)
 if os.getenv('HES_INTF_120')=='1':
-    subprocess.run([root/'private/shim-test/bin/python','-B',
+    subprocess.run([shim_python,'-B',
                     root/'hes/scripts/test-intf-linked.py',kernel],check=True)
 if os.getenv('HES_REGION_SYNC')=='1':
-    subprocess.run([root/'private/shim-test/bin/python','-B',
+    subprocess.run([shim_python,'-B',
                     root/'hes/scripts/test-frame-sync-linked.py',kernel],check=True)
 if os.getenv('HES_HID_SLOT_IDS')=='1':
-    subprocess.run([root/'private/shim-test/bin/python','-B',
+    subprocess.run([shim_python,'-B',
                     root/'hes/scripts/test-hid-ids-linked.py',kernel],check=True)
 if os.getenv('HES_YK_DAILY')=='1':
     print(f'Unsigned YkNyaZ daily test ({len(img)} bytes). Compare against the direct-boot reference before use.')

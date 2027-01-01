@@ -925,7 +925,11 @@ assert list(phases(capture([a, 'MARK DPU LOST 1 2 3', b]))) == [flow]
 assert list(phases(capture([a, '', b])[::2])) == [flow]
 assert list(phases(capture([a,b,b]))) == [flow,load]
 assert not list(phases(capture([b])))
-for i,value in enumerate(('0','1387','7','5a','1','2','3','4','65','65','1','65','65')):
+for hz in (60,90,120,165,185,240):
+    tokens=a.split()
+    tokens[6]=f'{hz:x}'
+    assert f'target_Hz={hz}' in next(phases(capture([' '.join(tokens),b])))
+for i,value in enumerate(('0','1387','7','5b','1','2','3','4','65','65','1','65','65')):
     tokens = a.split()
     tokens[3+i] = value
     assert not list(phases(capture([' '.join(tokens),b]))), (i,value)

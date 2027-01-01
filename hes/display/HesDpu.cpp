@@ -29,6 +29,10 @@ extern "C" void hes_dp_scanout_signal();
 #ifdef HES_DAILY
 #include "../package/HesDaily.h"
 #include "../daily/HesPanel.h"
+#ifdef HES_DFPS
+#include "HesRateControl.h"
+extern "C" int hes_compositor_hz;
+#endif
 static_assert(HesMaxLevel==hes::lastStep,"HES brightness levels");
 #include "../package/HesPon.h"
 #include <IOKit/IOWorkLoop.h>
@@ -577,8 +581,13 @@ static void program(unsigned address,bool half,bool change){
 }
 #ifdef HES_PANEL_CADENCE
 static Cadence cadence;
-// Assigned once during startup, before the first presenter is published.
+// Startup selection, then TE-confirmed transitions on the display loop.
 static unsigned cadenceHz=120;
+#ifdef HES_DFPS
+static uint64_t latchBudget();
+#elif defined(HES_FAST_PRESENT) || defined(HES_EDGE_PRESENT)
+static uint64_t latchBudget(){return timing::latchLimit(cadenceHz);}
+#endif
 #ifdef HES_GUARDED_SCANOUT
 static LatchPace hesPace;
 static TimerSlip hesSlip;
@@ -671,8 +680,12 @@ static void reportCadence(unsigned n,uint64_t submit){
     // uses either +0xa4 or +0xac. Preserve both counters for comparison.
     const auto base=gDpu.mdss.va+Dsi[0];
     const auto primary=frame(),alternate=rd(base,0xa4);
-    char line[96];
+    char line[112];
     snprintf(line,sizeof(line),cadenceHz==165?"MARK DPU CAD165 %x %x %x %x %x %x %x %x %x":
+        cadenceHz==240?"MARK DPU CAD240 %x %x %x %x %x %x %x %x %x":
+        cadenceHz==185?"MARK DPU CAD185 %x %x %x %x %x %x %x %x %x":
+        cadenceHz==90?"MARK DPU CAD90 %x %x %x %x %x %x %x %x %x":
+        cadenceHz==60?"MARK DPU CAD60 %x %x %x %x %x %x %x %x %x":
         "MARK DPU CAD %x %x %x %x %x %x %x %x %x",
         unsigned(now/1000000),primary,n,cadence.shortTE,cadence.longTE,cadence.otherTE,
         cadence.slow,unsigned(cadence.waiting/1000000),alternate);
@@ -875,7 +888,7 @@ static bool releasePrevious(){
         if(guard.first!=~0u && frame()!=guard.first)guard.first=~0u;
         do {
             const auto now=displayNowNs();
-            if(now<begin || now-begin>=50000000ull)break;
+            if(now<begin || now-begin>=latchBudget())break;
             IOSleep(1);
             result=guard.poll();
         }while(!result);
@@ -1013,15 +1026,47 @@ struct DfpsBus : HdBus {
         return daily.started && host.va && !daily.pending.bytes &&
             (timingOwnsPage || (!daily.retry && !daily.commandFailed &&
                                !daily.light.dirty && !daily.hasRequest())) &&
-            intf.owned() && intf.config()==refresh::single && !(read(8)&31u);
+            intf.owned() && intf.config()==refresh::single;
     }
 };
-static void dfpsRecord(const char *tag,unsigned a,unsigned b,unsigned c){log3(tag,a,b,c);}
+// The service thread reads only these scalars, never the mutable DCS
+// transaction. Count changes only after the panel passed both TE windows.
+static unsigned rateStats[6]={};
+static HesRateControl rateControl{};
+static void dfpsRecord(const char *tag,unsigned a,unsigned b,unsigned c){
+    if(!strcmp(tag,"DFPSOK")){
+        __atomic_add_fetch(rateStats+(b==60?1:2),1u,__ATOMIC_RELAXED);
+        __atomic_store_n(rateStats,b,__ATOMIC_RELEASE);
+    }else if(!strcmp(tag,"DFPSBACK")){
+        __atomic_store_n(rateStats+3,a,__ATOMIC_RELEASE);
+    }else if(!strcmp(tag,"DFPSREST")){
+        __atomic_add_fetch(rateStats+4,1u,__ATOMIC_RELAXED);
+        __atomic_store_n(rateStats,a,__ATOMIC_RELEASE);
+    }
+    log3(tag,a,b,c);
+}
 static void dfpsApply(unsigned hz){
+    if(!timing::active(hz))return;
+    cadenceHz=hz;
+    __atomic_store_n(&hes_compositor_hz,int(hz),__ATOMIC_RELEASE);
+    cadence.observing=cadence.fresh=false;
+#ifdef HES_GUARDED_SCANOUT
+    hesPace={};hesSlip.expected=0;
+#endif
+    if(!edge.disabled)edge.primed=false;
     __atomic_store_n(&panelHz,hz,__ATOMIC_RELEASE);
-    if(hz==120 || hz==165)cadenceHz=hz;
 }
 static hesdpu::dfps::Runner<DfpsBus,decltype(&dfpsRecord),decltype(&dfpsApply)> dfps{};
+static void stepRate(uint64_t ms,bool quiet){
+    DfpsBus link{};
+    rateControl.update(ms,daily.light.dark,dfps);
+    dfps.tick(link,ms,quiet,dfpsRecord,dfpsApply,rateControl.mode,daily.light.dark,rateControl.saved);
+    timingOwnsPage=dfps.ownsPage();
+    rateControl.update(ms,daily.light.dark,dfps);
+}
+static uint64_t latchBudget(){
+    return timing::latchLimit(dfps.confirmed()?cadenceHz:60u);
+}
 #endif
 #endif
 #endif
@@ -1030,6 +1075,9 @@ static hesdpu::dfps::Runner<DfpsBus,decltype(&dfpsRecord),decltype(&dfpsApply)> 
 extern "C" unsigned hes_daily_tick(){
     uint64_t ns=0;
     absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+#ifdef HES_DFPS
+    const bool wasDark=daily.light.dark;
+#endif
     daily.tick(ns/1000000ull);
 #ifdef HES_BLANK_PACE
     // Touch suppression starts before the DSI command is issued. Require
@@ -1063,19 +1111,18 @@ extern "C" unsigned hes_daily_tick(){
     const unsigned inputs=__atomic_load_n(&hes_diag_touch[2],__ATOMIC_RELAXED);
     const unsigned ws=__atomic_load_n(&hes_ws_submit_ok,__ATOMIC_RELAXED);
     auto &idle=idleRefresh;
-    if(!idle.activity || ms<idle.activity || busy || flips!=idle.serial ||
+    if(!idle.activity || ms<idle.activity || busy || (wasDark && !daily.light.dark) || flips!=idle.serial ||
        inputs!=idle.touch || ws!=idle.submits)idle.activity=ms;
     idle.touch=inputs;idle.serial=flips;idle.submits=ws;
     const bool quiet=idle.enabled && !busy && (hidden || ms-idle.activity>=idle.quietMs);
-    DfpsBus link{};
-    if(idle.enabled && daily.started && link.host.va && te==Dsi[0]+0x214){
-        dfps.tick(link,ms,quiet || daily.light.dark,dfpsRecord,dfpsApply);
-        timingOwnsPage=dfps.ownsPage();
-    }
-    publishQuiet(quiet && !dfps.busy() && dfps.current==60 && ms-idle.activity>=idle.quietMs);
+    if(idle.enabled && daily.started && daily.bus.host.va && te==Dsi[0]+0x214){
+        stepRate(ms,quiet);
+        if(!overlap.verified || edge.disabled)rateControl.off();
+    }else rateControl.off();
+    publishQuiet(quiet && dfps.confirmed() && dfps.current==60 && ms-idle.activity>=idle.quietMs);
     // Sample faster than TE only during confirmation. Key repeat has
     // its own deadline and the normal timer remains unchanged at idle.
-    if(dfps.writing || daily.urgent())return 1;
+    if(dfps.fast(ms) || daily.urgent())return 1;
     if(dfps.busy())return 2;
 #endif
 #endif
@@ -1090,7 +1137,8 @@ extern "C" void hes_daily_stop(){
 #endif
 #ifdef HES_DFPS
     DfpsBus link{};
-    dfps.stop(link,dfpsRecord);
+    rateControl.off();
+    dfps.stop(link,dfpsRecord,displayNowNs()/1000000ull);
     timingOwnsPage=dfps.ownsPage();
 #endif
     daily.stop();
@@ -1101,8 +1149,23 @@ extern "C" unsigned hes_hd224_rate(){return __atomic_load_n(&panelHz,__ATOMIC_AC
 #endif
 #ifdef HES_DFPS
 extern "C" unsigned hes_dfps_rate(){return hes_hd224_rate();}
-extern "C" unsigned hes_dfps_busy(){return dfps.busy()?1u:0u;}
-extern "C" unsigned hes_dfps_changes(){return dfps.changes;}
+extern "C" unsigned hes_dfps_busy(){return !dfps.confirmed()?1u:0u;}
+extern "C" uint64_t hes_dfps_status(){return rateControl.status();}
+extern "C" bool hes_dfps_request(uint64_t value,bool keep){
+    return keep?rateControl.keep(value):rateControl.post(value);
+}
+extern "C" unsigned hes_dfps_slow(){
+    // 60 Hz at boot can also mean that the high-rate probe failed.
+    return idleRefresh.enabled && dfps.high>60 && dfps.current==60 &&
+        dfps.changes && dfps.confirmed() && dfps.phase==decltype(dfps.phase)::Idle && !dfps.ownsPage() &&
+        overlap.verified && !edge.disabled && hes_hd224_rate()==60;
+}
+extern "C" unsigned hes_dfps_changes(){
+    return __atomic_load_n(rateStats+1,__ATOMIC_ACQUIRE)+__atomic_load_n(rateStats+2,__ATOMIC_ACQUIRE);
+}
+extern "C" void hes_dfps_snapshot(unsigned *out){
+    for(unsigned i=0;i<6;i++)out[i]=__atomic_load_n(rateStats+i,__ATOMIC_ACQUIRE);
+}
 #endif
 extern "C" void hes_dpu_start(uint64_t pa,unsigned w,unsigned h,unsigned stride){
     unsigned enabled=0;
@@ -1124,7 +1187,7 @@ extern "C" void hes_dpu_start(uint64_t pa,unsigned w,unsigned h,unsigned stride)
         const unsigned selected=hd224::select(bus);
 #endif
 #ifdef HES_INTF_120
-        if(timing::active(selected) && te==Dsi[0]+0x214 && enabled==3){
+        if(timing::high(selected) && te==Dsi[0]+0x214 && enabled==3){
             HdRefresh intf{};
             auto result=refresh::probe(intf,selected);
 #ifdef HES_HD224_165
@@ -1138,7 +1201,7 @@ extern "C" void hes_dpu_start(uint64_t pa,unsigned w,unsigned h,unsigned stride)
                 result=selected==120?refresh::probe(intf,120):refresh::Skipped;
             }
 #endif
-            if(timing::active(selected))cadenceHz=selected;
+            if(timing::high(selected))cadenceHz=selected;
 #ifdef HES_EDGE_PRESENT
             overlap.verified=result==refresh::Confirmed;
 #ifdef HES_IDLE_REFRESH
@@ -1152,6 +1215,8 @@ extern "C" void hes_dpu_start(uint64_t pa,unsigned w,unsigned h,unsigned stride)
         __atomic_store_n(&panelHz,selected,__ATOMIC_RELEASE);
 #ifdef HES_DFPS
         dfps.enable(selected);
+        timingOwnsPage=dfps.ownsPage();
+        __atomic_store_n(rateStats+5,dfps.enabled?selected:0,__ATOMIC_RELEASE);
 #endif
         if(bus.host.map)bus.host.map->release();
         log3("RATE",selected,0,0);
@@ -1177,9 +1242,9 @@ extern "C" void hes_dpu_start(uint64_t pa,unsigned w,unsigned h,unsigned stride)
 // armed on the display workloop. Leave non-165 and fallback paths alone.
 extern "C" void hes_dpu_arm_sync(uint64_t now,uint64_t interval){
 #if defined(HES_PANEL_CADENCE) && defined(HES_HD224_165)
-    if(!interval || cadenceHz!=165 || !gDpu.live || monitor || edge.disabled ||
+    if(!interval || cadenceHz<165 || !gDpu.live || monitor || edge.disabled ||
 #ifdef HES_DFPS
-       hes_hd224_rate()!=165 ||
+       !dfps.confirmed() || hes_hd224_rate()!=cadenceHz ||
 #endif
        te!=Dsi[0]+0x214 || !counter || !edge.cold(now,interval))return;
     edge.prime(rd(gDpu.mdss.va,te),now,interval);
@@ -1193,7 +1258,7 @@ extern "C" unsigned hes_dpu_sync(uint64_t now,uint64_t interval){
 #ifdef HES_DFPS
     // Stock DFPS switched the physical panel below the startup cadence:
     // the hardware TE-edge prediction is no longer valid until restored.
-    if(dfps.busy() || hes_hd224_rate()!=cadenceHz){countDpu(Software);return 0;}
+    if(!dfps.confirmed() || hes_hd224_rate()!=cadenceHz){countDpu(Software);return 0;}
 #endif
     if((!counter && !te) || edge.disabled){countDpu(Software);return 0;}
     const unsigned current=te?rd(gDpu.mdss.va,te):frame();
@@ -1257,7 +1322,7 @@ extern "C" unsigned hes_dpu_poll_us(){
         ++latch.edgeRetries;
         us=180;
     }else us=hesPace.delay(now,waiting,credits,cadenceHz);
-    if(cadenceHz==165)
+    if(cadenceHz>=165)
         us=hesSlip.arm(now,us,waiting && credits && hesPace.hi);
     if(us<1000){++latch.fastPolls;++paceShort;}
     else if(us>1000)++paceLong;
@@ -1277,7 +1342,7 @@ extern "C" int hes_dpu_poll(bool drain){
     int status=queued.latch.poll();
     if(!status){
         const auto now=displayNowNs();
-        if(now<queued.issued || now-queued.issued>=50000000ull)status=-1;
+        if(now<queued.issued || now-queued.issued>=latchBudget())status=-1;
         else if(!drain){
 #ifdef HES_EDGE_PRESENT
             // Never use a bare TE, timer expiry or a register write as a
@@ -1321,6 +1386,18 @@ extern "C" int hes_dpu_poll(bool drain){
 #ifdef HES_DAILY
     // A deferred brightness command is independent of GPU wake votes.
     if(ok && !drain && daily.retry)daily.afterLatch(displayNowNs()/1000000ull);
+#ifdef HES_DFPS
+    // Take the first idle DSI window on activity, after retiring the
+    // surface. Never start an idle downshift or preempt brightness here.
+    if(ok && !drain && idleRefresh.enabled && daily.started && !daily.light.dark &&
+       daily.bus.host.va && te==Dsi[0]+0x214 &&
+       (dfps.busy() || dfps.recovering() || dfps.current!=(rateControl.mode?rateControl.mode:dfps.high) ||
+        rateControl.ticket!=__atomic_load_n(&rateControl.posted,__ATOMIC_ACQUIRE))){
+        const auto ms=displayNowNs()/1000000ull;
+        idleRefresh.activity=ms;
+        stepRate(ms,false);
+    }
+#endif
 #endif
     return ok?1:-1;
 }

@@ -1,4 +1,5 @@
 """Inject allocation failures in the patched XNU UPL constructor and its callers."""
+import os
 from pathlib import Path
 import shutil,subprocess,tempfile
 
@@ -168,7 +169,7 @@ int main(void){
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'upl'
     for iosched in (0,1):
-        subprocess.run(['xcrun','clang','-std=gnu11',f'-DCONFIG_IOSCHED={iosched}',
+        subprocess.run([os.environ.get('CC','clang'),'-std=gnu11',f'-DCONFIG_IOSCHED={iosched}',
                         '-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
                         '-fno-sanitize-recover=all','-x','c','-','-o',exe],
                        text=True,input=code,check=True)

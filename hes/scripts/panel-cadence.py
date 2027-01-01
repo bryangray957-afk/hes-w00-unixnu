@@ -14,6 +14,14 @@ CAD = re.compile('MARK DPU CAD' + r' ([0-9a-f]{1,8})' * 9)
 IDLE = re.compile('MARK DPU IDLERATE' + r' ([0-9a-f]{1,8})' * 3)
 DFPS = re.compile('MARK DPU DFPS(OK|REST|BACK|WAKE)?' + r' ([0-9a-f]{1,8})' * 3)
 PANEL_RATES = (60,90,120,165,185,240)
+CAD_TAG = re.compile(r'MARK DPU CAD(60|90|120|165|185|240)? ')
+
+def cadence_line(msg):
+    """Legacy CAD is the 120 Hz format. Keep rates separate across snapshots."""
+    tag=CAD_TAG.match(msg)
+    if not tag:return None,msg
+    return int(tag[1] or 120),'MARK DPU CAD '+msg[tag.end():]
+
 PIPE = re.compile('MARK DPU PIPE' + r' ([0-9a-f]{1,8})' * 7)
 TAP = re.compile('MARK DPU TAP' + r' ([0-9a-f]{1,8})' * 6)
 CLICK_WAITS = re.compile('MARK DPU WAITS ([0-9a-f]{1,13})' + r' ([0-9a-f]{1,10})' * 6)
@@ -193,8 +201,7 @@ def quiet_windows(rows):
                 series.clear()
             if window:
                 series.append(window)
-        fast_cad=msg.startswith('MARK DPU CAD165 ')
-        if fast_cad:msg=msg.replace('CAD165 ','CAD ',1)
+        cad_hz,msg=cadence_line(msg)
         if not msg.startswith('MARK DPU CAD '):
             continue
         prev, windows, prior, series = prior, series, None, []
@@ -206,8 +213,8 @@ def quiet_windows(rows):
         if (not ms or not flips or slow > flips or wait > ms
                 or max(ac,a4) == 0xffffffff):
             continue
-        prior = values,fast_cad
-        if not prev or prev[1]!=fast_cad:
+        prior = values,cad_hz
+        if not prev or prev[1]!=cad_hz:
             continue
         prev=prev[0]
         delta = [x-y for x,y in zip(values,prev)]
@@ -332,8 +339,7 @@ def runtime(rows):
             continue
         if regs := INTF.fullmatch(msg):
             yield 'INTF1 readback +2b4/+04/+288 ' + '/'.join(regs.groups())
-        fast_cad=msg.startswith('MARK DPU CAD165 ')
-        if fast_cad:msg=msg.replace('CAD165 ','CAD ',1)
+        cad_hz,msg=cadence_line(msg)
         if not msg.startswith('MARK DPU CAD '):
             continue
         hit = CAD.fullmatch(msg)
@@ -345,8 +351,8 @@ def runtime(rows):
         if not ms or not flips or frames == 0xffffffff or slow > flips or wait > ms:
             prior = None
             continue
-        prev, prior = prior, (values,fast_cad)
-        if not prev or prev[1]!=fast_cad:
+        prev, prior = prior, (values,cad_hz)
+        if not prev or prev[1]!=cad_hz:
             continue
         prev=prev[0]
         dt, n, f, s, l, u, late, cost, extra = (x-y for x,y in zip(values,prev))
@@ -355,8 +361,9 @@ def runtime(rows):
             continue
         alternative = (f'{1000*extra/dt:.2f}' if 0 <= extra <= dt
                        and max(prev[8],aux) != 0xffffffff else 'n/a')
-        short_ms,limit=('6.06','12.12') if fast_cad else ('8.33','16.67')
-        yield (f'CAD ms={prev[0]}..{ms} observed_TE_intervals_{short_ms}/16.67/other_ms={s}/{l}/{u} '
+        short_ms,limit=f'{1000/cad_hz:.2f}',f'{2000/cad_hz:.2f}'
+        bins=f'{short_ms}/16.67/other_ms' if cad_hz!=60 else '16.67/reserved/other_ms'
+        yield (f'CAD ms={prev[0]}..{ms} observed_TE_intervals_{bins}={s}/{l}/{u} '
                f'INTF1_ac/s={1000*n/dt:.2f} INTF1_a4/s={alternative} '
                f'latches={f} latches/s={1000*f/dt:.2f} mean_program_to_confirm_ms~{cost/f:.2f} '
                f'confirm_ge{limit}ms={late}')
@@ -382,7 +389,7 @@ def flow_window(msg):
     dt=end-start
     # Endpoints and means are rounded down to ms and us, respectively.
     residual=dt*1000-n*(gap+wait+work+latch)
-    if (not start or not 4000<=dt<=4501 or not 8<=n<=4096 or hz not in (60,120,165)
+    if (not start or not 4000<=dt<=4501 or not 8<=n<=4096 or hz not in PANEL_RATES
             or n*1000>hz*dt+2*1000 or max(ready,deep,pairs,slow)>n or reuse>pairs
             or not -1000<=residual<=1000+4*n or slow*50>dt+1):
         return None
@@ -458,7 +465,7 @@ def hfi_detail(msg,done):
 
 def rate_hint(current,msg):
     # LOAD, RUN and ASYNC do not encode a refresh rate. Older captures
-    # never exceed 120 Hz. Raise that bound only with evidence of 165 Hz.
+    # never exceed 120 Hz. Use the last confirmed rate for newer builds.
     if switch := DFPS.fullmatch(msg):
         # Sending the request alone says nothing about the actual TE rate.
         a,b,c = (int(word,16) for word in switch.groups()[1:])
@@ -469,7 +476,8 @@ def rate_hint(current,msg):
         return {'MARK DPU RATE 3c 0 0':60,'MARK DPU RATE a5 0 0':165}.get(msg,120)
     if msg.startswith(('MARK DPU HERTZ ','MARK DPU RATEBACK ','MARK DPU HIGHBACK ')):return 120
     if msg=='MARK DPU AUTORESULT 2 80000001 a5':return 165
-    if msg.startswith('MARK DPU CAD165 ') and CAD.fullmatch(msg.replace('CAD165 ','CAD ',1)):return 165
+    hz,normalized=cadence_line(msg)
+    if hz and CAD.fullmatch(normalized):return hz
     if msg.startswith('MARK DPU FLOW ') and (window:=flow_window(msg)):return window[3]
     return current
 
@@ -988,7 +996,7 @@ def drag_fields(msg):
     # Endpoints come from the whole FLOW window. The denominator
     # includes only the intervals bracketed by recent HID motion.
     residual=us-n*(gap+wait+prep+confirm)
-    if (a and 4000<=b-a<=4501 and hz in (60,120,165) and 8<=n<=4096 and
+    if (a and 4000<=b-a<=4501 and hz in PANEL_RATES and 8<=n<=4096 and
             0<us<=(b-a+1)*1000 and n*1000<=hz*(b-a)+2000 and
             short+late<=n and late*20000<=us and bool(late)==(peak>=20000) and
             0<peak<=min(us,500000) and n*(peak+1)>=us and 0<=residual<4*n):
@@ -1067,7 +1075,7 @@ def click_fields(msg):
     up,hz,a,b,c,d,miss,us,x,y,z,w=v
     first=a+b+c+d
     worst=x+y+z+w
-    if (up and hz in (60,120,165) and 0<first and 0<worst and
+    if (up and hz in PANEL_RATES and 0<first and 0<worst and
             first+worst<=us<=250000 and us<=first+4+8*(worst+4) and
             miss<=8 and (worst>9996 if miss else worst<=10000) and us>=first+10000*miss):
         return v
@@ -1697,7 +1705,7 @@ def report(directory,*,matched=False,recent=False,idle=False,edge=False,pipeline
         if drag or clicks:
             for _,packet in rows:
                 m=re.fullmatch(r'MARK DPU CAHZ ([0-9a-f]{1,2})',(packet or {}).get('display_mark',''))
-                if m and (hz:=int(m[1],16)) in (60,120,165,240):
+                if m and (hz:=int(m[1],16)) in PANEL_RATES:
                     yield f'USB {entry} primary rate read Hz={hz} (notification clock)'
         if clicks:
             yield f'USB {entry} release and 8 subsequent intervals. Durations overlap. Frame 0 is the first new validation.'

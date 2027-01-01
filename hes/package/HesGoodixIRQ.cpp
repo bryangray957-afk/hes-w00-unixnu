@@ -12,7 +12,8 @@ IOInterruptEventSource *irq;
 IOTimerEventSource *watch;
 void releaseStale(OSObject *,IOTimerEventSource *timer){
     if(timer==watch && panel && panel->active){
-        panel->active=0;
+        panel->clearTracks();
+        panel->orientation.observe(nullptr,0);
         hes_touch_cancel();
     }
 }

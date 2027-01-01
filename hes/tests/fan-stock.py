@@ -27,7 +27,7 @@ for i,name in enumerate(('.rodata','.rodata.cst8','.rodata.cst16','.rodata.cst32
 calls={}
 for r in sec('.rela.text').iter_relocations():
     off=r['r_offset']
-    if not (0x13f0<=off<0x1b8c or 0x253c<=off<0x2718):continue
+    if not (0x13f0<=off<0x1b8c or 0x253c<=off<0x2920):continue
     s=sec('.symtab').get_symbol(r['r_info_sym'])
     op=r['r_info_type']
     pc=base+off
@@ -49,7 +49,14 @@ writes=[]
 def intercept(m,pc,size,_):
     cmd=calls[pc]
     r,v,n=[m.reg_read(reg) for reg in (a.UC_ARM64_REG_X1,a.UC_ARM64_REG_X2,a.UC_ARM64_REG_X3)]
-    if cmd=='regmap_write':writes.append((r,v))
+    if cmd in ('regmap_read','regmap_bulk_read'):
+        off=r-0xeb00
+        if cmd=='regmap_bulk_read':
+            assert off==0x44 and n==2
+            put(v,'H',25)
+        else:put(v,'I',{0x41:3,0x42:0x22,0x46:control}[off])
+        reads.append(off)
+    elif cmd=='regmap_write':writes.append((r,v))
     elif cmd=='regmap_bulk_write':
         assert n==2
         writes.append((r,int.from_bytes(m.mem_read(v,n),'little')))
@@ -93,6 +100,27 @@ for row in rows:
     assert actual==want,(key,actual,want)
 assert seen=={(st,pct) for st in (2,11,12,17) for pct in (0,*range(20,101))}
 print('HES stock ARM64 lpg_pwm_apply matched on 328 PWM sequences at 25 kHz')
+
+# Check what the original get_state actually considers enabled, independent
+# of the values written by apply(). No access to physical PWM registers.
+assert sec('.symtab').get_symbol_by_name('lpg_pwm_get_state')[0]['st_value']==0x271c
+for control in range(256):
+    m.mem_write(obj,bytes(0x10000))
+    chip,device,state,lpg,arr=[obj+i*256 for i in range(5)]
+    put(chip+0x98,'Q',lpg)
+    put(device+0x10,'I',3)
+    put(lpg+0x90,'Q',arr)
+    put(arr+3*0x68,'QIIII',lpg,0xeb00,0,0,11)
+    for reg,x in [(a.UC_ARM64_REG_SP,obj+0xf000),(a.UC_ARM64_REG_SP_EL0,obj+0x2000),
+                  (a.UC_ARM64_REG_LR,end),(a.UC_ARM64_REG_X0,chip),
+                  (a.UC_ARM64_REG_X1,device),(a.UC_ARM64_REG_X2,state)]:m.reg_write(reg,x)
+    reads=[]
+    m.emu_start(base+0x271c,end,count=10000)
+    assert m.reg_read(a.UC_ARM64_REG_PC)==end and m.reg_read(a.UC_ARM64_REG_X0)==0
+    assert reads==[0x41,0x42,0x44,0x46],reads
+    period,duty,polarity,on=struct.unpack('<QQIB',m.mem_read(state,21))
+    assert period>0 and 0<duty<period and not polarity and on==control>>7,(control,period,duty,polarity,on)
+print('HES .117 PWM-only 0x0b get_state: all 256 control bytes, 0xa4/0x80 enabled and 0x24/0 disabled')
 
 # Execute the actual APID selection block, with synthetic .117 MMIO
 # responses. Only the stock winner with AP write permission is usable.

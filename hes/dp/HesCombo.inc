@@ -6,7 +6,7 @@ static const uint8_t hes_com_regs[6]={QC_MODE,QC_SWRST,QC_PWRDN,QC_SWI,QC_TYPEC,
 static void hes_com_barrier(void)
 {
 #if defined(__aarch64__) && !defined(HES_DP_REPLAY)
-    __asm__ volatile("dsb st" ::: "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
 #else
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 #endif

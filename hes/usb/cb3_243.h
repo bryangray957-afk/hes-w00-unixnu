@@ -405,7 +405,10 @@ public:
         if(!armed)return halted() || stopError(2);
         if(b.d!=d || !owns() || !ring() || !current() || !b.deviceSession(false))
             return stopError(0xb);
-        if(!stopStep && halt())return true;
+        // A restart attempt may have failed a transient precondition
+        // before RUN_STOP was touched. Retry after the ownership checks
+        // above. Never replay a timed-out halt or a partial ring cleanup.
+        if((stopStep<=4 || (stopStep<=8 && halted())) && halt())return true;
         if(stopStep!=7)return false;
         // yRhQQY E6106307: a cable may leave the USB31 device in U3
         // indefinitely after RUN_STOP is already clear. Do one device
@@ -564,6 +567,7 @@ public:
 #endif
 #ifdef HES_USB_DUAL_ROLE
 #include "HesTypeC.h"
+#include "HesSetupReset.h"
 extern "C" unsigned hes_typec_state();
 extern "C" void hes_host_report();
 extern "C" void hes_device_link(unsigned);
@@ -604,15 +608,18 @@ struct ControlDeadline243 {
         return configured || addressed || (stage==10 && elapsed>=32000);
     }
     // Once the single silent restart has run, a late cable used to find
-    // the peripheral already stopped. Keep polling the empty ring only,
-    // never delay a posted TRB or extend an address/configuration lease.
+    // the peripheral already stopped. Sleep only on an empty ring with
+    // no TRB, or a verified, untouched SS SETUP waiting for its first host.
     // A reset before CONNECT_DONE can also leave this pristine queue in
     // stage 15. Repeated bus events cannot refill the attach allowance.
     unsigned attachMs(unsigned elapsed,unsigned tick,unsigned stage,bool rearmed,
-                      bool connected,unsigned trb,const Command163 &queue){
+                      bool connected,unsigned trb,const Command163 &queue,bool prearmed=false){
         constexpr unsigned allowance=300000;
+        if(prearmed){
+            if(stage!=10 || !rearmed || trb!=0xc23 || !queue.firstOut || !queue.waitingSetup())return 0;
+        }else if(trb || queue.firstOut)return 0;
         if(elapsed<256 || elapsed>=limit || attachWait>=allowance || connected ||
-           addressed || configured || trb || queue.firstOut || queue.error!=Command163::ok ||
+           addressed || configured || queue.error!=Command163::ok ||
            !((stage==10 && rearmed) || stage==15))return 0;
         unsigned ms=128-(tick&127);
         if(ms>4)ms=4;
@@ -640,7 +647,7 @@ struct ControlDeadline243 {
         return limit-elapsed<ms?limit-elapsed:ms;
     }
 };
-// A DISCONNECT or RESET with a SETUP already posted poisons the old queue.
+// A DISCONNECT or a RESET that cannot retain the idle SS SETUP poisons the queue.
 // A host can enumerate before the log reader starts. In that case not a
 // single vendor report has completed yet. Require an actual queue reset
 // and a successfully posted EP0 OUT before making a bounded new attempt.
@@ -654,11 +661,17 @@ inline bool interruptedSetup243(unsigned stage,unsigned event,unsigned delivered
 template<class Port,class Current,class Reset>
 unsigned restartStream243(unsigned stage,unsigned event,unsigned delivered,unsigned retries,
         Port &port,Current current,Reset reset,volatile uint32_t *ring,Trb162::Page &page,
-        unsigned firstOut=0,Command163::Error error=Command163::ok,bool idleAddress=false){
+        unsigned firstOut=0,Command163::Error error=Command163::ok,bool idleAddress=false,
+        bool prearmed=false){
     // On the very first RUN only, allow one reconnect after a silent
-    // timeout. No SETUP has been posted and the event ring must be empty.
+    // timeout. A prearmed SS SETUP is still owned by the controller:
+    // require its original address, size and flags until acknowledged halt.
     if(stage==10){
-        if(event || delivered || retries || page.ctrl || port.pending()!=0)return stage;
+        if(event || delivered || retries || port.pending()!=0)return stage;
+        if(prearmed){
+            if(!firstOut || error!=Command163::ok || page.lo!=Trb162::bus+64 ||
+               page.hi || page.size!=8 || __atomic_load_n(&page.ctrl,__ATOMIC_ACQUIRE)!=0xc23)return stage;
+        }else if(page.ctrl || firstOut)return stage;
     }else if(stage==0x41){
         // Host assigned an address but never configured the device. Allow
         // one fresh enumeration on the same verified DMA lease. No bulk
@@ -752,10 +765,10 @@ template<class Current> struct ControlPort243 {
         return false;
     }
     unsigned lastEvent=0,nextTick=0;
-    bool idleAddress=false;
+    bool idleAddress=false,idleSetup=false;
     unsigned run(volatile uint32_t *ring,Command163 &queue,bool rearmed=false){
         (void)rearmed;
-        idleAddress=false;
+        idleAddress=idleSetup=false;
         lastEvent=0;
         if(!port.halted() || !current() || d[456] || d[450] || (d[448]&0x3f8))return 1;
         // No more than one resource per control direction. Hold DCFG
@@ -786,8 +799,18 @@ template<class Current> struct ControlPort243 {
 #ifdef HES_USB_BULK
         BulkEngine<ControlPort243> bulk(*this,payload);
         ctrl.bulk.offered=bulk.capable();
+        // Make every exit, including a raw disconnect before UCSI, pass
+        // through the same bulk teardown while the CB3 lease is live.
+        auto serve=[&]()->unsigned{
 #endif
         if(!current() || d[456]!=3)return 9;
+#if defined(HES_USB_DUAL_ROLE) && defined(HES_JOINT_USB)
+        // Arm OUT before RUN_STOP on the SS path. CONNECT_DONE may already
+        // have a reset and the host's SETUP behind it in the same batch.
+        SetupReset enumeration;
+        if(!enumeration.prepare(*this,queue,requested))return 0x20+queue.error;
+        if(!current() || d[456]!=3 || !port.halted())return 9;
+#endif
         d[449]=(d[449]&~((15u<<5)|(1u<<19)))|0x80000000u;sync();
 #ifdef HES_USB_SSH
         struct CloseChannel {~CloseChannel(){hes_ssh_close();}} closeChannel;
@@ -803,7 +826,16 @@ template<class Current> struct ControlPort243 {
 #else
         unsigned limit=40000;
 #endif
+#if defined(HES_USB_BULK) && defined(HES_JOINT_USB)
+        ConfigTime clock;
+#endif
         for(unsigned elapsed=0;elapsed<limit;elapsed++){
+#if defined(HES_USB_BULK) && defined(HES_JOINT_USB)
+            if(deadline.configured){
+                elapsed=clock.elapsed(elapsed,hes_bulk_now_ms());
+                if(elapsed>=limit)break;
+            }
+#endif
             const unsigned tick=nextTick++;
 #ifdef HES_USB_DUAL_ROLE
             // Leave at a batch boundary. The caller still has to halt
@@ -831,8 +863,15 @@ template<class Current> struct ControlPort243 {
 #ifdef HES_JOINT_USB
 #ifdef HES_DAILY_ROUTES
                 if(!connected){
+                    bool prearmed=false;
+#ifdef HES_USB_DUAL_ROLE
+                    // Don't defer fallback on a known cable whose host never
+                    // answered. A late attach still gets the original budget.
+                    prearmed=requested && stage==10 && rearmed && !cable.bound &&
+                             queue.retainedSetup(transfer,false);
+#endif
                     const unsigned ms=deadline.attachMs(elapsed,tick,stage,rearmed,
-                                                        connected,transfer.ctrl,queue);
+                                                        connected,transfer.ctrl,queue,prearmed);
                     if(ms){
                         elapsed+=ms-1;
                         nextTick+=ms-1;
@@ -870,7 +909,23 @@ template<class Current> struct ControlPort243 {
                 if(w&1){
                     unsigned kind=(w>>8)&15;
                     if(kind<2){
+#if defined(HES_USB_DUAL_ROLE) && defined(HES_JOINT_USB)
+                        const bool retained=kind==1 && (!connected || ctrl.super()) &&
+                            !cable.changed(hes_typec_state(),connected) &&
+                            enumeration.retain(*this,queue,ctrl,w,deadline.configured,
+                                               ring,start+i+1,batch.words-i-1);
+                        if(requested && queue.firstOut){
+                            char resetNote[94];
+                            snprintf(resetNote,sizeof resetNote,
+                                "MARK DAILY USBRESET %u %u %u %u %u %u %u %u",
+                                kind,phase,queue.controlPhase(),unsigned(transfer.ctrl&1),
+                                ctrl.lastStandard,unsigned(retained),enumeration.count(),stage);
+                            hes_record(resetNote);
+                        }
+                        if(!retained && !queue.cancel())return 14;
+#else
                         if(!queue.cancel())return 14;
+#endif
 #ifdef HES_USB_SSH
                         hes_ssh_close();
 #endif
@@ -901,7 +956,11 @@ template<class Current> struct ControlPort243 {
 #else
                         if(connected || (d[451]&7)>1)return 16;
 #endif
+#if defined(HES_USB_DUAL_ROLE) && defined(HES_JOINT_USB)
+                        if(!enumeration.connect(*this,queue))return 0x20+queue.error;
+#else
                         if(!queue.connect(*this))return 0x20+queue.error;
+#endif
                         connected=true;stage=17;
 #if defined(HES_JOINT_USB) && defined(HES_DAILY_ROUTES) && defined(HES_SYSTEM_ROOT)
                         if(deadline.attachWait>=1000)hes_record("MARK USB LATE ATTACH");
@@ -1307,6 +1366,9 @@ template<class Current> struct ControlPort243 {
                 }
 #ifdef HES_JOINT_USB
                 deadline.observe(elapsed,ctrl.address,ctrl.config);
+#ifdef HES_USB_BULK
+                if(deadline.configured && !clock.armed)clock.elapsed(elapsed,hes_bulk_now_ms());
+#endif
 #ifdef HES_USB_DUAL_ROLE
                 unsigned nextPhase=ctrl.config?3u:ctrl.address?2u:1u;
 #ifdef HES_USB_BULK
@@ -1330,8 +1392,15 @@ template<class Current> struct ControlPort243 {
         }
 #if defined(HES_JOINT_USB) && defined(HES_USB_DUAL_ROLE)
         idleAddress=connected && !rearmed && deadline.approvalIdle(stage,ctrl,queue);
+        idleSetup=requested && stage==10 && !rearmed && !connected && !lastEvent &&
+                  !deadline.addressed && !deadline.configured && queue.retainedSetup(transfer,false);
 #endif
         return stage;
+#ifdef HES_USB_BULK
+        };
+        const unsigned result=serve();
+        return bulk.shutdown()?result:0x66;
+#endif
     }
 };
 }
@@ -1483,7 +1552,7 @@ template<class K> struct EarlyUsb243 {
                             if(changed)return false;
 #endif
                             return prepare(true)==0;
-                        },ring,page,queue.firstOut,queue.error,bus.idleAddress);
+                        },ring,page,queue.firstOut,queue.error,bus.idleAddress,bus.idleSetup);
 #ifdef HES_USB_DUAL_ROLE
                     if(changed)return 0x63u;
 #endif

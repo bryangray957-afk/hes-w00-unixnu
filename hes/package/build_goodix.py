@@ -44,7 +44,7 @@ def observe_reports(src):
     # next frame and would not count lifted slots in a mixed report.
     for old,extra in (
         ('extern "C" void native_hid_input_observed(unsigned,int);',
-         'extern "C" unsigned hes_hid_was_paired();\nextern "C" void hes_hid_report(unsigned,unsigned,unsigned,int,unsigned);'),
+         'extern "C" unsigned hes_hid_was_paired();\nextern "C" void hes_hid_idle_lift(unsigned);\nextern "C" void hes_hid_report(unsigned,unsigned,unsigned,int,unsigned);'),
         ('report[1+TOUCH_FINGERS*6]=(unsigned char)slot;',
          'const unsigned hesPaired=hes_hid_was_paired();'),
         ('native_hid_input_observed(6,result);',
@@ -69,10 +69,15 @@ def hid_source(src):
                    __atomic_load_n(&self->hasActiveSlots,__ATOMIC_ACQUIRE)))
                     self->timer->setTimeoutMS(1);
                 break;''')
+    once('if(!slot){self->lastSeq=before;self->touchRetry=false;return;}',
+         'if(!slot){self->lastSeq=before;self->touchRetry=false;hes_hid_idle_lift(before);return;}')
     once('        if(!self->hasEventDriverCached())return;',
         '''        if(!self->hasEventDriverCached()) {
+            const auto seq=__atomic_load_n(&native_touch_seq,__ATOMIC_ACQUIRE);
             self->touchRetry=__atomic_load_n(&native_touch_count,__ATOMIC_ACQUIRE) ||
                              __atomic_load_n(&self->hasActiveSlots,__ATOMIC_ACQUIRE);
+            if(!self->touchRetry && !(seq&1) &&
+               seq==__atomic_load_n(&native_touch_seq,__ATOMIC_ACQUIRE))hes_hid_idle_lift(seq);
             return;
         }''')
     # The HES producer already discards idle frames. A lift must enter the
@@ -84,7 +89,8 @@ def hid_source(src):
     mirror='__atomic_store_n(&self->hasActiveSlots,downCount>0?1u:0u,__ATOMIC_RELEASE);'
     once('        '+mirror+'\n','')
     commit='            self->lastSeq=before;\n            self->touchRetry=false;'
-    once(commit,commit+'\n            '+mirror)
+    once(commit,commit+'\n            '+mirror+
+         '\n            if(!downCount)hes_hid_idle_lift(before);')
     # A failed lift may have no following IRQ. Retry promptly while attached,
     # then back off so a detached or broken service cannot spin.
     if os.getenv('HES_RMY_TOUCH')!='1':

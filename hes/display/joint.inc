@@ -370,7 +370,8 @@ static unsigned jointStart(){
                            where!=hesusb::Role::PowerOnly))
                 return qmp.speedFailure();
         }
-        if(!roles.core.resetDevice())return board.fault?board.fault:0xe6080000;
+        if(!roles.core.resetPeripheral())return board.fault?board.fault:
+            (0xe6080100u|(roles.core.failure&255u));
         const auto active=hesusb::roleOf(hes_typec_state());
         if(active==hesusb::Role::Host || active==hesusb::Role::Display ||
            active==hesusb::Role::Detached)return 0;

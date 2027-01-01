@@ -50,7 +50,7 @@ bool observe(Bus &bus,unsigned config,unsigned phase,unsigned hz=120){
 
 template<class Bus>
 Result probe(Bus &bus,unsigned hz){
-    if(!timing::active(hz) || !bus.owned())return Skipped;
+    if(!timing::high(hz) || !bus.owned())return Skipped;
     if(bus.config()==single){
         if(hz==165)return observe(bus,single,1,hz) && observe(bus,single,2,hz)?Confirmed:Uncertain;
         return AlreadySingle;

@@ -131,11 +131,27 @@ int main(){
         assert(rx({4,14,4,1,5,32,0}).empty());
         assert(btTxResume(&b,sent) && !sent && a.aborted);
         begin(1,ex);tx(cmd);uptime+=1500;
-        assert(!btTxResume(&b,sent) && !sent && a.aborted);
+        assert(!btTxResume(&b,sent) && !sent);
+        observedBt.controllerDown();
+        assert(a.aborted==1 && !a.pending && !a.deferred && !a.credit && !a.ready);
+        begin(1,ex);tx(cmd);++session;
+        assert(btTxResume(&b,sent) && a.discard && a.pending && !sent);
+        assert(rx({4,14,4,0,5,32,0}).empty() && !a.pending && !a.credit);
+        uptime+=1501;
+        assert(btTxResume(&b,sent) && !sent && a.aborted==1 && !a.deferred);
+        // A guest that has already provided a successful address keeps
+        // it if a replacement fails. A rejected first write can recover.
+        for(bool prior:{false,true}){
+            begin(1,ex,prior);
+            tx({1,5,32,6,1,2,3,4,5,16});
+            assert(a.guestPending==1 && a.guestSet==prior && !a.needs(cmd.data(),cmd.size()));
+            Bytes rejected={4,14,4,1,5,32,12};
+            assert(rx(rejected)==rejected && !a.guestPending && a.guestSet==prior);
+            wire.clear();tx(cmd);assert(a.pending==!prior);
+        }
     }
-    // Match CEytWe. If the scan is not the first byte in the staged
-    // batch, leave the *entire* guest transaction uninterrupted, even
-    // for the tail of an ACL packet cut across two reads.
+    // A command after ACL/SCO/ISO or a credit-exempt packet is a real
+    // boundary even if part of the data crossed two tty writes.
     chunk=1024;
     for(bool ex:{false,true})for(const Bytes &prefix:{
         Bytes{2,1,0,6,0,1,12,32,2,1,1}, // ACL containing a scan lookalike
@@ -151,14 +167,7 @@ int main(){
             suffix.insert(suffix.end(),following.begin(),following.end());
             unsigned sent=0;
             assert(btTxSendFramed(&b,suffix.data(),suffix.size(),session,sent));
-            if(cut!=prefix.size()){
-                Bytes guest=prefix;
-                guest.insert(guest.end(),cmd.begin(),cmd.end());
-                guest.insert(guest.end(),following.begin(),following.end());
-                assert(wire==guest && !randomCalls && !observedBt.address.pending);
-                assert(sent==suffix.size()+(prefix[0]==1?cut:0));
-                continue;
-            }
+            assert(sent==prefix.size()+10-(prefix[0]==1 && cut!=prefix.size()?0:cut));
             assert(observedBt.address.pending && wire.size()==prefix.size()+10);
             assert(std::equal(prefix.begin(),prefix.end(),wire.begin()) && wire[prefix.size()+1]==5);
             assert(rx({4,14,4,1,5,32,0}).empty());
@@ -175,20 +184,49 @@ int main(){
     Bytes guest={1,5,32,6,1,2,3,4,5,20};
     guest.insert(guest.end(),legacy.begin(),legacy.end());
     tx(guest);
-    assert(wire==guest && !randomCalls && !observedBt.address.pending);
+    assert(wire.size()==10 && !randomCalls && observedBt.address.awaitSetup);
+    const Bytes guestAck={4,14,4,1,5,32,0};
+    assert(rx(guestAck)==guestAck);
+    unsigned sent=0;
+    assert(btTxResume(&b,sent) && wire==guest && !randomCalls && !observedBt.address.pending);
+    for(bool ex:{false,true})for(unsigned rc:{0u,12u}){
+        const Bytes &cmd=ex?ext:legacy;
+        const Bytes params=ex?Bytes{1,65,32,8,1,0,1,1,40,0,30,0}:Bytes{1,11,32,7,1,40,0,30,0,1,0};
+        Bytes both=params;
+        both.insert(both.end(),cmd.begin(),cmd.end());
+        const Bytes ack={4,14,4,1,params[1],32,uint8_t(rc)};
+        // Every split (including the exact command boundary) must yield
+        // the same bytes, same credit decisions and same real guest ACK.
+        for(chunk=1;chunk<=both.size();++chunk){
+            begin(0,ex);tx(both);
+            auto &a=observedBt.address;
+            assert(wire==params && !a.pending && a.deferred && a.awaitSetup);
+            assert(btTxResume(&b,sent) && !sent);
+            assert(rx(ack)==ack && !a.waitingParams);
+            wire.clear();assert(btTxResume(&b,sent));
+            if(!rc){
+                assert(a.pending && wire.size()==10 && sent==10 && wire[1]==5);
+                assert(rx(guestAck).empty());
+                wire.clear();assert(btTxResume(&b,sent));
+            }else assert(!randomCalls);
+            assert(wire==cmd && sent==cmd.size() && !a.pending && !a.deferred);
+        }
+        begin(0,ex);tx(both);++session;uptime+=2000;
+        assert(btTxResume(&b,sent) && !sent && !observedBt.address.deferred && wire==params);
+    }
     // Real H4 splits, an unrelated LE event mask, disabled inquiries
     // and the already-correct mask. Never add or swallow an HCI reply.
     for(chunk=1;chunk<=13;++chunk){
         begin(0);
         const Bytes mask={1,1,12,8,1,2,3,4,8,1,7,8};
         Bytes want=mask;want[4]=3;want[8]=10;want[9]=65;
-        tx(mask);assert(wire==want && observedBt.adjustedMasks==1);
+        tx(mask);assert(wire==mask && observedBt.adjustedMasks==0);
         Bytes ack={4,14,4,1,1,12,0};
-        assert(rx(ack)==ack && observedBt.formats==15);
+        assert(rx(ack)==ack && observedBt.formats==8);
         Bytes off=mask;off[4]=0;
         Bytes le=mask;le[2]=32;
         for(const auto &msg:{off,le,want}){
-            wire.clear();tx(msg);assert(wire==msg && observedBt.adjustedMasks==1);
+            wire.clear();tx(msg);assert(wire==msg && observedBt.adjustedMasks==0);
         }
     }
     puts("Hamilton scan address sequencing, mixed H4 batches, private completion isolation, credit, rejection, reset and reopen OK");

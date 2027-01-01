@@ -5,6 +5,9 @@ with tempfile.TemporaryDirectory() as name:
     work=Path(name)
     os.environ['HES_DAILY_WORK']=str(work)
     src=runpy.run_path('hes/daily/build.py')['bluetooth']()
+    assert src.count('armcpu_spi_attach(kBtIntid')==1
+    assert src.index('if (b->irqAttached)return 0;') < src.index('armcpu_spi_attach(kBtIntid')
+    assert 'return 10; // isolate' in src and 'btFailed(10)' not in src
     def part(a,b):
         start=src.index(a)
         return src[start:src.index(b,start)]
@@ -16,6 +19,10 @@ with tempfile.TemporaryDirectory() as name:
         src[src.index('extern "C" int hes_bt_private_ack('):])
     subprocess.run([sys.executable,'-B','hes/tests/bt-bridge.py',work],check=True)
     exe=work/'bt-health'
+    subprocess.run(['xcrun','clang++','-std=c++17','-O1','-Wall','-Wextra','-Werror',
+        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-Ihes/daily',
+        'hes/tests/bt-recovery.cpp','-o',exe],check=True)
+    subprocess.run([exe],check=True)
     subprocess.run(['xcrun','clang++','-std=c++17','-O1','-Wall','-Wextra','-Werror',
         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-Ihes/daily','-I'+str(work),
         'hes/tests/bt-health.cpp','-o',exe],check=True)

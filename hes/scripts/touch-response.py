@@ -155,7 +155,7 @@ def stationary(rows):
             point = tuple(map(int, m.groups()))
             if point[0] == last[4]+1 and max(point) < MISSING:
                 tap = point
-        if intervals and (m := panel['CAD'].fullmatch(msg)):
+        if intervals and (m := panel['CAD'].fullmatch(panel['cadence_line'](msg)[1])):
             ms, _, flips = (int(x, 16) for x in m.groups()[:3])
             if flips != last[4] or ms < last[0]:
                 yield from finish(ms if 0 <= ms-last[0] <= 15000 and last[4] < flips < MISSING else None)
@@ -285,8 +285,8 @@ def sparse(rows):
         last = event
         if not msg.startswith('MARK DPU CAD'):
             continue
-        high=msg.startswith('MARK DPU CAD165 ')
-        m = panel['CAD'].fullmatch(msg.replace('CAD165 ','CAD ',1) if high else msg)
+        hz,normalized=panel['cadence_line'](msg)
+        m = panel['CAD'].fullmatch(normalized)
         if not m:
             prior = None
             continue
@@ -295,8 +295,8 @@ def sparse(rows):
         if not ms or not flips or MISSING in (ac, a4) or slow > flips or wait > ms:
             prior = None
             continue
-        old, prior = prior, (point,high)
-        if old is None or old[1]!=high:
+        old, prior = prior, (point,hz)
+        if old is None or old[1]!=hz:
             continue
         old=old[0]
         diff = tuple(x-y for x, y in zip(point, old))

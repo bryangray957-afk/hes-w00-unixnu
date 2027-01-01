@@ -455,7 +455,10 @@ extern "C" int hes_dpu_poll(bool);
     if os.getenv('HES_HD224_165')=='1':
         if text.count('vsyncHz==120')!=2:
             raise ValueError('165 Hz requires both measured-rate paths')
-        text=text.replace('vsyncHz==120','(vsyncHz==120 || vsyncHz==165)')
+        allowed='(vsyncHz==120 || vsyncHz==165)'
+        if os.getenv('HES_DFPS')=='1':
+            allowed='('+allowed+' || vsyncHz==90 || vsyncHz==185 || vsyncHz==240 || (vsyncHz==60 && hes_dfps_slow()))'
+        text=text.replace('vsyncHz==120',allowed)
         # Publish only the primary's selected, validated notification rate.
         # The boot argument and the idle DSI transfer interval are unsuitable.
         text='extern "C" int hes_compositor_hz;\n'+text

@@ -11,6 +11,20 @@ struct Board {
     static inline Board *active;
     static void fence(){
         auto &b=*active;
+        // First sample after the PIPE uX control or UTMI mux takes
+        // effect. The firmware session remains withdrawn at this point.
+        const bool selected=b.board.ss?(b.d[176]&(1u<<27))!=0:(b.q[0x808/4]&0x109)==9;
+        if(selected){
+            if(b.mode==16)b.d[451]|=1u<<23;
+            if(b.mode==17)b.d[451]^=1u<<18;
+            if(b.mode==18)b.d[451]&=~(1u<<22);
+            if(b.mode==19)b.d[451]|=1u<<29;
+            if(b.mode==20)b.d[259]=4;
+            if(b.mode==21)b.d[456]=4;
+            if(b.mode==22)b.d[449]|=1u<<31;
+            if(b.mode==23)b.d[523]=0x10406;
+            if(b.mode==24)b.d[451]=~0u;
+        }
         if(b.mode==4 && (b.d[68]&1))b.d[68]&=~1u;
         if(b.mode==5 && (b.d[68]&1))b.q[0x810/4]^=8;
         if(b.mode==6 && (b.q[0x810/4]&0x100000))b.q[0x810/4]&=~0x100000;
@@ -26,7 +40,7 @@ struct Board {
         if(us==25 || us==1000){
             assert(b.mode>=9 && b.settles++<8);
             assert(us==(b.settles<=4?25u:1000u));
-            if(b.mode==9)b.mode=0;
+            if(b.mode==9 || b.mode==17)b.mode=0;
             if(b.mode==11)b.d[451]|=1u<<22;
             if(b.mode==12)b.d[256]=0x3000;
             if(b.mode==13)b.d[449]|=1u<<31;

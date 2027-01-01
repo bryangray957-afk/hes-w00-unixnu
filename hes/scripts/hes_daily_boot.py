@@ -43,6 +43,10 @@ def release(build, digest):
     require(digest + '  ' + IMAGE in (image.parent / 'SHA256SUMS').read_text().splitlines(),
             'Image missing from manifest')
     check_image(image, digest)
+    # Do not trust historical 'verified' text alone. s8D7On passed that
+    # self-consistency check but XNU rejected the missing volume roles.
+    import hes_owner_check
+    hes_owner_check.check_image(image)
     return image
 
 

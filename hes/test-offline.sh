@@ -3,7 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PYTHONDONTWRITEBYTECODE=1
-python_bin=${PYTHON:-python3}
+source hes/scripts/hes-toolchain.sh
+export CC CXX
+python_bin=$PYTHON
 case "${1:-}" in
     ""|--sources) ;;
     *) echo "Usage: bash hes/test-offline.sh [--sources]" >&2; exit 2 ;;
@@ -27,15 +29,20 @@ run() {
         "$python_bin" -B "$script"
     done
 }
+run hes/scripts/test-toolchain.py
+run hes/scripts/test-hes-sources.py
+"$CXX" -std=c++17 -O1 -Wall -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    hes/tests/video-recovery.cpp -o "$out/video-recovery"
+"$out/video-recovery"
 run hes/scripts/test-{boot-events,boot-log-sink,frame-report,login-display-report,od-report,ufs-boot-summary,watch190}.py
 run hes/scripts/test-{desktop-watchdog,present-report,clock-report,app-pressure}.py
 run hes/scripts/test-{hes-dpu,gen8-pipes,texture-events}.py hes/tests/touch_pair.py
-xcrun clang++ -std=c++17 -fsanitize=address,undefined hes/tests/touch.cpp -o "$out/touch"
+"$CXX" -std=c++17 -fsanitize=address,undefined hes/tests/touch.cpp -o "$out/touch"
 "$out/touch"
-xcrun clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+"$CXX" -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     hes/tests/hid_queue.cpp -o "$out/hid-queue"
 "$out/hid-queue"
-xcrun clang++ -std=c++17 -fsanitize=address,undefined -fno-sanitize-recover=all \
+"$CXX" -std=c++17 -fsanitize=address,undefined -fno-sanitize-recover=all \
     hes/scripts/test-source-sample.cpp -o "$out/source-sample"
 "$out/source-sample"
 run hes/ufs/test-canoe-{client,s1-stack,s1-diag,esi,worker,waits,parallel,depth,dispatch}.py
@@ -45,14 +52,14 @@ if [[ ${1:-} == --sources ]]; then
     run hes/scripts/test-hes-upl-alloc.py
     run hes/scripts/test-write-bands.py
     run hes/scripts/test-symbol-seed.py
-    xcrun clang++ -std=c++17 -Wall -Werror -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
+    "$CXX" -std=c++17 -Wall -Werror -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
         -Iupstream/drivers/GopFramebuffer hes/display/test-medium-scale.cpp -o "$out/medium-scale"
     "$out/medium-scale"
-    xcrun clang++ -std=c++17 -Wall -Werror -O2 -fsanitize=address,undefined -fno-sanitize-recover=all \
+    "$CXX" -std=c++17 -Wall -Werror -O2 -fsanitize=address,undefined -fno-sanitize-recover=all \
         -Iupstream/drivers/GopFramebuffer hes/display/test-area54.cpp -o "$out/area54"
     "$out/area54"
     PYTHONPATH=hes/display "$python_bin" -B -c 'import hd224,pathlib,sys;hd224.generate(pathlib.Path(sys.argv[1]))' "$out"
-    xcrun clang++ -std=c++17 -Wall -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    "$CXX" -std=c++17 -Wall -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
         -I"$out" hes/display/test-hd224.cpp -o "$out/hd224"
     "$out/hd224"
     for stability in 0 1 quiet drag track; do
@@ -61,14 +68,14 @@ if [[ ${1:-} == --sources ]]; then
         if [[ $stability != 0 ]]; then flags+=(-DHES_TOUCH_STABILITY=1); fi
         if [[ $stability == quiet || $stability == drag ]]; then flags+=(-DHES_TOUCH_QUIET_START=1); fi
         if [[ $stability == drag ]]; then flags+=(-DHES_DRAG_GUARD=1); fi
-        xcrun clang++ -std=c++17 -fsanitize=address,undefined -fno-sanitize-recover=all \
+        "$CXX" -std=c++17 -fsanitize=address,undefined -fno-sanitize-recover=all \
             -Iupstream/drivers/QcomGeniSpi ${flags[@]+"${flags[@]}"} hes/tests/goodix.cpp \
             hes/package/HesGoodix.cpp hes/package/HesThp.cpp -o "$out/goodix-$stability"
         "$out/goodix-$stability"
     done
-    xcrun clang++ -std=c++17 -fsanitize=address,undefined -fno-sanitize-recover=all -DHES_AFE_AUDIT=1 -Iupstream/drivers/QcomGeniSpi hes/tests/afe_audit.cpp hes/package/HesGoodix.cpp hes/package/HesThp.cpp -o "$out/afe"
+    "$CXX" -std=c++17 -fsanitize=address,undefined -fno-sanitize-recover=all -DHES_AFE_AUDIT=1 -Iupstream/drivers/QcomGeniSpi hes/tests/afe_audit.cpp hes/package/HesGoodix.cpp hes/package/HesThp.cpp -o "$out/afe"
     "$out/afe"
-    xcrun clang++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -DHES_AFE_PAIR=1 -DHES_TOUCH_STABILITY=1 -DHES_TOUCH_QUIET_START=1 -Iupstream/drivers/QcomGeniSpi hes/tests/afe_pair.cpp hes/package/HesGoodix.cpp hes/package/HesThp.cpp -o "$out/afe_pair"
+    "$CXX" -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -DHES_AFE_PAIR=1 -DHES_TOUCH_STABILITY=1 -DHES_TOUCH_QUIET_START=1 -Iupstream/drivers/QcomGeniSpi hes/tests/afe_pair.cpp hes/package/HesGoodix.cpp hes/package/HesThp.cpp -o "$out/afe_pair"
     "$out/afe_pair"
     run hes/tests/{gpi,touch_publish,touch_delivery}.py
     run hes/scripts/test-iceland-display.py hes/scripts/test-ws-activity.py

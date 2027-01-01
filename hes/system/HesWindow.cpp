@@ -589,6 +589,20 @@ IOReturn HesWindow::runRead(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nbl
         // Reuse both edges under the lock, keeping one contiguous DMA range.
         unsigned cached=0, cachedTail=0, firstHits=0;
         unsigned selected=0, ticket=0;
+        // Empty + a live stamp excludes the slot from background fills.
+        // The direct, loan, failed and retry paths all retire the same
+        // reservation. Never release a slot a different reader has reused.
+        auto releaseFill=[&](){
+            if(!ticket)return;
+            IOLockLock(cacheLock_);
+            auto &st=streams_[selected];
+            if(st.stamp==ticket && !st.count)st.stamp=0;
+            IOLockUnlock(cacheLock_);
+        };
+        struct FillGuard {
+            decltype(releaseFill) &finish;
+            ~FillGuard(){finish();}
+        } fillGuard{releaseFill};
         if(ahead_){
             unsigned victim=0, age=0, adjacent=streamCount_;
             for(unsigned k=0;k<streamCount_;k++){
@@ -704,7 +718,9 @@ IOReturn HesWindow::runRead(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nbl
             }
             if(!cached)st.count=0;
             st.next=index+pages;
-            ticket=st.stamp=++clock_;
+            if(!++clock_)++clock_; // zero denotes an unowned slot
+            st.stamp=clock_;
+            if(cached<pages)ticket=clock_;
         }
 #ifdef HES_UFS_WIDE
 #ifdef HES_ROOT_STAGE
@@ -793,9 +809,14 @@ IOReturn HesWindow::runRead(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nbl
                     }
                     if(!valid)__atomic_store_n(&integrityFailure,fault,__ATOMIC_RELAXED);
                     if(!delivered){status=kIOReturnIOError;break;}
-                    if(ahead_ && count!=pages){
+                    if(ticket){
                         IOLockLock(cacheLock_);
-                        if(streams_[selected].stamp==ticket)streams_[selected].next=index+count;
+                        auto &st=streams_[selected];
+                        if(st.stamp==ticket){
+                            st.next=index+count;
+                            st.stamp=0;
+                        }
+                        ticket=0;
                         IOLockUnlock(cacheLock_);
                     }
                     done+=UInt64(count)*4096;
@@ -979,6 +1000,7 @@ IOReturn HesWindow::runRead(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nbl
                 if(keep)memcpy(ahead_+selected*capacity_*4096,data,fetch*4096);
                 else st.stamp=0;
             }
+            ticket=0;
             IOLockUnlock(cacheLock_);
         }
         bool delivered=false;

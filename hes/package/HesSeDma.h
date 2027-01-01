@@ -8,8 +8,22 @@ namespace hes {
 // IOVAs from our QUP1 context. The GPI rings must be deallocated first.
 struct SeDma {
     bool enabled=false,halted=false;
-    static void publish(void *,void *,size_t){__atomic_thread_fence(__ATOMIC_SEQ_CST);}
-    static void consume(void *,void *,size_t){__atomic_thread_fence(__ATOMIC_ACQUIRE);}
+    // The QUP1 DMA window is uncached. Order stores before the doorbell
+    // and retire device writes before consuming the response on a CPU.
+    static void publish(void *,void *,size_t){
+#if defined(__aarch64__)
+        __asm__ volatile("dsb oshst" ::: "memory");
+#else
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+    }
+    static void consume(void *,void *,size_t){
+#if defined(__aarch64__)
+        __asm__ volatile("dsb oshld" ::: "memory");
+#else
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
+    }
     template<class IO> bool start(IO &io,geni_spi &spi,unsigned hz,unsigned level){
         if(enabled || halted || !io.data || !io.live() || io.engine.running ||
            io.engine.owned[0] || io.engine.owned[1] || io.engine.owned[2] ||

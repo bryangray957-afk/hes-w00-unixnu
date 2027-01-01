@@ -2,7 +2,6 @@
 import hashlib,json,os,subprocess,sys,tomllib
 from pathlib import Path
 os.umask(0o077)
-os.environ.setdefault("DEVELOPER_DIR","/Applications/Xcode.app/Contents/Developer")
 root=Path(__file__).resolve().parents[2]
 work=root/'private/d105-work'
 p=tomllib.loads((root/'upstream/profiles/os/macos-27.3-26C5035r/profile.toml').read_text())

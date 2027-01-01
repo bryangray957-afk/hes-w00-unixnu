@@ -9,7 +9,7 @@ img=Path(f'private/hes-d{rev}/decoded.img')
 def get(s):return subprocess.check_output(['mtype','-i',str(img),'::EFI/UniXNU/Payloads/kernel.macho'+s])
 b=get('')
 assert b == Path(f'private/d{rev}-work/kernel.macho').read_bytes()
-assert b'D49 FASTBOOT IN 10 S' in b and b'D49 FASTBOOT IN 30 S' not in b
+assert b'HES FASTBOOT IN 2 S' in b and b'hes-panic-fastboot' in b and b'D49 FASTBOOT IN ' not in b
 assert b'D50 CALL' in b and b'BT %02u' in b
 assert b'lockdown_mode_state_public\0' in b
 assert b'D53 PROC' in b and b'D58 CD' in b and b'D58 NO ACTIVE COPY' in b

@@ -48,5 +48,9 @@ bool switchBaud3200000(BtCtx *b){
     (void)uartRxDiscardMs(port,100);
     IOSleep(5);
     wr32(port,kGeniTxCfg,0u);
+    if(hesHciVersion(port))return true;
+    // A lost read-only version reply doesn't mean FC48 failed. Keep
+    // both UARTs at the newly selected speed and never replay FC48.
+    (void)uartRxDiscardMs(port,10);
     return hesHciVersion(port);
 }

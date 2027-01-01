@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // HES-W00 (SM8850P / Kaanapali) video RPMh + BCM power votes for the Iris VPU.
 // Derived from UniXNU-iceland package/power/IcelandWcnPower.cpp; the shared
-// APPS RSC DRV2 TCS0 mailbox is serialized by this module's own lock.
+// APPS RSC DRV2 TCS0 mailbox is serialized by HesRsc with touch and WCN.
 // Never zero mmcx.lvl/mxc.lvl/MM0/SH1/CN0 on release: MDSS scanout shares them.
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
@@ -9,6 +9,7 @@
 #include <IOKit/IOLocks.h>
 #include <stdint.h>
 #include <string.h>
+#include "../daily/HesRsc.h"
 
 extern "C" {
 #include "QcomRpmh.h"
@@ -21,7 +22,7 @@ namespace {
 constexpr uint64_t kCmdDbBase = 0x81c60000ULL;
 constexpr uint64_t kCmdDbSize = 0x00020000ULL;
 constexpr uint64_t kRscDrv    = 0x18920000ULL;
-constexpr uint32_t kRscTcs    = 0x0d00u;
+
 
 struct Win { IOMemoryMap *map = nullptr; volatile uint32_t *va = nullptr; };
 
@@ -40,6 +41,7 @@ void unmapWin(Win &w) {
 
 IOLock *gLock = nullptr;
 bool gVideoRailsUp = false;
+uint32_t gVideoMask = 0;
 
 IOLock *getLock() {
     IOLock *l = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE);
@@ -59,7 +61,7 @@ extern "C" int hes_video_rpmh_vote(uint32_t *outFoundMask) {
     if (!l) return -12;
     IOLockLock(l);
     if (gVideoRailsUp) {
-        if (outFoundMask) *outFoundMask = 7u;
+        if (outFoundMask) *outFoundMask = gVideoMask;
         IOLockUnlock(l);
         return 0;
     }
@@ -87,28 +89,13 @@ extern "C" int hes_video_rpmh_vote(uint32_t *outFoundMask) {
         return -12;
     }
 
-    const uint32_t drvId = rscW.va[0];
-    const QcomRscLayout layout = qcom_rsc_layout(drvId);
-    const unsigned tcs = 0;
-    const uint32_t tcsBit = 1u << tcs;
-    rscW.va[kRscTcs / 4] |= tcsBit;
-    __asm__ volatile("dsb sy" ::: "memory");
-
-    unsigned ackOk = 0, ackTo = 0;
-    auto sendActive = [&](uint32_t addr, uint32_t val) {
-        QcomRpmhWrite writes[16];
-        unsigned n = qcom_rpmh_active_request(&layout, tcs, &addr, &val, 1, writes, 16);
-        for (unsigned i = 0; i < n; ++i) rscW.va[(kRscTcs + writes[i].offset) / 4] = writes[i].value;
-        __asm__ volatile("dsb sy" ::: "memory");
-        bool acked = false;
-        for (unsigned u = 0; u < 200u; ++u) {
-            if (rscW.va[(kRscTcs + layout.irq_status) / 4] & tcsBit) { acked = true; break; }
-            IODelay(50);
-        }
-        if (acked) ackOk++; else ackTo++;
-        unsigned m = qcom_rpmh_finish(&layout, tcs, writes, 16);
-        for (unsigned i = 0; i < m; ++i) rscW.va[(kRscTcs + writes[i].offset) / 4] = writes[i].value;
-        __asm__ volatile("dsb sy" ::: "memory");
+    unsigned ackOk = 0, ackTo = 0, inherited = 0;
+    auto raise = [&](unsigned bit, uint32_t addr, uint32_t val, HesRscKind kind) {
+        if (ackTo) return;
+        const auto rc = hes_rsc_raise(rscW.va,addr,val,kind);
+        if (rc == HesRscResult::Satisfied) ++ackOk;
+        else if (rc == HesRscResult::Inherited) inherited |= bit;
+        else ++ackTo;
     };
 
     constexpr uint32_t kLevelNominal = 256u;
@@ -127,13 +114,23 @@ extern "C" int hes_video_rpmh_vote(uint32_t *outFoundMask) {
     if (!qcom_cmd_db_find(db, kCmdDbSize, "CN0", &cn0)) mask |= 16u;
     if (!qcom_cmd_db_find(db, kCmdDbSize, "MM0", &mm0)) mask |= 32u;
 
-    if (mask & 2u)  sendActive(mxc.address, mxcLvl);
-    if (mask & 1u)  sendActive(mmcx.address, mmcxLvl);
-    // Kaanapali video ICC path: qnm_video_v_cpu/mvp (MM1) -> qns_mem_noc_sf -> qnm_mnoc_sf (SH1) -> LLCC/DDR, plus CN0 (venus_cfg) & MM0.
-    if (mask & 16u) sendActive(cn0.address, (1u << 30) | (1u << 29) | 1u);
-    if (mask & 8u)  sendActive(sh1.address, (1u << 30) | (1u << 29) | 1u);
-    if (mask & 4u)  sendActive(mm1.address, (1u << 30) | (1u << 29) | 1u);
-    if (mask & 32u) sendActive(mm0.address, (1u << 30) | (1u << 29) | (0x400u << 14) | 0x400u);
+    // Never change shared resources if mandatory command-DB entries
+    // are absent. Only MM1 is exclusive to the video client.
+    if ((mask & 7u) == 7u) {
+        raise(2,mxc.address,mxcLvl,HesRscKind::Level);
+        raise(1,mmcx.address,mmcxLvl,HesRscKind::Level);
+        if (mask & 16u) raise(16,cn0.address,1,HesRscKind::EnableMask);
+        if (mask & 8u) raise(8,sh1.address,1,HesRscKind::EnableMask);
+        if (mask & 32u) raise(32,mm0.address,(0x400u << 14) | 0x400u,HesRscKind::Bandwidth);
+        if (!ackTo) {
+            const unsigned val=0x60000001u;
+            if (hes_rsc_vote(rscW.va,&mm1.address,&val,1)) ++ackOk;
+            else ++ackTo;
+        }
+    }
+    // No shared setting is acknowledged on the inherited path. The
+    // independent VideoCC power-domain and clock checks remain mandatory.
+    if (inherited) hes_video_log("[video-pwr] preserved inherited votes=0x%x\n",inherited);
     IOSleep(5);
 
     hes_video_log("[video-pwr] RPMh mask=0x%x mmcx=%x(%u) mxc=%x(%u) mm1=%x sh1=%x cn0=%x mm0=%x ack=(%u,%u)\n",
@@ -144,6 +141,8 @@ extern "C" int hes_video_rpmh_vote(uint32_t *outFoundMask) {
     IOFree(db, kCmdDbSize);
     if (outFoundMask) *outFoundMask = mask;
     if ((mask & 7u) == 7u && ackTo == 0u) {
+        gVideoMask = mask | (inherited << 16);
+        if (outFoundMask) *outFoundMask = gVideoMask;
         gVideoRailsUp = true;
         IOLockUnlock(l);
         return 0;
@@ -184,29 +183,7 @@ extern "C" int hes_video_rpmh_unvote(void) {
         return -12;
     }
 
-    const uint32_t drvId = rscW.va[0];
-    const QcomRscLayout layout = qcom_rsc_layout(drvId);
-    const unsigned tcs = 0;
-    const uint32_t tcsBit = 1u << tcs;
-    rscW.va[kRscTcs / 4] |= tcsBit;
-    __asm__ volatile("dsb sy" ::: "memory");
 
-    unsigned ackOk = 0, ackTo = 0;
-    auto sendActive = [&](uint32_t addr, uint32_t val) {
-        QcomRpmhWrite writes[16];
-        unsigned n = qcom_rpmh_active_request(&layout, tcs, &addr, &val, 1, writes, 16);
-        for (unsigned i = 0; i < n; ++i) rscW.va[(kRscTcs + writes[i].offset) / 4] = writes[i].value;
-        __asm__ volatile("dsb sy" ::: "memory");
-        bool acked = false;
-        for (unsigned u = 0; u < 200u; ++u) {
-            if (rscW.va[(kRscTcs + layout.irq_status) / 4] & tcsBit) { acked = true; break; }
-            IODelay(50);
-        }
-        if (acked) ackOk++; else ackTo++;
-        unsigned m = qcom_rpmh_finish(&layout, tcs, writes, 16);
-        for (unsigned i = 0; i < m; ++i) rscW.va[(kRscTcs + writes[i].offset) / 4] = writes[i].value;
-        __asm__ volatile("dsb sy" ::: "memory");
-    };
 
     // Release ONLY video-exclusive MM1 BCM (qnm_video_v_cpu/mvp).
     // CRITICAL: NEVER zero mmcx.lvl, mxc.lvl, MM0, SH1, or CN0 on APPS RSC DRV2!
@@ -214,11 +191,14 @@ extern "C" int hes_video_rpmh_unvote(void) {
     // zeroing them collapses the MDSS power domain and causes an immediate black screen!
     QcomRpmhResource mm1 = {};
     constexpr uint32_t kBcmZero = (1u << 30); // commit=1, valid=0, x=0, y=0
-    if (!qcom_cmd_db_find(db, kCmdDbSize, "MM1", &mm1)) sendActive(mm1.address, kBcmZero);
+    const bool released = !qcom_cmd_db_find(db, kCmdDbSize, "MM1", &mm1) &&
+        hes_rsc_vote(rscW.va, &mm1.address, &kBcmZero, 1);
 
     unmapWin(rscW);
     IOFree(db, kCmdDbSize);
+    // A failed release has unknown completion. The next vote must
+    // acquire an idle set and confirm the full request again.
     gVideoRailsUp = false;
     IOLockUnlock(l);
-    return (ackTo == 0u) ? 0 : -5;
+    return released ? 0 : -5;
 }

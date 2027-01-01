@@ -1,4 +1,6 @@
 #include "HesRgb.h"
+#include "HesSensorRoutes.h"
+#include "QcomQrtr.h"
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
@@ -65,6 +67,102 @@ static void discover(Controller &c,unsigned mode=0){
     assert(!c.waiting() && !c.pending.txn && !c.lit);
 }
 int main(){
+    // Valid zero ordinal, future fields and unrelated events. Neither
+    // unknown events nor an explicit NO_ERROR are an empty SUID update.
+    for(unsigned k=0;k<5;k++){
+        Payload outer,data,hw,unknown,flush,status;
+        qshpb_put_uint64(&hw.w,1,first+(k==1));
+        qshpb_put_uint64(&hw.w,3,application);
+        if(k==2)qshpb_put_uint64(&hw.w,3,application);
+        if(k==3)qshpb_put_uint64(&hw.w,4,34);
+        qshpb_put_uint64(&hw.w,38,99);
+        qshpb_put_uint64(&data.w,10,109);
+        data.add(1,hw);
+        outer.id(1,sensor);
+        outer.event(0x519,unknown);
+        qshpb_put_fixed32(&flush.w,1,0x404);
+        outer.add(2,flush);
+        if(k==4){
+            Payload failure;
+            qshpb_put_uint64(&failure.w,1,7);
+            outer.event(hes::sns::errorEvent,failure);
+        }
+        outer.event(ListId,data);
+        qshpb_put_uint64(&status.w,1,0);
+        outer.event(hes::sns::errorEvent,status);
+        Reply r{};uint8_t buffer[512];
+        assert(decode(buffer,outer.ind(buffer),r) && !r.lookup && r.list && r.error==(k!=0));
+        if(!k)assert(r.mask==1);
+        if(k==4)assert(r.eventError==7);
+    }
+    {
+        Controller ctl;discover(ctl,1);
+        assert(ctl.disabled && !ctl.retry(30049) && ctl.retry(30050));
+        auto a=ctl.step(30050,false);assert(a.op==Op::Registry);
+        ctl.reply(announcement(hes::motion::lookup,registryName),30051,endpoint(a.op));
+        auto b=ctl.step(30052,false);assert(b.op==Op::Lookup);
+        ctl.reply(announcement(hes::motion::lookup,name),30055,endpoint(b.op));
+        assert(ctl.step(30120,false).op==Op::List);
+        ctl.step(31130,false);
+        assert(!ctl.available && !ctl.request({HesRgbSolid,1,2,0},false));
+    }
+    for(unsigned wanted=2;wanted<=3;wanted++)for(unsigned k=0;k<wanted;k++)
+        for(unsigned fails=0;fails<4;fails++){
+            QcomQrtr q{};
+            q.local_count=1;
+            q.local[0].port=99;
+            unsigned attempts[3]={};
+            auto add=[&](unsigned p){
+                if(++attempts[p-port]<=fails && p-port==k)return false;
+                q.local[q.local_count++].port=p;
+                return true;
+            };
+            bool ok=hes::sensor::routes(q,port,wanted,add);
+            assert(ok==(fails<3) && q.local_count==1+(ok?wanted:0));
+            assert(q.local[0].port==99 && attempts[k]==(ok?fails+1:3));
+            for(unsigned i=0;i<wanted;i++)assert(q.local[i+1].port==(ok?port+i:0));
+            if(ok)assert(!hes::sensor::routes(q,port,wanted,add));
+            q.hello_received=1;
+            assert(!hes::sensor::routes(q,port,wanted,add));
+        }
+    {
+        Payload outer,event;
+        outer.id(1,hes::motion::lookup);
+        qshpb_put_bytes(&event.w,1,reinterpret_cast<const uint8_t *>(name),sizeof name);
+        const QshSuid other{333,222};
+        event.id(2,other);event.id(2,other);event.id(2,sensor);
+        outer.event(QSH_MSGID_SUID_EVENT,event);
+        Reply r{};uint8_t data[512];
+        assert(decode(data,outer.ind(data),r) && r.candidates.count==2);
+        for(unsigned how=0;how<4;how++){
+            Controller p;
+            p.registry=true;
+            assert(p.step(0,false).op==Op::Lookup);
+            p.reply(r,1,endpoint(Op::Lookup));
+            auto a=p.step(60,false);
+            assert(a.op==Op::List && hes::motion::same(a.id,other) && !p.available);
+            assert(!p.request({HesRgbSolid,1,0x443322,0},false));
+            auto late=lights(ListId,0);late.src=other;
+            if(how==1)complete(p,a,true,61);
+            if(how==2){auto wrong=lights(ListId,1);wrong.src=other;p.reply(wrong,61,port);}
+            auto b=p.step(800,false);
+            assert(b.op==Op::List && hes::motion::same(b.id,sensor));
+            p.reply(late,801,port);assert(!p.available && p.pending.txn==b.txn);
+            if(how==3){
+                p.step(1600,false);
+                assert(!p.confirmed && !p.available && !p.waiting());
+                assert(!p.retry(1700) && p.retry(33000));
+            }else{
+                p.reply(lights(ListId,0),802,port);
+                assert(p.available==HesRgbAll && p.confirmed==1);
+            }
+        }
+        for(unsigned n=0;n<7;n++)event.id(2,{n+1,33});
+        Payload overflow;
+        overflow.id(1,hes::motion::lookup);
+        overflow.event(QSH_MSGID_SUID_EVENT,event);
+        assert(!decode(data,overflow.ind(data),r));
+    }
     (void)announcement(sensor,name);
     (void)announcement(hes::motion::lookup,"accel");
     const HesRgbRequest all{HesRgbSolid,63,0x79ddea,0},effect{HesRgbRainbow,63,0,4};
@@ -218,9 +316,18 @@ int main(){
         assert(pkt.msg[sizeof name+3]==0x18 && pkt.msg[sizeof name+4]==1);
         pick.reply(r,3,endpoint(Op::Registry));
         assert(!pick.sawEmpty);
-        pick.reply(r,4,endpoint(Op::Lookup));
-        assert(pick.sawEmpty && !pick.available && !pick.step(5001,false).txn);
-        assert(!pick.step(5002,false).txn);
+        assert(!pick.available && !pick.step(5001,false).txn);
+        assert(!pick.step(5002,false).txn && !pick.pending.txn);
+        Payload noise,extra;
+        noise.id(1,hes::motion::lookup);noise.event(0x519,extra);
+        Reply none{};
+        assert(decode(data,noise.ind(data),none) && !none.lookup);
+        pick.reply(none,5220,endpoint(Op::Lookup));
+        assert(!pick.sawEmpty);
+        Controller missed=pick;
+        pick.reply(r,5299,endpoint(Op::Lookup));
+        assert(pick.sawEmpty && !pick.available);
+        assert(missed.step(5602,false).includeNonDefault);
         auto expanded=pick.step(5602,false);
         assert(expanded.op==Op::Lookup && expanded.includeNonDefault && pkt.encode(expanded));
         assert(pkt.msg[sizeof name+3]==0x18 && !pkt.msg[sizeof name+4]);

@@ -31,13 +31,14 @@ struct TypeC {
     enum Phase : unsigned { Idle, Discover, Get, Read, AckCC, ReadCC, AckCI, ReadCI };
     enum Command : unsigned { Status, PpmReset, Enable, Capability, Notify };
     enum Fault : unsigned { None, Deadline, Geometry, WriteReply, ReadReply, Version,
-                            Connector, Ack, InvalidStatus, Setup, Superseded };
+                            Connector, Ack, InvalidStatus, Setup, Superseded, NotQueued };
     static constexpr uint64_t notifications=kUcsiCmdEnableMin |
             (1ull<<30) | (1ull<<28) | (1ull<<27) | (1ull<<18);
     Phase phase;
     Command command;
     unsigned misses, lastCci, lastSize, lastRc, lastFailure, lastPhase, lastCommand, lastFault;
-    bool setupTried, configured, seenStatus, sentStatus, displayActive, stale;
+    bool setupTried, configured, seenStatus, sentStatus, displayActive, stale, resumeSetup;
+    unsigned queueRc, setupRetries;
     unsigned setupProgress() const {
         return unsigned(setupTried)|(unsigned(configured)<<1)|(unsigned(seenStatus)<<2);
     }
@@ -66,6 +67,7 @@ struct TypeC {
         misses=lastCci=lastSize=lastRc=lastFailure=lastPhase=lastCommand=lastFault=0;
         command=Status;
         setupTried=configured=seenStatus=sentStatus=displayActive=stale=false;
+        resumeSetup=false;queueRc=setupRetries=0;
         waiting=changed=again=haveStatus=connectChange=false;
     }
     void expire(uint64_t now){
@@ -76,9 +78,22 @@ struct TypeC {
     }
     void recover(uint64_t now,Fault fault){
         ++errors;
+        if(fault==Deadline && bytes){
+            lastSize=bytes;lastRc=queueRc;fault=NotQueued;
+        }
         lastPhase=phase;lastCommand=command;lastFault=fault;lastFailure=lastCci;
-        if(sentStatus && !seenStatus && misses<2 &&
-           (fault==Deadline || fault==InvalidStatus || fault==WriteReply || fault==Ack))++misses;
+        // Count a validated status transaction even if the transport never
+        // acquired a TX intent. Bad discovery frames alone cannot license
+        // a reset. Never send a second reset after an ambiguous completion.
+        if(command==Status && (sentStatus || phase==Get) && !seenStatus &&
+           misses<2 && fault!=Superseded && fault!=Geometry)++misses;
+        if(command==Enable || command==Capability || command==Notify){
+            // Rediscover and drain a late completion before restarting the
+            // notification sequence. A rejected capability is not retriable.
+            resumeSetup=fault!=Setup && setupRetries<2;
+            if(resumeSetup)++setupRetries;
+        }
+        queueRc=0;
         sentStatus=stale=false;
         command=Status;
         // After a lost write response rediscover CCI. Do not replay a write
@@ -93,6 +108,7 @@ struct TypeC {
         phase=Idle;
         if(haveStatus && !again){
             seenStatus=true;
+            resumeSetup=false;
             raw=staged;
             ucsi_apply_conn_status(&wire,raw);
             Role next=Role::Detached;
@@ -139,6 +155,8 @@ struct TypeC {
     }
     void sent(){
         if(phase==Get && command==Status)sentStatus=true;
+        if(phase==Get && (command==PpmReset || command==Enable))setupTried=true;
+        queueRc=0;
         bytes=0;waiting=true;
     }
     void begin(Command op,uint64_t now){
@@ -192,14 +210,17 @@ struct TypeC {
             // Clear an orphaned completion, without treating it as our data.
             stale=(cci&kUcsiCciCommandComplete)!=0;
             if(stale)phase=AckCC;
-            else if(v==0x210 && !setupTried && !seenStatus && !displayActive &&
-                    role==Role::Unknown && (misses>=2 || (cci&kUcsiCciResetComplete))){
+            else if(v==0x210 && !configured && !seenStatus && !displayActive &&
+                    role==Role::Unknown && (resumeSetup || (cci&kUcsiCciResetComplete) ||
+                                            (!setupTried && misses>=2))){
                 // Leave a functioning PPM alone. A remote already reporting
                 // reset complete can go directly to the basic notification
                 // handshake. Do not issue any additional resets this session.
-                setupTried=true;
+                const bool enable=resumeSetup || (cci&kUcsiCciResetComplete);
+                resumeSetup=false;
+                if(enable)setupTried=true;
                 changed=false;
-                begin(cci&kUcsiCciResetComplete?Enable:PpmReset,now);
+                begin(enable?Enable:PpmReset,now);
             }else begin(Status,now);
         }else if(phase==Read && command==PpmReset){
             if(cci&(kUcsiCciError|kUcsiCciNotSupported)){recover(now,Setup);return true;}

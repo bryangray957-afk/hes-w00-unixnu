@@ -16,6 +16,8 @@ struct DailyIO {
     hes::Light light{};
     hes::LightRamp ramp{};
     unsigned apid=0,release=0,failures=0,attempts=0;
+    unsigned keyFailures=0;
+    uint64_t reconnect=0;
     uint64_t due=0,keysDue=0,blockedAt=0,powerStart=0;
     unsigned fadeSteps=0,maxDelta=0,busy=0;
     bool started=false,online=false,sent=false,retry=false;
@@ -33,7 +35,8 @@ struct DailyIO {
 #endif
     }
     bool valid(unsigned i) const {
-        return (rd(ids.va,4*i)&0x80001fffu)==0x80000013u && !(rd(owners.va,4*i)&7);
+        const auto id=rd(ids.va,4*i);
+        return id!=~0u && (id&0x80001fffu)==0x80000013u && !(rd(owners.va,4*i)&7);
     }
     bool attach(){
         if(!mapMmio(core,0xc400000,4096) || (rd(core.va,0)>>28)!=8)return false;
@@ -120,7 +123,9 @@ struct DailyIO {
         }
         if(!light.dirty && fadeSteps)log3("FADE",fadeSteps,maxDelta,busy);
         if(!light.dirty || attempts>=8)log3("DBV",dbv,light.level,attempts);
-        attempts=failures=0;blockedAt=0;due=now+12;commandFailed=false;
+        const bool verifiedLit=light.dark && dbv;
+        attempts=failures=0;blockedAt=0;due=verifiedLit?now:now+12;commandFailed=false;
+        if(verifiedLit)retry=true;
     }
     void apply(uint64_t now,bool atLatch=false){
         retry=false;
@@ -133,6 +138,14 @@ struct DailyIO {
             // Retain FIFO ownership until it can safely be retired.
             if(result==hd224::Pending::Complete && level){
                 completeLevel(pending.dbv,now);
+                return;
+            }
+            if(result==hd224::Pending::Waiting && level && !pending.dbv &&
+               blankIssued && light.dark){
+                // The blank was actually issued. Do not manufacture a
+                // wake while a late DONE still owns the FIFO. Let an
+                // explicit power key supersede it at any time.
+                retry=unsigned(now-pending.since)<480;
                 return;
             }
             if(result==hd224::Pending::Failed){
@@ -221,9 +234,14 @@ struct DailyIO {
     bool hasRequest() const {
         return __atomic_load_n(&hes_panel_request,__ATOMIC_ACQUIRE);
     }
+    void dropDarkRequest(){
+        if(light.dark && hasRequest())
+            (void)__atomic_exchange_n(&hes_panel_request,0u,__ATOMIC_ACQ_REL);
+    }
     void afterLatch(uint64_t now){
         // Serialized with tick(). Only service work it already attempted.
         // A new slider, power or wake request goes through tick first.
+        dropDarkRequest();
         if(!started || !retry || commandFailed || now<due || hasRequest() ||
            !bus.host.va || !bus.owned() || (bus.read(8)&31u))return;
         apply(now,true);
@@ -233,7 +251,8 @@ struct DailyIO {
         // A busy DSI link can miss several 12 ms slots. Only retry a
         // deferred command here. Do not speed up key repeat or touch.
         if(now<keysDue){
-            if(!hasRequest())apply(now);
+            dropDarkRequest();
+            if(!hasRequest()){apply(now);publish();}
             return;
         }
         keysDue=now+12;
@@ -250,20 +269,31 @@ struct DailyIO {
             bus.runtime=true;
             bool ready=te==Dsi[0]+0x214 && !monitor && bus.open();
             log3("DAILY",ready,online,apid);
-            if(!online)detach();
+            if(!online){detach();reconnect=now+1000;}
             publish();
         }
         if(sent && (!release || !--release) && hes_send_buttons(0))sent=false;
+        if(!online && reconnect && now>=reconnect && hes_try_spmi()){
+            online=attach();
+            hes_leave_spmi();
+            if(!online){detach();reconnect=now+5000;}
+            else{keys={};keyFailures=0;reconnect=0;log3("KEYBACK",apid,0,0);}
+        }
         if(online && hes_try_spmi()){
             uint8_t v=0;
             const unsigned pin=rd(gpio.va,4);
-            bool read=pin!=~0u && valid(apid) && readPon((volatile uint32_t *)obs.va,0x10,v);
+            const bool owner=pin!=~0u && valid(apid);
+            bool denied=false;
+            const bool read=owner && readPon((volatile uint32_t *)obs.va,0x10,v,&denied);
             hes_leave_spmi();
-            if(!read){
-                log3("KEYSTOP",apid,pin,0);
-                detach();
+            if(read){
+                keyFailures=0;
+                request(keys.sample(hes::buttons(v,pin&1,true),now,light.dark),now);
+            }else if(!owner || denied || ++keyFailures>=4){
+                log3("KEYSTOP",apid,pin,denied?~0u:keyFailures);
+                detach();reconnect=now+(owner && !denied?1000:5000);
                 if(light.dark)request(hes::Wake,now);
-            }else request(keys.sample(hes::buttons(v,pin&1,true),now,light.dark),now);
+            }
         }
         unsigned cmd=__atomic_exchange_n(&hes_panel_request,0u,__ATOMIC_ACQ_REL);
         if(cmd && bus.host.va && !light.dark){

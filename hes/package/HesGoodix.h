@@ -35,6 +35,26 @@ struct Goodix {
         int32_t baseline[2][cols+rows]{};
         unsigned warm[2]{},paired=0,absent=0,localized=0,broad=0;
         bool local=false,wide=false;
+        unsigned bank=0,stable[2]{},relearned=0;
+        uint16_t samples[2][cols+rows]{};
+        void interrupt(){stable[0]=stable[1]=0;}
+        void reset(){warm[0]=warm[1]=0;interrupt();local=wide=false;}
+        // A stationary, non-uniform bias can lock out the common-mode
+        // recovery gate. Learn only after independent mutual quiet, and
+        // only on this bank. A real cluster or missing pair restarts it.
+        void follow(bool vacant){
+            if(!vacant){interrupt();return;}
+            auto &n=stable[bank];
+            if(warm[bank]<8 || (!local && !wide)){n=0;return;}
+            if(n<32){++n;return;}
+            for(unsigned k=0;k<cols+rows;k++){
+                int &v=baseline[bank][k];
+                const int d=int(samples[bank][k])*256-v;
+                constexpr int step=32*256;
+                v+=d>step?step:d< -step?-step:d;
+            }
+            ++relearned;
+        }
         bool update(const uint8_t *,bool);
     } selfCap{};
 #endif
@@ -170,7 +190,7 @@ struct Goodix {
     } wake{};
     void panelDark(bool dark){
         if(wake.dark==dark)return;
-        wake.dark=dark;wake.waiting=true;wake.interrupt();
+        wake.dark=dark;wake.waiting=true;wake.interrupt();selfCap.interrupt();
         guard.reset();clearTracks();
     }
 #endif
@@ -223,7 +243,7 @@ struct Goodix {
 #endif
         kind=matrixCount=0;
 #ifdef HES_AFE_PAIR
-        if(!retainReady)selfCap.warm[0]=selfCap.warm[1]=0;
+        if(!retainReady)selfCap.reset();else selfCap.interrupt();
 #endif
         if(!orientation.done)orientation={};
         bus.frameBytes=bus.frameAddress==alternateAddress?alternateInitial:initial;

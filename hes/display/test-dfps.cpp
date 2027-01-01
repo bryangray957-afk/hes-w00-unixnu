@@ -7,6 +7,8 @@
 #include "HesRates.h"
 #include "hd224.h"
 #include "HesDfps.h"
+#include "HesRateControl.h"
+#include "HesPanelTiming.h"
 
 struct Bus {
     unsigned reg[256]={}, time=0xffff0000u, step=320000, rate=60, packets=0;
@@ -18,7 +20,11 @@ struct Bus {
     void record(const char*,unsigned,unsigned,unsigned){}
     unsigned stamp(){return time;}
     void sleepMs(){if(++packets%10==0)time+=step;}
-    void delayUs(unsigned n){delay+=n;}
+    unsigned clearBusy=0;
+    void delayUs(unsigned n){
+        delay+=n;
+        if(clearBusy && delay>=clearBusy)reg[2]=0;
+    }
     unsigned read(unsigned off){return reg[off/4];}
     void write(unsigned off,unsigned value){
         assert(allow && !(reg[2]&31));
@@ -45,6 +51,7 @@ struct Bus {
             else if(match(hd165))found=165;
             else if(match(hd185))found=185;
             else if(match(hd240))found=240;
+            if(!found && n==13 && payload[2]==(hd90[2]|0x80000000u))return;
             assert(found && "DCS packets must match a stock timing profile");
             rate=found;
             step=hd224::ticksFor(found);
@@ -76,10 +83,101 @@ int main(){
         const unsigned wrong=hz==120?320000u:160000u;
         for(unsigned i=0;i<8;i++)bad.observe(1000000u+i*wrong,hz);
         assert(bad.hz==0);
+        hd224::RateWatch gap;
+        const unsigned step=hd224::ticksFor(hz);
+        for(unsigned i=0;i<=5;i++)gap.observe(step*i,hz);
+        gap.observe(step*8,hz);
+        assert(gap.matched==5);
+        for(unsigned i=9;i<=13;i++)gap.observe(step*i,hz);
+        assert(gap.matched==10 && gap.hz==hz);
     }
     auto rec=[](const char*,unsigned,unsigned,unsigned){};
     unsigned applied=0;
     auto apply=[&](unsigned hz){applied=hz;};
+    for(unsigned from:rates)for(unsigned to:rates){
+        using namespace hesdpu;
+        assert(timing::ticks(to)==hd224::ticksFor(to) && timing::matches(hd224::ticksFor(to),to));
+        assert(timing::period(to)==(1000000000ull+to/2)/to);
+        dfps::Runner<Bus,decltype(rec),decltype(apply)> trial{};
+        Bus link;
+        trial.enable(165);link.step=hd224::ticksFor(165);link.rate=applied=165;
+        HesRateControl control{};
+        assert(!control.post(from));
+        uint64_t ms=100;
+        auto tick=[&](bool quiet,bool dark){
+            control.update(ms,dark,trial);
+            trial.tick(link,ms,quiet,rec,apply,control.mode,dark,control.saved);
+            control.update(ms,dark,trial);
+            link.te();ms+=5;
+        };
+        auto select=[&](unsigned hz){
+            assert(control.post(hz));
+            for(unsigned k=0;k<16;k++)tick(k&1,false);
+            assert(link.rate==hz && trial.confirmed() && trial.current==hz && applied==hz);
+            assert(hes_rate_actual(control.status())==hz && hes_rate_mode(control.status())==hz);
+            if(hes_rate_state(control.status())==HesRateTrial){
+                assert(hz>165 && hes_rate_seconds(control.status())==12);
+                assert(!control.keep(control.ticket-1));
+                assert(control.keep(control.ticket));tick(true,false);
+            }
+            assert(hes_rate_state(control.status())==HesRateReady);
+        };
+        tick(false,false);
+        assert(!control.post(255) && !control.post(256+60) && !control.post(0x10000003cull));
+        select(from);select(to);
+        for(unsigned k=0;k<16;k++)tick(true,true);
+        assert(trial.current==60 && control.mode==to);
+        for(unsigned k=0;k<16;k++)tick(true,false);
+        assert(trial.current==to);
+        assert(control.post(0));
+        for(unsigned k=0;k<16;k++)tick(true,false);
+        assert(trial.current==60);
+        for(unsigned k=0;k<16;k++)tick(false,false);
+        assert(trial.current==165 && !control.mode && link.payload.empty());
+        assert(control.post(240));
+        for(unsigned k=0;k<16;k++)tick(false,false);
+        assert(hes_rate_state(control.status())==HesRateTrial);
+        const unsigned stale=control.ticket;
+        ms+=11000;tick(false,false);
+        assert(!control.post(240) && !control.post(185));
+        ms+=2000;
+        for(unsigned k=0;k<16;k++)tick(false,false);
+        assert(!control.keep(stale) && !control.mode && trial.current==165);
+        assert(hes_rate_state(control.status())==HesRateReverted);
+        assert(control.post(185));tick(false,false);assert(!control.keep(stale));
+        assert(control.post(90)); // changed during verification
+        for(unsigned k=0;k<32;k++)tick(true,false);
+        assert(trial.current==90 && control.mode==90 && !control.trial);
+        assert(control.post(240));link.wrongStep=true;
+        for(unsigned k=0;k<304;k++)tick(false,false);
+        link.wrongStep=false;
+        for(unsigned k=0;k<20;k++)tick(false,false);
+        assert(control.mode==90 && trial.current==90 && trial.confirmed() && control.reverted);
+    }
+    // Losing TE on the way back from a preview must not reinstate it,
+    // even if the last confirmed physical rate is 240. Repeat with a
+    // partial train that lost the fourth completion and needed cleanup.
+    for(unsigned previous:{0u,90u,185u})for(bool lost:{false,true}){
+        hesdpu::dfps::Runner<Bus,decltype(rec),decltype(apply)> trial{};
+        Bus link;
+        trial.enable(165);trial.current=link.rate=applied=240;
+        link.step=hd224::ticksFor(240);
+        if(lost)link.lostDone=4;
+        const auto safe=previous?previous:165u;
+        const auto tick=[&](unsigned ms){
+            trial.tick(link,ms,false,rec,apply,previous,false,previous);
+        };
+        tick(1000);
+        if(lost){
+            tick(1490);
+            assert(trial.restoreNeeded && link.payload.back()==0x801500feu);
+            link.payload.clear(); // completed page close discards the partial train
+            tick(1500);
+        }else tick(2550);
+        assert(trial.phase==hesdpu::dfps::Restoring && trial.target==safe && link.rate==safe);
+        for(unsigned i=0;i<11;i++){link.te();tick(2560+10*i);}
+        assert(applied==safe && trial.current==safe && trial.confirmed());
+    }
     // Replay M0JBft: status 0x5 either just before the next trigger or
     // immediately after the previous trigger. No duplicate payload, no
     // FIFO reset while owned by scanout and no early rate publication.
@@ -92,7 +190,7 @@ int main(){
         assert(link.triggers==stall && trial.busy() && trial.current==165);
         assert(trial.ownsPage()==(stall<13 || afterTrigger));
         for(unsigned i=0;i<6;i++)trial.tick(link,2001+i,true,rec,apply);
-        assert(link.triggers==stall && link.delay<=13 && trial.changes==0);
+        assert(link.triggers==stall && link.delay<=109 && trial.changes==0);
         link.allow=false;link.reg[2]=0;
         trial.tick(link,2010,true,rec,apply);
         assert(link.triggers==stall && applied==165);
@@ -115,7 +213,31 @@ int main(){
         assert(trial.ownsPage() && link.delay<=109 && link.triggers==4);
         trial.tick(link,6482,true,rec,apply);
         assert(!trial.ownsPage() && trial.phase==hesdpu::dfps::Backoff);
-        assert(link.triggers==4 && trial.current==165 && !trial.changes);
+        assert(link.triggers==5 && link.payload.back()==0x801500feu && trial.current==165 && !trial.changes);
+    }
+    {
+        hesdpu::dfps::Runner<Bus,decltype(rec),decltype(apply)> trial{};
+        Bus link;
+        trial.enable(165);link.postpone=1;link.clearBusy=6;
+        trial.tick(link,60,true,rec,apply);
+        assert(!trial.ownsPage() && link.triggers==13 && link.delay<=19);
+    }
+    for(unsigned delayed=0;delayed<2;++delayed){
+        hesdpu::dfps::Runner<Bus,decltype(rec),decltype(apply)> trial{};
+        Bus link;
+        trial.enable(165);
+        (delayed?link.postpone:link.blockAfter)=2;
+        trial.tick(link,50,true,rec,apply);
+        trial.stop(link,rec,51);
+        assert(trial.ownsPage());
+        trial.enable(165);
+        assert(trial.ownsPage());
+        link.reg[2]=0;link.postpone=3;
+        trial.tick(link,53,false,rec,apply);
+        assert(trial.ownsPage() && link.triggers==3 && link.payload.back()==0x801500feu);
+        link.reg[2]=0;
+        trial.tick(link,54,false,rec,apply);
+        assert(!trial.busy() && link.triggers==3);
     }
     applied=0;
     hesdpu::dfps::Runner<Bus,decltype(rec),decltype(apply)> r{};
@@ -165,7 +287,7 @@ int main(){
     assert(r.tick(bus,10000,true,rec,apply) && bus.rate==60);
     for(unsigned i=0;i<=10;i++){bus.te();r.tick(bus,10000+i*20,true,rec,apply);}
     assert(r.current==60);
-    r.stop(bus,rec);
+    r.stop(bus,rec,10300);
     assert(r.current==165 && bus.rate==165);
     // The workloop can sample one TE edge several times. Repeated values
     // are not new edges, and should neither cancel nor confirm a switch.

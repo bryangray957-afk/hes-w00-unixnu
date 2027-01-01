@@ -1,4 +1,5 @@
 """Exercise the two real completion wait paths with a controlled clock and IRQ."""
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import subprocess
@@ -178,6 +179,6 @@ int main(){
 '''
 for flags in ([],['-DHES_CQ_WAIT=1'],['-DHES_CQ_WAIT=2'],['-DHES_CQ_WAIT=3']):
   with TemporaryDirectory() as tmp:
-    subprocess.run(['xcrun','clang++','-std=c++17','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
                     *flags,'-I',str(here),'-x','c++','-','-o',tmp+'/t'],input=code,text=True,check=True)
     subprocess.run([tmp+'/t'],check=True)

@@ -13,7 +13,8 @@ struct HapticPort : GeniWire {
     static constexpr unsigned votes=0x23c00000u; // APCS 22..25 and 29
     IoWindow gcc,ahb,branch,sda,scl,reset[2];
     uint32_t granted=0,pads[2]={},rstCfg=0,rstVal=0;
-    unsigned acquired=0;
+    unsigned acquired=0,rstMask=0,serial=0;
+    uint32_t clockCfg=0;
     int resetting=-1;
     bool mapped(){
         return gcc.map(0x152000) && ahb.map(0x123000) && branch.map(0x1a9000) &&
@@ -22,20 +23,23 @@ struct HapticPort : GeniWire {
             reset[1].map(0xf100000+aw::resetPin(1)*4096) && regs.map(0x1a8c000,0x4000);
     }
     bool clock(){
-        const uint32_t before=gcc.read(0x18);
-        if(before==~0u)return false;
-        granted=votes&~before;
-        if(!gcc.update(0x18,granted,granted))return false;
+        if(!hes_gcc_update(gcc.base,0x18,votes,votes,&granted))return false;
         for(unsigned n=0;n<100;n++){
             const unsigned halt=ahb.read(0x548)|ahb.read(0x54c)|ahb.read(0x550)|ahb.read(0x564)|branch.read(0x3b8);
             if(!(halt>>31)){
-                // Only accept a settled, non-fractional XO source. Never
-                // change an unknown root clock or a live DMA bus.
-                return !(branch.read(0x3c8)&1u) && !(branch.read(0x3cc)&0x371eu);
+                if(branch.read(0x3c8)&1u)return false;
+                clockCfg=branch.read(0x3cc);
+                serial=aw::serialDiv(clockCfg,branch.read(0x3d0),branch.read(0x3d4));
+                return serial && !(branch.read(0x3c8)&1u) && branch.read(0x3cc)==clockCfg;
             }
             IODelay(10);
         }
         return false;
+    }
+    bool select(unsigned side){
+        if(!serial || (branch.read(0x3c8)&1u) || branch.read(0x3cc)!=clockCfg)return false;
+        const bool xo=(clockCfg&0x371fu)<=1;
+        return prepare(aw::address(side),xo?1000:400,xo?0:serial);
     }
     bool open(unsigned side,bool *defer=nullptr){
         if(side>1)return false;
@@ -49,19 +53,19 @@ struct HapticPort : GeniWire {
         acquired=1;
         if(!sda.update(0,aw::padMask,desired[0]))return false;
         acquired=2;
-        if(!scl.update(0,aw::padMask,desired[1]) || !prepare(aw::address(side),1000))return false;
+        if(!scl.update(0,aw::padMask,desired[1]) || !select(side))return false;
         return true;
     }
     bool enable(unsigned side){
         if(side>1 || resetting>=0)return false;
         auto &r=reset[side];
         rstCfg=r.read(0);rstVal=r.read(4);
-        if(rstCfg==~0u || rstVal==~0u || (rstCfg&0x3cu))return false;
-        // Check AP ownership even if another owner left the line high.
-        if((rstCfg&0x800u) && !(rstCfg&0x1000u))return false;
-        if((rstCfg&0x200u) && (rstVal&2u))return true;
+        uint32_t active=0;
+        if(rstVal==~0u || !aw::resetPad(side,rstCfg,rstMask,active))return false;
+        const bool owned=!(rstCfg&0x800u) || (rstCfg&0x1000u);
+        if(owned && !(rstCfg&0x3cu) && (rstCfg&0x200u) && (rstVal&2u))return true;
         resetting=int(side);
-        if(!r.update(4,2u,0) || !r.update(0,0x3ff,0x200))return false;
+        if(!r.update(4,2u,0) || !r.update(0,rstMask,active))return false;
         IOSleep(2);
         if(!r.update(4,2u,2u))return false;
         IOSleep(8);
@@ -71,7 +75,7 @@ struct HapticPort : GeniWire {
         if(resetting<0)return;
         auto &r=reset[resetting];
         r.update(4,2u,0);
-        r.update(0,0x3ff,rstCfg);
+        r.update(0,rstMask,rstCfg);
         r.update(4,2u,rstVal);
         resetting=-1;
     }
@@ -79,7 +83,7 @@ struct HapticPort : GeniWire {
         releaseReset();
         if(acquired==2)scl.update(0,aw::padMask,pads[1]);
         if(acquired)sda.update(0,aw::padMask,pads[0]);
-        if(granted)gcc.update(0x18,granted,0);
+        if(granted)hes_gcc_update(gcc.base,0x18,granted,0,nullptr);
         acquired=0;granted=0;ready=false;
     }
 };
@@ -89,6 +93,7 @@ struct Unit {
     uint64_t last[2];
 };
 Unit unit;
+unsigned workerStarted;
 constexpr unsigned cancel=255;
 void wake(){
     __atomic_add_fetch(&unit.ticket,1u,__ATOMIC_RELEASE);
@@ -106,7 +111,7 @@ bool identify(Motor &d){
     if(d.probe())return true;
     if(!d.readFailed())return false;
     IOSleep(3);
-    return d.b.idle() && d.b.prepare(aw::address(d.side),1000) && d.probe();
+    return d.b.idle() && d.b.select(d.side) && d.probe();
 }
 void hapticLog(const char *kind,unsigned side,unsigned stage,unsigned id,unsigned detail){
     char row[88];
@@ -125,7 +130,7 @@ bool click(HapticPort &bus,unsigned side,unsigned gain){
     if(!identify(d) || d.id!=unit.id[side])return fail(3,d.probeStatus);
     if(!d.load())return fail(4);
     if(cancelled(side))return true;
-    if(!d.start(uint8_t(gain)))return fail(5);
+    if(!d.start(d.gain(gain)))return fail(5);
     const uint64_t start=wireTimeUs();
     bool confirmed=false,io=true,aborted=false;
     uint8_t state=0;
@@ -147,7 +152,11 @@ bool click(HapticPort &bus,unsigned side,unsigned gain){
 }
 void work(void *,wait_result_t){
     HapticPort port{};
-    if(!port.mapped()){hes_record("MARK DAILY HAPTICERR 1 0 0");return;}
+    if(!port.mapped()){
+        hes_record("MARK DAILY HAPTICERR 1 0 0");
+        __atomic_store_n(&workerStarted,0u,__ATOMIC_RELEASE);
+        return;
+    }
     aw::ProbeSet probes{};
     unsigned present=0;
     bool first=true;
@@ -156,20 +165,29 @@ void work(void *,wait_result_t){
         if(first || __atomic_load_n(&unit.probe,__ATOMIC_ACQUIRE)==2){
             first=false;
             for(unsigned i=0;i<2;i++){
-                if(!probes.wanted(i) || __atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE))continue;
-                Motor d{port,i};
-                bool defer=false;
-                unsigned stage=!port.open(i,&defer)?1u:!port.enable(i)?2u:
-                    !identify(d)?2u+d.probeStatus:0u;
-                port.close();
-                probes.finish(i,defer);
-                if(!stage && !hes_haptic_hid(i))stage=9;
-                if(!stage){
+                if(__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE) || !probes.due(i))continue;
+                unsigned stage=0;
+                if(!probes.verified(i)){
+                    Motor d{port,i};
+                    bool defer=false;
+                    stage=!port.open(i,&defer)?1u:!port.enable(i)?2u:
+                        !identify(d)?2u+d.probeStatus:0u;
+                    port.close();
+                    if(stage){
+                        probes.finish(i,defer);
+                        hapticLog("PROBE",i,stage,d.id,probes.attempts[i]);
+                        continue;
+                    }
                     unit.id[i]=d.id;
+                    probes.identify(i);
+                }
+                if(!hes_haptic_hid(i))stage=9;
+                probes.publish(i,!stage);
+                if(!stage){
                     present|=1u<<i;
                     __atomic_store_n(&unit.present,present,__ATOMIC_RELEASE);
                 }
-                hapticLog("PROBE",i,stage,d.id,probes.attempts[i]);
+                hapticLog("PROBE",i,stage,unit.id[i],probes.attempts[i]);
             }
             // The existing service tick schedules retries. No polling or
             // sleeping in the path servicing an already attached side.
@@ -211,18 +229,21 @@ extern "C" bool hes_haptic_request(unsigned side,unsigned trigger,unsigned level
     return true;
 }
 extern "C" void hes_haptic_tick(unsigned second){
-    static bool started;
-    if(!started && second>=28 && !__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE)){
-        started=true;
+    if(second<28)return;
+    if(!__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE) &&
+       !__atomic_exchange_n(&workerStarted,1u,__ATOMIC_ACQ_REL)){
         thread_t t=nullptr;
         if(kernel_thread_start(work,nullptr,&t)==KERN_SUCCESS)thread_deallocate(t);
-        else hes_record("MARK DAILY HAPTICERR 3 0 0");
+        else{
+            __atomic_store_n(&workerStarted,0u,__ATOMIC_RELEASE);
+            hes_record("MARK DAILY HAPTICERR 3 0 0");
+        }
     }
-    else if(started && !__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE)){
+    else if(!__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE)){
         unsigned awaiting=1;
         if(__atomic_compare_exchange_n(&unit.probe,&awaiting,2u,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))wake();
     }
-    if(!started || second%30!=23)return;
+    if(!__atomic_load_n(&workerStarted,__ATOMIC_ACQUIRE) || second%30!=23)return;
     const auto val=[](unsigned *p){return __atomic_load_n(p,__ATOMIC_ACQUIRE);};
     const auto mask=val(&unit.present);
     char text[112];

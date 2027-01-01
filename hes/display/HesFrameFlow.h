@@ -161,7 +161,7 @@ struct HesFrameFlow {
         const bool longWait=interval>45000000 &&
             (interval>90000000 || elapsed<span/2 || blocked<span/2);
         const auto maxWork=queued && count>1 ? span*2 : span;
-        if((hz!=120 && hz!=165) || interval<(hz==165?9090909u:12500000u) || longWait ||
+        if((hz!=90 && hz!=120 && hz!=165 && hz!=185 && hz!=240) || interval<1500000000u/hz || longWait ||
            !count || count>4 || elapsed>maxWork || blocked>span*2 ||
            elapsed<span/5 || ns(elapsed)<4000000 || ns(blocked)<3000000){
             streak=0;
@@ -445,7 +445,7 @@ struct HesFrameFlow {
         const Pending p=pending;
         pending={};
         if(!seq || seq!=p.seq || !p.validated || p.validated>p.begin ||
-           p.begin>p.programmed || p.programmed>now || (p.hz!=60 && p.hz!=120 && p.hz!=165) ||
+           p.begin>p.programmed || p.programmed>now || (p.hz!=60 && p.hz!=90 && p.hz!=120 && p.hz!=165 && p.hz!=185 && p.hz!=240) ||
            !validatedCount || validatedCount>8){
             reset();return;
         }

@@ -67,8 +67,8 @@ def desktop_readback(candidate):
     if daily.boot_network():required.add('_hes_read_saved_wifi')
     if os.getenv('HES_VIDEO')=='1':
         required.update(('_hes_video_probe','_vt_paravirt_attach','_hes_video_routes',
-                         '_hes_video_bank','_qcom_iris_vpu_boot','_iris_media_stats'))
-        if b'MARK DAILY VIDEO ' not in kernel:
+                         '_hes_video_bank','_qcom_iris_vpu_boot','_iris_media_stats','_hes_iris_recovery'))
+        if b'MARK DAILY VIDEO ' not in kernel or b'MARK DAILY VTRECOVER ' not in kernel:
             raise ValueError('missing packed Iris telemetry')
         if os.getenv('HES_VIDEO_BOOT')=='1':
             import hes_video_seed
@@ -136,6 +136,8 @@ def audit(candidate):
         pack.write_bytes(img[0x102000:])
         fat=t/'payload.img'
         hes_lzma.decode(pack,fat)
+        import hes_owner_check
+        print('Verified HES boot binding.',hes_owner_check.check_fat(fat))
         digest=sha(fat)
         seed=t/'guest.dbr'
         with seed.open('xb') as out:

@@ -14,7 +14,7 @@ struct RoleCore {
     // a return to the Mac-facing SSP device controller.
     static constexpr unsigned hostMask=0x00030500u,ipg=7u<<21;
     static constexpr unsigned guctlSprs=1u<<17,gen1=1u<<10;
-    uint32_t saved[8]{};
+    uint32_t saved[9]{};
     unsigned g1Mask=0;
     bool changed=false,hostMode=false,resetHost=false;
     unsigned failure=0;
@@ -53,6 +53,21 @@ struct RoleCore {
         // A firmware-imposed Gen1 limit must not survive into an SSP
         // device connection either. Never touch this register on DP4.
         if(b.ss && (!b.link || !link.set(b,b.link+0x24/4,gen1,0)))return fail(20);
+        return true;
+    }
+    bool resetPeripheral(){
+        // H1yw8V E6080117: a new PIPE is not a change of USB role.
+        // We still own a stopped peripheral. DWC_usb31 uses DCTL.CSFTRST
+        // here, not the host handover's GCTL + USB2/USB3 PHY resets.
+        // Recheck the parked controls before touching the device block.
+        if(link.trained){
+            if(!b.parked || !b.ss || !b.comboOwned || hostMode || changed ||
+               !halted() || !b.idle(true) || !b.laneReady() ||
+               (b.q[0x810/4]&0x10100000u)!=0x10000000u ||
+               (b.q[Qmp::ssPresent]&(1u<<24)))return fail(22);
+        }
+        if(!resetDevice())return false;
+        link.trained=false;
         return true;
     }
     bool startPeripheral(){
@@ -112,6 +127,7 @@ struct RoleCore {
         saved[0]=d[68];saved[1]=d[71];saved[2]=d[128];saved[3]=d[176];
         saved[4]=q[0x810/4];saved[5]=q[Qmp::ssPresent];
         saved[6]=d[0x12c/4];saved[7]=b.ss ? b.link[0x24/4] : 0;
+        saved[8]=q[Qmp::select];
         const unsigned rev=d[0x1a0/4];
         // DWC_usb31 1.70a+ EL_23. Do not assume a revision from the SoC.
         g1Mask=hostMask|((rev>=0x3137302a && rev!=~0u)?ipg:0u);
@@ -122,11 +138,13 @@ struct RoleCore {
         // HES .117 is SuperSpeedPlus. Leave the link free to negotiate
         // Gen2x1, Gen1 or HS. Only touch LLUCTL while SS owns PIPE.
         if(!link.set(b,q+0x810/4,1u<<20,0) || !link.set(b,q+Qmp::ssPresent,1u<<24,0) ||
+           !link.set(b,q+Qmp::select,2,0) ||
            !resetRole() ||
            !link.set(b,d+128,0x140,0) || !link.set(b,d+176,0x08020000,0) ||
            !link.set(b,d+71,g1Mask,hostMask|((1u<<21)&g1Mask)) ||
            !link.set(b,d+0x12c/4,guctlSprs,guctlSprs) ||
            (b.ss && !link.set(b,b.link+0x24/4,gen1,0)))return fail(5);
+        link.trained=false;
         d[68]=(d[68]&~0x3000u)|0x1001;b.sync();
         hostMode=(d[68]&0x3000)==0x1000;
         if(!isHost())return fail(6);
@@ -156,6 +174,7 @@ struct RoleCore {
            (b.ss && !link.set(b,b.link+0x24/4,gen1,saved[7]&gen1)) ||
            !link.set(b,d+128,0x140,saved[2]&0x140) ||
            !link.set(b,d+176,0x08020000,saved[3]&0x08020000) ||
+           !link.set(b,q+Qmp::select,2,saved[8]&2) ||
            !link.set(b,q+0x810/4,1u<<20,saved[4]&(1u<<20)) ||
            !link.set(b,q+Qmp::ssPresent,1u<<24,saved[5]&(1u<<24)))return fail(15);
         b.sync();

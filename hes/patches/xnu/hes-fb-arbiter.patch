@@ -1,0 +1,152 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -358,27 +358,65 @@
+ 	       hes_fb_owned();
+ }
+ 
++int hes_try_spmi(void);
++void hes_leave_spmi(void);
++/* No allocations, sleeps or retries of a transaction in the final phase.
++ * Only acquiring the observer is retried. Keep all five mappings across
++ * a failed preflight, serialized by system_inshutdown. */
++static inline __attribute__((always_inline)) bool
++hes_fb_enter(void)
++{
++	for (unsigned n = 0; n < 16; ++n) {
++		if (hes_try_spmi()) {
++			return true;
++		}
++		for (unsigned i = 0; i < 128; ++i) {
++			__asm__ volatile("yield" ::: "memory");
++		}
++	}
++	return false;
++}
++
+ unsigned hes_fb_prepare(void);
+ unsigned
+ hes_fb_prepare(void)
+ {
+-	hes_fb_bus.core = hes_map_reg(0xc400000);
+-	hes_fb_bus.ids = (volatile uint32_t *)ml_io_map(0xc403000, 8192);
+-	hes_fb_bus.owners = (volatile uint32_t *)ml_io_map(0xc42a000, 8192);
+-	hes_fb_bus.obs = hes_map_reg(0xc4c0000 + HES_FB_ID * 32);
+-	hes_fb_bus.ch = hes_map_reg(0xc900000 + HES_FB_ID * 512);
++	hes_fb_bus.armed = false;
++	if (!hes_fb_bus.core) {
++		hes_fb_bus.core = hes_map_reg(0xc400000);
++	}
++	if (!hes_fb_bus.ids) {
++		hes_fb_bus.ids = (volatile uint32_t *)ml_io_map(0xc403000, 8192);
++	}
++	if (!hes_fb_bus.owners) {
++		hes_fb_bus.owners = (volatile uint32_t *)ml_io_map(0xc42a000, 8192);
++	}
++	if (!hes_fb_bus.obs) {
++		hes_fb_bus.obs = hes_map_reg(0xc4c0000 + HES_FB_ID * 32);
++	}
++	if (!hes_fb_bus.ch) {
++		hes_fb_bus.ch = hes_map_reg(0xc900000 + HES_FB_ID * 512);
++	}
+ 	if (!hes_fb_bus.core || !hes_fb_bus.ids || !hes_fb_bus.owners ||
+-	    !hes_fb_bus.obs || !hes_fb_bus.ch || !hes_fb_owned()) {
++	    !hes_fb_bus.obs || !hes_fb_bus.ch) {
+ 		return 1;
+ 	}
+-	for (unsigned i = 0; i < 2048; ++i) {
++	if (!hes_fb_enter()) {
++		return 6;
++	}
++	unsigned status = hes_fb_owned() ? 0u : 1u;
++	for (unsigned i = 0; !status && i < 2048; ++i) {
+ 		if (i != HES_FB_ID && (hes_fb_bus.ids[i] & 8191u) == 0x71 &&
+ 		    !(hes_fb_bus.owners[i] & 7u)) {
+-			return 2;
+-		}
+-	}
+-	if (!hes_fb_check(0)) {
+-		return 3;
++			status = 2;
++		}
++	}
++	if (!status && !hes_fb_check(0)) {
++		status = 3;
++	}
++	hes_leave_spmi();
++	if (status) {
++		return status;
+ 	}
+ 	register uint64_t fn __asm__("x0") = 0x8400000a;
+ 	register uint64_t reset __asm__("x1") = 0x84000009;
+@@ -400,16 +438,20 @@
+ 		return;
+ 	}
+ 	hes_fb_bus.armed = false;
+-	if (!hes_fb_check(0)) {
+-		return;
+-	}
+-	hes_fb_bus.ch[4] = 2u << 1;
+-	__asm__ volatile("dsb sy" ::: "memory");
+-	if (!hes_fb_owned()) {
+-		return;
+-	}
+-	hes_fb_bus.ch[0] = 0x48u << 4;
+-	if (!hes_fb_done(hes_fb_bus.ch) || !hes_fb_check(4)) {
++	if (!hes_fb_enter()) {
++		return;
++	}
++	bool done = false;
++	if (hes_fb_check(0)) {
++		hes_fb_bus.ch[4] = 2u << 1;
++		__asm__ volatile("dsb sy" ::: "memory");
++		if (hes_fb_owned()) {
++			hes_fb_bus.ch[0] = 0x48u << 4;
++			done = hes_fb_done(hes_fb_bus.ch) && hes_fb_check(4);
++		}
++	}
++	hes_leave_spmi();
++	if (!done) {
+ 		return;
+ 	}
+ 	/* Never retry or clear a potentially committed SDAM write. */
+--- a/bsd/kern/kern_shutdown.c
++++ b/bsd/kern/kern_shutdown.c
+@@ -262,6 +262,8 @@
+ 	       cc_cmp_safe(32, expected, received) == 0;
+ }
+ 
++static unsigned hes_usb_fb_started;
++
+ static void
+ hes_usb_fb_worker(void *arg __unused, wait_result_t result __unused)
+ {
+@@ -270,22 +272,27 @@
+ 	delay_for_interval(250, NSEC_PER_MSEC);
+ 	(void)hes_reboot_kernel(0, NULL, true);
+ 	hes_record("MARK FB USB ABORT");
++	/* A new request must complete a fresh EP0 exchange. Never retry
++	 * automatically or unlatch after shutdown is committed. */
++	if (!os_atomic_load(&system_inshutdown, acquire)) {
++		os_atomic_store(&hes_usb_fb_started, 0u, release);
++	}
+ 	(void)thread_terminate(current_thread());
+ }
+ 
+ void
+ hes_usb_fb_restart(uint64_t deadline)
+ {
+-	static unsigned started;
+ 	thread_t worker;
+ 	if (!deadline || mach_absolute_time() >= deadline || !hes_usb_fb_available() ||
+-	    !os_atomic_cmpxchg(&started, 0u, 1u, acq_rel)) {
++	    !os_atomic_cmpxchg(&hes_usb_fb_started, 0u, 1u, acq_rel)) {
+ 		return;
+ 	}
+ 	if (kernel_thread_start(hes_usb_fb_worker, NULL, &worker) == KERN_SUCCESS) {
+ 		thread_deallocate(worker);
+ 	} else {
+ 		hes_record("MARK FB USB THREAD FAILED");
++		os_atomic_store(&hes_usb_fb_started, 0u, release);
+ 	}
+ }
+ 

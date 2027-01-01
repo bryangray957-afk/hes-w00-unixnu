@@ -10,12 +10,12 @@ struct Port {
     uint8_t sub=12,tachSub=0x15;
     unsigned operations=0,fail=0,writes=0,pairs=0,reads=0,rotations=0;
     bool stuck=false,tracing=false;
-    uint8_t ctrlZero=0,ctrlOne=0;
+    uint8_t ctrlZero=0,ctrlOne=0,dutyCorrupt=0;
     int measured=7200;
     bool ok(Line pin){return good[pin] && ++operations!=fail;}
     bool transient=true;
     bool identify(Line pin){return ok(pin);}
-    bool mayRetry(Line pin)const{assert(pin>=Power && pin<Count);return transient;}
+    bool mayRetry(Line pin)const{assert(pin<Count);return transient;}
     unsigned subtype(Line line){assert(line==Lpg || line==Tach);return line==Lpg?sub:tachSub;}
     bool read(Line line,unsigned off,uint8_t &v){
         ++reads;
@@ -28,7 +28,7 @@ struct Port {
         if(!ok(line))return false;
         if(tracing)printf(" %u=%u",off,v);
         if(line==Power && v==128 && off==0x44){
-            assert(regs[Signal][0x44]==130 && (regs[Lpg][0x46]&0xdf)==0x84);
+            assert(regs[Signal][0x44]==130 && (regs[Lpg][0x46]&(sub==11?0xdb:0xff))==(sub==11?0x80:0xa4));
             assert((regs[Tach][0x40]&3)==0 && (regs[Tach][0x46]&128));
         }
         if(line==Lamp)assert(off!=0x44 || (v&0x8f)==128);
@@ -45,11 +45,14 @@ struct Port {
         assert(v>0 && v<=(sub==12?1023u:63u));
         if(!ok(Lpg))return false;
         if(tracing)printf(" 68=%u",v);
+        regs[Lpg][0x44]=uint8_t(v^dutyCorrupt);
+        regs[Lpg][0x45]=uint8_t(v>>8);
         ++pairs;
         return true;
     }
-    int measure(){
-        assert(regs[Power][0x44]==128 && regs[Signal][0x44]==130 && (regs[Lpg][0x46]&0xdf)==0x84);
+    int measure(bool requireStill=false){
+        if(requireStill)assert(!regs[Power][0x44] && regs[Signal][0x44]==2 && !(regs[Lpg][0x46]&128));
+        else assert(regs[Power][0x44]==128 && regs[Signal][0x44]==130 && (regs[Lpg][0x46]&(sub==11?0xdb:0xff))==(sub==11?0x80:0xa4));
         ++rotations;
         return measured;
     }
@@ -100,7 +103,23 @@ static void tach(){
     s={};assert(s.add(0,false) && s.add(200,true) && s.add(400,false));
     assert(!s.add(600,true) && s.rpm(true)==-1);
     s={};s.add(41,true);assert(!s.add(39,true) && s.rpm(true)==-1);
-    s={};assert(s.rpm(false)==-1 && s.rpm(true)==0);
+    s={};assert(s.rpm(false)==-1 && s.rpm(true)==-1);
+    for(unsigned us=0;us<=Capture::length;us+=220)s.add(us,false);
+    assert(s.rpm(true)==0);s.missed=true;assert(s.rpm(true)==tachBusy);
+    // One lost SPMI guard at every possible sample position. Keep valid
+    // pulse intervals but never claim a stopped fan across that hole.
+    for(unsigned hole=0;hole<=Capture::length;hole+=220){
+        for(unsigned speed:{0u,7000u,12400u}){
+            Capture timed;
+            for(unsigned us=0;us<=Capture::length;us+=220){
+                if(us==hole){timed.missed=true;continue;}
+                if(!timed.add(us,(uint64_t(us)*speed/15000000)&1))break;
+            }
+            int v=timed.rpm(true);
+            if(!speed)assert(v==tachBusy);
+            else assert(v>int(speed)-600 && v<int(speed)+600);
+        }
+    }
     printf("%u tach timings, ",n);
 }
 int main(int argc,char **argv){
@@ -132,13 +151,39 @@ int main(int argc,char **argv){
     p={};p.stuck=true;assert(light(p)==-3);
     p={};p.good[Lamp]=false;assert(light(p)==-1 && !p.writes);
     {
+        LampPower lp{};
+        assert(lp.sample(p,0) && lp.result==-1 && !p.writes);
+        p.good[Lamp]=true;
+        assert(!lp.sample(p,0) && lp.sample(p,1) && lp.done && lp.result==2);
+        const unsigned done=p.operations;
+        assert(!lp.sample(p,100) && done==p.operations);
+        p={};p.stuck=true;lp={};
+        assert(lp.sample(p,0) && lp.readOnly && lp.result==-3);
+        const unsigned attempted=p.writes;
+        p.stuck=false;
+        assert(lp.sample(p,1) && p.writes==attempted);
+        p={};lp={};p.good[Lamp]=false;p.transient=false;
+        assert(lp.sample(p,0) && lp.done && !lp.sample(p,60) && !p.writes);
+    }
+    {
         Fan pwm;
         p={};p.sub=11;p.ctrlZero=0x20;
         pwm.tick(p,1,740);assert(pwm.on && p.regs[Lpg][0x46]==0x84);
         pwm.tick(p,2,741);assert(pwm.bestRpm==7200);
         pwm.stop(p,Good);assert(pwm.fault==Good && !pwm.shutdownErrors && !p.regs[Power][0x44]);
+        for(unsigned zero:{0u,4u,0x20u,0x24u}){
+            p={};p.sub=11;p.ctrlZero=zero;
+            pwm={};pwm.tick(p,1,740);
+            assert(pwm.on && pwm.fault==Good && p.regs[Lpg][0x46]==(0xa4&~zero));
+            pwm.tick(p,2,741);assert(pwm.bestRpm==7200);
+            pwm.stop(p,Good);assert(!pwm.shutdownErrors && pwm.fault==Good && !p.regs[Power][0x44]);
+        }
+        p={};p.sub=11;p.ctrlZero=0x24;p.dutyCorrupt=1;
+        pwm={};pwm.tick(p,1,740);
+        assert(!pwm.on && pwm.cause==Write && pwm.check.offset==0x44 && pwm.check.step==4);
+        assert(!pwm.shutdownErrors && !(p.regs[Power][0x44]&128));
         for(unsigned zero:{0x80u,4u,0x20u}){
-            p={};p.sub=zero==0x20?12:11;p.ctrlZero=zero;
+            p={};p.sub=zero==0x80?11:12;p.ctrlZero=zero;
             pwm={};pwm.tick(p,1,740);
             assert(!pwm.on && pwm.cause==Write && pwm.check.step==4);
             assert(pwm.check.line==Lpg && pwm.check.offset==0x46 && pwm.check.want==0xa4);
@@ -224,10 +269,36 @@ int main(int argc,char **argv){
     for(int mode=0;mode<3;++mode){
         p={};f={};p.measured=mode==0?0:mode==1?14000:-1;
         at(700);at(710);at(712);
+        if(mode==0){
+            assert(f.on && !f.bad);
+            at(755);assert(f.on && !f.bad);
+            at(650);assert(f.on && f.bad==1);
+            at(655);
+        }
         assert(!f.on && !f.bestRpm && f.fault==(mode==0?Stopped:mode==1?Overspeed:Feedback));
         assert(!p.regs[Power][0x44]);
         at(700);assert(!f.on);
     }
+    p={};f={};at(700);p.measured=0;at(700);at(700);
+    p.measured=7200;at(700);assert(f.on && f.spinning && !f.bad);
+    // Try-lock contention is neither zero RPM nor a real read error.
+    p={};f={};at(700);p.measured=tachBusy;at(700);
+    assert(f.on && !f.bad && f.contention==1 && f.rpm==-1);
+    p.measured=7800;at(700);assert(f.on && !f.contention && f.bestRpm==7800);
+    for(unsigned round=0;round<3;round++){
+        p.measured=tachBusy;
+        for(unsigned tick=0;tick<8 && f.on;tick++)at(700);
+        assert(!f.on && !f.owns && !p.regs[Power][0x44] && !(p.regs[Lpg][0x46]&128));
+        assert(f.fault==Feedback && f.paused==(round<2));
+        p.measured=7200;for(int j=0;j<6;j++)at(700);
+        assert(!f.on); // still spinning
+        p.measured=0;for(int j=0;j<6 && !f.on;j++)at(700);
+        assert(f.on==(round<2));
+    }
+    p={};f={};at(700);p.measured=tachBusy;at(700);p.stuck=true;at(700);
+    assert(f.fault==LostControl && !f.paused);
+    p={};f={};at(700);p.measured=16000;at(700);p.measured=tachBusy;at(700);
+    assert(!f.on && !f.paused);
     tach();
     printf("%u fan start faults, hysteresis, stale TSENS, output ownership and independent GPIO11s OK\n",limit);
 }

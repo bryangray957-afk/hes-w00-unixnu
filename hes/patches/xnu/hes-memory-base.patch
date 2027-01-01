@@ -1,0 +1,280 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 144f58b8d369c1c3b8f3358e18da73e1c2793e58..04b94aa94c047d6b55f1d01795ea4f113dee8b58 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -416,6 +416,8 @@ static void exec_port_actions_destroy(struct exec_port_actions *port_actions);
+ 
+ /* XNU uptime, independent of USB queue depth. No argv, document or file path. */
+ uint64_t hes_foreground_exec_tick;
++/* System service selection, daemon execs, BlueTool execs. No identifiers. */
++unsigned hes_bt_services[3];
+ static int hes_settings_pid, hes_safari_pid;
+ extern unsigned hes_health_image(const char *);
+ extern void hes_health_event(unsigned, unsigned, unsigned, unsigned);
+@@ -462,6 +464,11 @@ static void
+ hes_desktop_exec(const char *name, int pid, thread_t initial)
+ {
+ 	unsigned image = hes_health_image(name);
++	if (name[0] == 'b' && !strcmp(name, "bluetoothd")) {
++		__atomic_add_fetch(&hes_bt_services[1], 1u, __ATOMIC_RELAXED);
++	} else if (name[0] == 'B' && !strcmp(name, "BlueTool")) {
++		__atomic_add_fetch(&hes_bt_services[2], 1u, __ATOMIC_RELAXED);
++	}
+ 	if (initial) {
+ 		extern uint64_t hes_click_tid[6];
+ 		static const char * const roles[] = {
+@@ -10007,6 +10014,15 @@ static void native_owner_macos_addon_sbin(proc_t p, user_addr_t scratch);
+ static void
+ native_owner_macos_addon_sbin(proc_t p, user_addr_t scratch)
+ {
++#if defined(HES_M6_SYSTEM_BT) && HES_M6_SYSTEM_BT
++	/* On the pinned HES M6 seed these two directories contain only the old
++	 * Bluetooth replacement. Leave /usr/sbin and /usr/lib on the OS volume.
++	 * The GPU bundle and APFS data mounts are independent. */
++	(void)p;
++	(void)scratch;
++	native_owner_addon_sbin_status = 0;
++	__atomic_store_n(&hes_bt_services[0], 1u, __ATOMIC_RELEASE);
++#else
+ 	static const char *const binds[][2] = {{"/private/var/ngpu/lib", "/usr/lib"}, {"/private/var/ngpu/sbin", "/usr/sbin"}};
+ 	int status = 0;
+ 	for (size_t i = 0; i < sizeof(binds) / sizeof(binds[0]); ++i) {
+@@ -10024,6 +10040,7 @@ native_owner_macos_addon_sbin(proc_t p, user_addr_t scratch)
+ 		if (error && !status) status = error;
+ 	}
+ 	native_owner_addon_sbin_status = status;
++#endif
+ }
+ 
+ /*
+diff --git a/bsd/kern/mach_loader.c b/bsd/kern/mach_loader.c
+index 62ad4bd9b8b8806ff7f0210e04a1117d5661b4dc..b35496f44b92b00ce60fdac0eb99fccc85761402 100644
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -800,7 +800,7 @@ load_machfile(
+ 	int vm_map_pageshift = PAGE_SHIFT;
+ #if defined(__arm64__)
+ 	if (result->is_64bit_addr) {
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
++#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__ && !HES_VM16K
+ 		vm_map_pageshift = FOURK_PAGE_SHIFT;
+ #else
+ 		/* enforce 16KB alignment of VM map entries */
+diff --git a/bsd/kern/ubc_subr.c b/bsd/kern/ubc_subr.c
+index c87d7a8df86319f7f9248252d68f616c183c31ab..66d780f733b944dda71df4614549b442775771b8 100644
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -107,6 +107,9 @@ static void ubc_cs_free(struct ubc_info *uip);
+ static boolean_t ubc_cs_supports_multilevel_hash(struct cs_blob *blob);
+ static kern_return_t ubc_cs_convert_to_multilevel_hash(struct cs_blob *blob);
+ #if defined(XNU_NATIVE_CS_HASH_CACHE) && XNU_NATIVE_CS_HASH_CACHE
++#if HES_VM16K
++#error "Disable XNU_NATIVE_CS_HASH_CACHE for the 16 KiB VM experiment"
++#endif
+ static int cs_native4k_prepare(vnode_t vp, struct cs_blob *blob);
+ static int cs_native4k_prepare_measured(vnode_t vp, struct cs_blob *blob, bool image_activation);
+ static void cs_native4k_forget(struct cs_blob *blob);
+diff --git a/bsd/miscfs/mockfs/mockfs_vnops.c b/bsd/miscfs/mockfs/mockfs_vnops.c
+index 6cbfce25b3aa6334121b98ccbd173dbedd50e2fc..f219f24e1d96146aacb19d13dd8742a0a2baf7df 100644
+--- a/bsd/miscfs/mockfs/mockfs_vnops.c
++++ b/bsd/miscfs/mockfs/mockfs_vnops.c
+@@ -408,7 +408,11 @@ mockfs_blockmap(struct vnop_blockmap_args * ap)
+ 		}
+ 		*bpn = (fsnode->backing_offset + foffset) / blksize;
+ 		/* File metadata is exact; block I/O may include allocated zero padding. */
++#if HES_VM16K
++		*run = ((fsnode->size + PAGE_MASK) & ~(uint64_t)PAGE_MASK) - foffset;
++#else
+ 		*run = ((fsnode->size + 4095) & ~4095ULL) - foffset;
++#endif
+ 
+ 		if (ap->a_size > *run) {
+ 			/* We've been asked for more data than the backing device can provide; we're done. */
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index 5160fa7b66713b984cb4589f611050dad6bf23eb..f00259a9c99b4614e3a8ebe90cfa7d0d8e87b751 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1170,8 +1170,11 @@ arm_init(
+ 
+ 
+ 	{
++#if HES_VM16K && (ARM_PGSHIFT != 12 || __ARM_MIXED_PAGE_SIZE__ || !XNU_TARGET_OS_OSX)
++#error "HES VM16K needs a single 4 KiB translation granule and the macOS profile"
++#endif
+ 		/* Native non-Apple 4K builds expose the hardware page size at any RAM size. */
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
++#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__ && !HES_VM16K
+ 		PAGE_SHIFT_CONST = ARM_PGSHIFT;
+ #else
+ 		/*
+@@ -1194,7 +1197,7 @@ arm_init(
+ 
+ #endif
+ 
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
++#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__ && !HES_VM16K
+ 		page_shift_user32 = ARM_PGSHIFT;
+ #else
+ 		/* 32-bit apps always see 16KB page size */
+diff --git a/osfmk/arm/commpage/commpage.c b/osfmk/arm/commpage/commpage.c
+index 4964f67a39c3f52df675f14b69ea03f59059941b..976d74bc2607f46863705ad8ffd63b0f99e6478f 100644
+--- a/osfmk/arm/commpage/commpage.c
++++ b/osfmk/arm/commpage/commpage.c
+@@ -160,7 +160,7 @@ commpage_populate(void)
+ #if __arm64__
+ 	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_32_LEGACY + _COMM_PAGE_RW_OFFSET)) = (uint8_t) page_shift_user32;
+ 	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_32 + _COMM_PAGE_RO_OFFSET)) = (uint8_t) page_shift_user32;
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
++#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__ && !HES_VM16K
+ 	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64_LEGACY + _COMM_PAGE_RW_OFFSET)) = (uint8_t) FOURK_PAGE_SHIFT;
+ 	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64 + _COMM_PAGE_RO_OFFSET)) = (uint8_t) FOURK_PAGE_SHIFT;
+ #else
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index 46b6b10db88ab4302b2e5ff239fda179a3277563..5d465d460041978e4bb68a68fccb683c27105b2b 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -8052,9 +8052,18 @@ pmap_adopt_outside_page(ppnum_t pn)
+ 			return kr;
+ 		}
+ 	}
++#if HES_VM16K
++	for (unsigned int i = 0; i < PAGE_RATIO; i++) {
++		if (__improbable(ptep[i] != ARM_PTE_EMPTY)) {
++			panic("%s: aperture address %p+%u of page 0x%x is mapped: 0x%llx",
++			    __func__, (void *)va, i, pn, (unsigned long long)ptep[i]);
++		}
++	}
++#else
+ 	if (__improbable(*ptep != ARM_PTE_EMPTY)) {
+ 		panic("%s: aperture address %p of page 0x%x is mapped: 0x%llx", __func__, (void *)va, pn, (unsigned long long)*ptep);
+ 	}
++#endif
+ 	pt_entry_t pte = pa_to_pte(pa) | ARM_PTE_TYPE_VALID | ARM_PTE_AF | ARM_PTE_SH(SH_OUTER_MEMORY) |
+ 	    ARM_PTE_ATTRINDX(CACHE_ATTRINDX_DEFAULT) | ARM_PTE_AP(AP_RWNA) | ARM_PTE_NX | ARM_PTE_PNX;
+ #if __ARM_KERNEL_PROTECT__
+@@ -8063,7 +8072,18 @@ pmap_adopt_outside_page(ppnum_t pn)
+ 	write_pte_strong(ptep, pte);
+ 	/* The loader's map called the page free; a load the system refuses says it is another owner's. */
+ 	extern bool ml_memory_probe(vm_offset_t va);
+-	if (!ml_memory_probe(va)) {
++	bool probed = true;
++#if HES_VM16K
++	for (unsigned int i = 0; i < PAGE_RATIO; i++) {
++		if (!ml_memory_probe(va + ((vm_offset_t)i << ARM_PGSHIFT))) {
++			probed = false;
++			break;
++		}
++	}
++#else
++	probed = ml_memory_probe(va);
++#endif
++	if (!probed) {
+ 		write_pte_strong(ptep, ARM_PTE_EMPTY);
+ 		flush_mmu_tlb_region(va, PAGE_SIZE);
+ 		return KERN_PROTECTION_FAILURE;
+@@ -11752,7 +11772,12 @@ pmap_create_commpages(vm_map_address_t *kernel_data_addr, vm_map_address_t *kern
+ 	vm_map_address_t commpage_text_va = 0;
+ 
+ 	do {
++#if HES_VM16K
++		/* Select a complete, naturally aligned VM page in this leaf table. */
++		int text_leaf_index = (random() % (num_ptes / PAGE_RATIO)) * PAGE_RATIO;
++#else
+ 		int text_leaf_index = random() % num_ptes;
++#endif
+ 
+ 		// Generate a VA for the commpage text within the same nesting block as
+ 		// the data comm page, with a new leaf index we've just generated.
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+index 451f335769ab8746f96e27d560c20d97a120264f..d86e8a4b5e4ff752b9dd4fdb65f40d367a4aecbb 100644
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -787,7 +787,7 @@ vm_shared_region_create(
+ 			csm_setup_nested_address_space(nested_pmap, base_address, size);
+ #endif /* CODE_SIGNING_MONITOR */
+ 			int vm_map_pageshift = PAGE_SHIFT;
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
++#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__ && !HES_VM16K
+ 			vm_map_pageshift = FOURK_PAGE_SHIFT;
+ #else
+ 			if (is_64bit ||
+@@ -3587,7 +3587,7 @@ vm_shared_region_slide_page_v5(
+ 
+ 
+ 
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
++#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__ && !HES_VM16K
+ /*
+  * A 4 KiB kernel pages a 16 KiB v5 slide page in four parts, each on its own. vaddr holds part `part` of the page and uservaddr is
+  * its user address; start is the offset (in the 16 KiB page) of the first rebase in this part. *next receives the offset of the
+diff --git a/osfmk/vm/vm_shared_region_internal.h b/osfmk/vm/vm_shared_region_internal.h
+index 57f6728e398a55c8b978fc9bc5047f83803e0c6a..e0daf0cee7cc2c80bbaf7747e1ed08b040e8555c 100644
+--- a/osfmk/vm/vm_shared_region_internal.h
++++ b/osfmk/vm/vm_shared_region_internal.h
+@@ -41,7 +41,7 @@ extern kern_return_t vm_shared_region_slide_page(
+ 	mach_vm_offset_t              uservaddr,
+ 	uint32_t                      pageIndex,
+ 	uint64_t                      jop_key);
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
++#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__ && !HES_VM16K
+ /* One 4 KiB part of a 16 KiB v5 slide page; offsets count from the start of the 16 KiB page. */
+ #define VM_SR_PART_NONE 0xFFFFu
+ extern kern_return_t vm_shared_region_slide_part_v5(
+diff --git a/osfmk/vm/vm_shared_region_pager.c b/osfmk/vm/vm_shared_region_pager.c
+index 5371c32fb1c9d4fa0cddbcd42b5400eb29ec1faf..839ecca898972c5f7890992b91e43aeda250ae5d 100644
+--- a/osfmk/vm/vm_shared_region_pager.c
++++ b/osfmk/vm/vm_shared_region_pager.c
+@@ -320,7 +320,7 @@ typedef struct shared_region_pager {
+ #if __has_feature(ptrauth_calls)
+ 	uint64_t                srp_jop_key;        /* zero if used for arm64 */
+ #endif /* __has_feature(ptrauth_calls) */
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
++#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__ && !HES_VM16K
+ 	uint16_t                *srp_part_starts;   /* 16 KiB slide pages: first rebase of each 4 KiB part, see shared_region_pager_slide_part() */
+ 	vm_size_t               srp_part_bytes;
+ #endif
+@@ -478,7 +478,7 @@ shared_region_pager_data_initialize(
+ 	return KERN_FAILURE;
+ }
+ 
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
++#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__ && !HES_VM16K
+ #define SRP_PART_UNKNOWN 0xFFFEu
+ 
+ /* One source page of the shared cache, copied out (a part of a 16 KiB slide page that comes before the one being paged in). */
+@@ -901,7 +901,7 @@ retry_src_fault:
+ 		 * Process the original contents of the source page
+ 		 * into the destination page.
+ 		 */
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
++#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__ && !HES_VM16K
+ 		if (slide_info_page_size > PAGE_SIZE) {
+ 			vm_object_offset_t offset_in_backing_object = offset + cur_offset + pager->srp_backing_offset;
+ 			bcopy((const char *)src_vaddr, (char *)dst_vaddr, PAGE_SIZE);
+@@ -1026,7 +1026,7 @@ retry_src_fault:
+ 			shared_region_pager_slid++;
+ 		}
+ 
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
++#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__ && !HES_VM16K
+ part_done:
+ #endif
+ 		assert(VM_PAGE_OBJECT(src_page) == src_page_object);
+@@ -1229,7 +1229,7 @@ shared_region_pager_deallocate_internal(
+ 			pager->srp_slide_info = NULL;
+ 		}
+ 
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
++#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__ && !HES_VM16K
+ 		if (pager->srp_part_starts != NULL) {
+ 			kfree_data(pager->srp_part_starts, pager->srp_part_bytes);
+ 			pager->srp_part_starts = NULL;
+@@ -1426,7 +1426,7 @@ shared_region_pager_create(
+ 	pager->srp_header.mo_control = MEMORY_OBJECT_CONTROL_NULL;
+ 	pager->srp_header.mo_last_unmap_ctid = 0;
+ 
+-#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
++#if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__ && !HES_VM16K
+ 	pager->srp_part_starts = NULL;
+ 	pager->srp_part_bytes = 0;
+ #endif

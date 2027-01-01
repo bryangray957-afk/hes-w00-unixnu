@@ -1,0 +1,247 @@
+diff --git a/config/MASTER b/config/MASTER
+index 192e99c7676c67386414fc359c8f6b5cc7b773d7..fa020a1dfd902ccf87945d5400e039a701749ce3 100644
+--- a/config/MASTER
++++ b/config/MASTER
+@@ -708,7 +708,6 @@ options 	CONFIG_USER_NOTIFICATION		# <config_user_notification>
+ #
+ # Kernel Power On Self Tests
+ #
+-options		CONFIG_XNUPOST				# <config_xnupost>
+ 
+ #
+ # Kernel proc reference instrumentation
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+index c3b6ac2724d25db364f2ed78c278b097e7cc3222..b89595b566777f486efaf1bad76705b4c0fbd785 100644
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -116,6 +116,7 @@
+ #include <mach/resource_monitors.h>
+ #include <machine/machine_routines.h>
+ #include <sys/proc_require.h>
++#include <kern/backtrace.h>
+ #include <vm/vm_compressor_internal.h>
+ 
+ #include <os/log_private.h>
+@@ -1257,10 +1258,72 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+ 	read_lbr();
+ #endif
+ 
++	{ extern void hes_early_line(unsigned, const char *);
++	  extern void hes_registers(const char *, uint64_t, uint64_t, uint64_t);
++	  static unsigned hes_first_panic;
++	  if (!__atomic_exchange_n(&hes_first_panic, 1, __ATOMIC_RELAXED)) {
++		  extern unsigned hes_gui_events;
++		  __atomic_fetch_or(&hes_gui_events, 1u << 15, __ATOMIC_RELAXED);
++		  hes_early_line(1, panic_format_str);
++		  hes_registers("FIRST CALLER FLAGS", panic_caller, reason, panic_options_mask);
++		  if (panic_args && panic_format_str) {
++			  extern char hes_first_message[391];
++			  extern unsigned hes_message_ready;
++			  static char first_message[391];
++			  va_list copy;
++			  va_copy(copy, *panic_args);
++			  vsnprintf(first_message, sizeof(first_message), panic_format_str, copy);
++			  va_end(copy);
++			  extern void hes_panic_rows(const char *);
++			  extern char hes_abort_detail[256];
++			  extern unsigned hes_abort_state;
++			  if (__atomic_load_n(&hes_abort_state, __ATOMIC_ACQUIRE) == 2) {
++				  snprintf(hes_first_message, sizeof(first_message), "%.125s | %.255s", first_message, hes_abort_detail);
++			  } else {
++				  memcpy(hes_first_message, first_message, sizeof(first_message));
++			  }
++			  __atomic_store_n(&hes_message_ready, 1, __ATOMIC_RELEASE);
++			  hes_panic_rows(first_message);
++			  /* D53: collect context only for the late dictionary panic. */
++			  if (!strncmp(first_message + (first_message[0] == '"'), "AMFI: failed to create OSDictionary copy", sizeof("AMFI: failed to create OSDictionary copy") - 1)) {
++				  extern char *proc_name_address(void *);
++				  struct proc *bp = NULL;
++				  char comm[sizeof(command_t)] = { 0 };
++				  if (panic_get_thread_proc_task(current_thread(), NULL, &bp) && bp) {
++					  (void)ml_nofault_copy((vm_offset_t)proc_name_address(bp),
++					      (vm_offset_t)comm, sizeof(comm) - 1);
++				  }
++				  static uintptr_t pcs[16];
++				  unsigned count = backtrace(pcs, 16, NULL, NULL);
++				  static char report[313];
++				  memset(report, ' ', sizeof(report));
++				  size_t used = strnlen(first_message, 78);
++				  memcpy(report, first_message, used);
++				  snprintf(report + 78, 78, "D53 PROC %s FRAMES %u",
++				      comm[0] ? comm : "UNKNOWN", count);
++				  report[78 + strlen(report + 78)] = ' ';
++				  for (unsigned i = 0; i < count && i < 16; i++) {
++					  unsigned pos = 156 + (i / 8) * 78 + (i % 8) * 9;
++					  snprintf(report + pos, 9, "%08X", (unsigned)pcs[i]);
++					  report[pos + 8] = ' ';
++				  }
++				  report[312] = 0;
++				  extern const char *hes_copy_label(void);
++				  const char *label = hes_copy_label();
++				  memcpy(report + 156, label, strnlen(label, 78));
++				  memset(report + 156 + strnlen(label, 78), ' ', 78 - strnlen(label, 78));
++				  hes_panic_rows(report);
++			  }
++		  }
++		  extern void hes_panic_fastboot(void);
++		  hes_panic_fastboot();
++	  }
++	  hes_registers("CALLER REASON FLAGS", panic_caller, reason, panic_options_mask); }
+ 	/* For very early panics before XNU serial initialization. */
+ 	if (PE_kputc == NULL) {
+ 		char buf[EARLY_PANIC_BUFLEN];
+ 		vsnprintf(buf, EARLY_PANIC_BUFLEN, panic_format_str, *panic_args);
++		{ extern void hes_early_line(unsigned, const char *); hes_early_line(1, buf); }
+ 		paniclog_append_noflush("panic: %s\n", buf);
+ 		paniclog_append_noflush("Kernel panicked very early before serial init, spinning forever...\n");
+ 		panic_spin_forever();
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+index 0125a33c5f9d00b56abb21b89e24705e7cd861db..3a152e48b021b020f90c69799e1496487563604e 100644
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -223,6 +223,7 @@ TUNABLE(int, serverperfmode, "serverperfmode", 0);
+ static inline void
+ kernel_bootstrap_log(const char *message)
+ {
++	{ extern void hes_early_line(unsigned, const char *); hes_early_line(0, message); }
+ 	boot_progress_stage(message);
+ 	if ((startup_debug & STARTUP_DEBUG_VERBOSE) &&
+ 	    startup_phase >= STARTUP_SUB_KPRINTF) {
+@@ -234,6 +235,7 @@ kernel_bootstrap_log(const char *message)
+ static inline void
+ kernel_bootstrap_thread_log(const char *message)
+ {
++	{ extern void hes_early_line(unsigned, const char *); hes_early_line(0, message); }
+ 	boot_progress_stage(message);
+ 	if ((startup_debug & STARTUP_DEBUG_VERBOSE) &&
+ 	    startup_phase >= STARTUP_SUB_KPRINTF) {
+diff --git a/osfmk/kern/task.c b/osfmk/kern/task.c
+index 6b722e8cc05007f21cadefaa36618833f5d3aa76..9497cf5874fedcb924acadf3b71922729a28fd1d 100644
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -10891,3 +10891,61 @@ task_set_ast_synthesize_async_fault_mach_exception(task_t task)
+ 
+ 	task_unlock(task);
+ }
++
++#include <kern/thread_call.h>
++#include <kern/misc_protos.h>
++
++static thread_call_t hes_watch_call;
++
++static void
++hes_sample_init_task(thread_call_param_t arg, __unused thread_call_param_t unused)
++{
++	extern void hes_early_line(unsigned, const char *);
++	task_t task = (task_t)arg;
++	static unsigned sample;
++	struct hes_sample {
++		uint64_t tid;
++		unsigned state, hint, bsd, mach;
++	} rows[6];
++	unsigned count = 0;
++	thread_t th;
++	task_lock(task);
++	queue_iterate(&task->threads, th, thread_t, task_threads) {
++		if (count < 6) {
++			rows[count] = (struct hes_sample){ th->thread_id, (unsigned)th->state,
++			    thread_get_block_hint(th), th->syscalls_unix, th->syscalls_mach };
++		}
++		count++;
++	}
++	task_unlock(task);
++	char msg[72];
++	snprintf(msg, sizeof(msg), "PID1 SAMPLE %u THREADS %u", ++sample, count);
++	hes_early_line(0, msg);
++	for (unsigned i = 0; i < count && i < 6; i++) {
++		snprintf(msg, sizeof(msg), "TID %llu STATE %X WAIT %X BSD %u MACH %u",
++		    (unsigned long long)rows[i].tid, rows[i].state, rows[i].hint,
++		    rows[i].bsd, rows[i].mach);
++		hes_early_line(0, msg);
++	}
++	if (sample < 3) {
++		uint64_t deadline;
++		clock_interval_to_deadline(7, NSEC_PER_SEC, &deadline);
++		thread_call_enter_delayed(hes_watch_call, deadline);
++	} else {
++		task_deallocate(task);
++	}
++}
++
++void hes_watch_init_task(void);
++void
++hes_watch_init_task(void)
++{
++	task_t task = current_task();
++	hes_watch_call = thread_call_allocate(hes_sample_init_task, task);
++	if (hes_watch_call) {
++		task_reference(task);
++		uint64_t deadline;
++		clock_interval_to_deadline(3, NSEC_PER_SEC, &deadline);
++		thread_call_enter_delayed(hes_watch_call, deadline);
++	}
++}
+diff --git a/osfmk/mach/arm/vm_param.h b/osfmk/mach/arm/vm_param.h
+index 2adbe8ba8db101807cdcaca3d91b642b0aead775..eb1885acf3304b471bc878208fede7117e498805 100644
+--- a/osfmk/mach/arm/vm_param.h
++++ b/osfmk/mach/arm/vm_param.h
+@@ -302,7 +302,7 @@ extern int PAGE_SHIFT_CONST;
+ 
+ #if XNU_KERNEL_PRIVATE
+ #define VM_KERNEL_STRIP_MASK            (-1ULL << (64 - T1SZ_BOOT))
+-#define VM_USER_STRIP_MASK              (-1ULL >> (T0SZ_BOOT))
++#define VM_USER_STRIP_MASK              (-1ULL >> (T0SZ_USER))
+ #define _VM_KERNEL_STRIP_PTR(_va)       ({((_va) & 1ULL << 55) ? ((_va) | VM_KERNEL_STRIP_MASK) : ((_va) & VM_USER_STRIP_MASK);})
+ #else /* XNU_KERNEL_PRIVATE */
+ 
+@@ -389,7 +389,10 @@ extern uint64_t                 gDramBase, gDramSize;
+  * helps avoid kernel stack overflows when compiling with "-O0".
+  */
+ #ifndef KERNEL_STACK_MULTIPLIER
+-#define KERNEL_STACK_MULTIPLIER (1)
++/* HES DEVELOPMENT. Keep stack_init, genassym CHECK_KERNEL_STACK and
++ * sleh_invalid_stack on the same bound. A boot argument alone would
++ * change only the allocation. Interrupt and exception stacks stay 16K. */
++#define KERNEL_STACK_MULTIPLIER (2)
+ #endif /* KERNEL_STACK_MULTIPLIER */
+ # define KERNEL_STACK_SIZE      (4*4096*KERNEL_STACK_MULTIPLIER)
+ #endif /* XNU_KERNEL_PRIVATE */
+diff --git a/osfmk/mach/dyld_kernel_fixups.h b/osfmk/mach/dyld_kernel_fixups.h
+index 5a99507cca5fd09051828a5907f995701e5772b0..3bd57062d3019ba2064d58202095266b1664112c 100644
+--- a/osfmk/mach/dyld_kernel_fixups.h
++++ b/osfmk/mach/dyld_kernel_fixups.h
+@@ -146,6 +146,8 @@ fixup_value(union ChainedFixupPointerOnDisk* fixupLoc __unused,
+ 	}
+ }
+ 
++static void rebase_chain(uintptr_t, uint64_t, uintptr_t, uint64_t);
++
+ static inline __attribute__((__always_inline__)) int
+ walk_chain(const struct mach_header_64* mh,
+     const struct dyld_chained_starts_in_segment* segInfo,
+@@ -161,6 +163,12 @@ walk_chain(const struct mach_header_64* mh,
+ 	uintptr_t                   pageContentStart = (uintptr_t)mh + (uintptr_t)segInfo->segment_offset
+ 	    + (pageIndex * segInfo->page_size);
+ 	union ChainedFixupPointerOnDisk* chain = (union ChainedFixupPointerOnDisk*)(pageContentStart + offsetInPage);
++	// HES standalone arm64e kernel: format 7 uses image-relative offsets
++	// for both kinds of rebases, a four-byte stride and no external binds.
++	if (mh->filetype == MH_EXECUTE && segInfo->pointer_format == DYLD_CHAINED_PTR_ARM64E_KERNEL) {
++		rebase_chain((uintptr_t)chain, 4, 0, (uintptr_t)mh);
++		return 0;
++	}
+ 	int                       chainEnd = 0;
+ 	if (LogFixups) {
+ 		dyldLogFunc("[LOG] kernel-fixups: segInfo->segment_offset 0x%llx\n", segInfo->segment_offset);
+diff --git a/pexpert/pexpert/arm64/BCM2837.h b/pexpert/pexpert/arm64/BCM2837.h
+index 015fe983afff1f0f92eb1e0659cb3a6319a8151f..10cdad6500aed92a67b1c1013228abf162304028 100644
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -16,6 +16,8 @@
+ #define __ARM_VFP__               4
+ #define __ARM_COHERENT_CACHE__    1
+ #define __ARM_DEBUG__             7
++/* HES keeps the boot/kernel layout and uses four levels for macOS TTBR0. */
++#define ARM_PARAMETERIZED_PMAP    1
+ #define __ARM64_PMAP_SUBPAGE_L1__ 1
+ 
+ /* Native ARMv8.1+ targets select PAN explicitly; the original A53 target has none. */

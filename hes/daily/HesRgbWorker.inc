@@ -21,7 +21,7 @@ void recvRgb(void *,QcomQrtr *,uint32_t local,uint32_t node,uint32_t remote,
     if(match){
         ++lampResponses;
         if(local==hes::rgb::endpoint(hes::rgb::Op::Lookup)){
-            if(!response.txn && !response.registry &&
+            if(response.lookup && !response.txn && !response.registry &&
                hes::motion::same(response.src,hes::motion::lookup) && !hes::motion::valid(response.found))
                 ++blankLookups;
             if(response.txn && response.txn==lamps.pending.txn && response.error){
@@ -67,7 +67,9 @@ void handleRgb(){
 void tickRgb(unsigned second,bool dark){
     const auto now=millis();
     IOSimpleLockLock(motionGate);
-    bool wake=lampPort && state.online && lamps.expire(now,dark);
+    const bool wake=lampPort && state.online &&
+        (lamps.expire(now,dark) || (!dark && lamps.retry(now)));
+    const unsigned candidates=lamps.candidates.count,current=lamps.current;
     const auto stats=lamps.status(state.online,dark);
     const auto responses=lampResponses;
     const unsigned empty=blankLookups,errors=lookupFaults,svc=lastService,transport=lastTransport;
@@ -77,6 +79,10 @@ void tickRgb(unsigned second,bool dark){
         char row[84];
         snprintf(row,sizeof row,"MARK DAILY RGBQUERY %u %u %u %u",empty,errors,transport,svc);
         hes_record(row);
+        if(candidates>1){
+            snprintf(row,sizeof row,"MARK DAILY RGBIDS %u %u %u",candidates,current,stats.confirmed);
+            hes_record(row);
+        }
     }
     if(second%30==3){
         char link[116];

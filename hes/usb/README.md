@@ -2,6 +2,12 @@
 
 本目录同时保存历次 bring-up 代码。当前日用镜像将 [DWC3 设备端](cb3_243.h)、[OTG 主机](HesHost.cpp)和 [DP 外接显示](../dp/README.md)接在同一个端口。以下是代码和离线验证范围，实际协商速率和外设兼容性须以平板记录为准。
 
+## tjMR35 接管与当前线材
+
+用户在 tjMR35 桌面看到 `C0108000`，Mac 没有收到系统接口。见主机观测（本地记录）。这表示[板级接管](stock243.h)在第 16 步写入前未确认停机。旧码末尾没有状态细节，不能判断究竟是哪一个寄存器失配。后续保留现场读数的故障位。引导端点还在退出时只允许原有命令完成，遇到新命令、描述符、角色变化或失去 HALT 时停止。COREIDLE 位的变化不能单独作为接管依据。
+
+2027-01-01，原厂 .117 配合同一个扩展坞和 Mac，UDC 报告 `configured`、`super-speed`，最大能力 `super-speed-plus`。当前路径能协商到 5 Gb/s。评估移植版时分别看 Mac 协商结果、设备角色、真实文件传输和回接表现。不能拿安卓或 Fastboot 的速度代替 macOS 的实测。
+
 ## 显示器拔插与 Gen 2
 
 [荣耀 WIN 平板规格](https://www.honor.com/cn/shop/product/10086641215167.html?cid=132364)列出 USB 3.2 Gen 2，并说明标配线仅支持 USB 2.0。用户确认这次使用支持 10 Gb/s 或更高的线。[原厂设备树检查](dual_role.py)确认 HES 的 `maximum-speed` 为 `super-speed-plus`。原厂 `dwc3-msm.ko` 的 `dwc3_set_ssphy_orientation_flag` 将 GPIO60 原始低、高电平映射为标志 4、8，`phy-msm-ssusb-qmp.ko` 的 `msm_ssphy_qmp_init` 分别写 2、3，与 [HES 通道选择](HesQmp.h)相同。
@@ -103,7 +109,9 @@ VbH8Qh 在主机直连启动，平板显示 `E60E2810`。Mac 记录（本地记�
 
 命令行也可以使用同样的入口。例如 Mac 运行 `hes/scripts/hes-usb send "$HOME/Documents/example.pdf"`，平板运行 `/private/var/ngpu/bin/hes-usb receive "$HOME/Desktop/example.pdf"`。反向传输时交换 send 和 receive。文件名和本地路径不会在 USB 上发送。
 
-[客户端](../scripts/hes-usb.c)用独占创建的临时文件接收，核对顺序、大小和 CRC32 后用 RENAME_EXCL 落盘。CRC32 用于发现传输错误。没有加密或对端身份认证，请只在信任的设备之间使用。不会导出 UFS、分区或目录。没有常驻文件接收进程。
+[客户端](../scripts/hes-usb.c)使用 HSB2。双方以独立随机数和配对密钥完成挑战应答，每帧都校验 HMAC-SHA256、顺序和大小，另用 CRC32 检查传输错误。接收端用独占创建的临时文件接收，最后以 RENAME_EXCL 落盘。数据仍为明文。请只连接可信设备，妥善保管镜像和本机密钥。
+
+文件传输使用[单独的配对密钥](../scripts/hes_usb_pair.py)，首次构建生成在本机私有目录，和 USB 重启密钥分开。两端需使用同一配对和协议版本，旧客户端或其他构建机的客户端会被拒绝。不会导出 UFS、分区或目录，也没有常驻文件接收进程。
 
 ## 插着扩展坞时看实际状态
 

@@ -41,7 +41,7 @@ static IOReturn hesClickOnce(unsigned side){
     result=IOHIDDeviceOpen(hid,kIOHIDOptionsTypeNone);
     if(result==kIOReturnSuccess){
         // Manual trigger, one 15 ms wave. HID 100 maps to the driver's
-        // existing cap of 32/128 in battery bypass, with no looping.
+        // per-chip ceiling in battery bypass, with no looping.
         const uint8_t report[2]={3,100};
         result=IOHIDDeviceSetReport(hid,kIOHIDReportTypeOutput,0,report,sizeof report);
         IOHIDDeviceClose(hid,kIOHIDOptionsTypeNone);

@@ -96,9 +96,9 @@ static int hes_make_landscape(const HesDesktop *api){
 static int hes_agent_command(const char *verb,const char *target){
     char path[]="/bin/launchctl";
     char *args[]={path,(char *)verb,(char *)target,NULL};
-    extern char **environ;
+    char *env[]={"PATH=/usr/bin:/bin:/usr/sbin:/sbin","LANG=C",NULL};
     pid_t pid;
-    int rc=posix_spawn(&pid,path,NULL,NULL,args,environ);
+    int rc=posix_spawn(&pid,path,NULL,NULL,args,env);
     if(rc)return rc;
     int status=0;
     while(waitpid(pid,&status,0)<0){if(errno!=EINTR)return -1;}

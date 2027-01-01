@@ -8,11 +8,12 @@ WIDTH=dict(NET=8,RATE=6,JOIN=3,WIFI=3,WLANUI=7,SCAN=8,SCANWAIT=1,EDGE=3,BAT=3,PO
            SYSTEMLIGHT=3,LIGHTOWNER=3,SENSOR=3,ALSHID=3,BTSTEP=3,BTTLV=3,BTACK=3,BTIO=3,BTFIFO=3,BTIRQ=3,
            ALS=3,AUDIO=3,AMP=3,AMPBUS=3,AMPPIN=3,SOUND=3,BTID=3,GAUGERAW0=6,GAUGERAW1=6,FG=5,
            REFRESH=4,BTCLIENT=4,APPS=3,FGCC=4,SHARED=1,BTTTY=7,BTRX=6,BTHCI=8,BTSCAN=9,BTADDR=9,BTDELIVERY=7,BTCLASSIC=13,BTFRONT=3,QBG=3,QSYNC=3,RTC=2,BTSVC=3,BTHW=3,MEDIUM=1,WLANLINK=5,
-           HAPTICPROBE=4,HAPTICPLAY=4,RGBRAIL=3,
+           HAPTICPROBE=4,HAPTICPLAY=4,RGBRAIL=3,RGBIDS=3,FANBUSY=3,
+           BTBOARD=3,BTRECOVER=6,PANELRATE=6,VTFLOW=14,VTRECOVER=8,VIDEO=14,USBRESET=8,
            MOTION=6,RGB=7,RGBLINK=9,RGBQUERY=4,SENSORFS=8,FAN=7,FANROUTE=6,FANCTRL=7,RGBPOWER=3,PSCI=3,SENSORPD=6,HAPTIC=7,HAPTICERR=3,MIC=3,DPAUDIO=3,DPAHIST=4,TYPEC=5,UCSI=8,USBROLE=4,USBHALT=3,USBSPEED=2,USBPIPE=4,XHCI=4,OTG=5,
            DPALT=4,DPLINK=9,DPHEAD=4,DPDPU=7,DPHIST=9,DPTRACE=9,USBBOOT=2,USBCLOCK=3)
 LINE=re.compile(r'(\d+) (?:tick=\d+ #(?:priority-|critical-|frame-)?\d+ )?MARK (.*)')
-SAMPLE=re.compile(r'DAILY ([A-Z]+[01]?)((?: -?\d{1,10}){1,13})')
+SAMPLE=re.compile(r'DAILY ([A-Z]+[01]?)((?: -?\d{1,10}){1,14})')
 PMIC=re.compile(r'PMIC n=(\d{1,10}) rc=(\d{1,10}) retry=(\d{1,2}) peak_ms=(\d{1,10})')
 READ=re.compile(r'PMIC READ reg=(\d{1,3}) value=(\d{1,3}) n=(\d{1,10})')
 DISPLAY=re.compile(r'DPU (DBV|FADE|DBVWAIT|DBVCMD|DBVDEFER|DBVERR|ALSSET|TOUCHGATE)((?: [a-fA-F0-9]{1,8}){3})')
@@ -122,7 +123,7 @@ def usb_event(key,value):
     elif key=='UCSI':
         phase,cmd,fault,cci,n,rc,progress,errors=value
         ops=('status','PPM-reset','enable','capability','notify')
-        faults=('ok','timeout','geometry','write','read','version','connector','ack','status','setup','DP-active')
+        faults=('ok','timeout','geometry','write','read','version','connector','ack','status','setup','DP-active','not-queued')
         if phase>7 or cmd>=len(ops) or fault>=len(faults) or progress>7:return
         return (f'UCSI op={ops[cmd]} phase={phase} last={faults[fault]} CCI={cci:#x} bytes={n} '
                 f'rc={rc} setup={(progress>>1)&1} status={(progress>>2)&1} errors={errors}')
@@ -141,6 +142,12 @@ def usb_event(key,value):
         if pair in (1,2,3) and pipe in (0,1):
             endpoint=('','OUT','IN','OUT+IN')[pair]
             return f'USB firmware EP1 {endpoint} cleared by device reset, inherited_PIPE={pipe}'
+    elif key=='USBRESET':
+        kind,phase,ep,hwo,req,kept,resets,stage=value
+        if (kind<=1 and phase<=4 and ep<=6 and hwo<=1 and req<=0xffffff and
+            kept<=kind and resets<=8 and stage<=255 and (not kept or resets)):
+            return (f'USB {"reset" if kind else "disconnect"} phase={phase} ep0={ep} '
+                    f'HWO={hwo} standard={req:#08x} retained={kept} count={resets} stage={stage:#x}')
     elif key=='USBSPEED':
         req,speed=value
         if req in (0,5) and speed in DEVICE_SPEED and (req or speed<=1):
@@ -283,6 +290,18 @@ class Device:
             key=m[1]
             value=tuple(map(int,m[2].split()))
             if WIDTH.get(key)!=len(value):return
+            if key in ('BTBOARD','BTRECOVER','PANELRATE','FANBUSY','RGBIDS','VTFLOW','VTRECOVER'):
+                if any(v>0xffffffff or v<0 for i,v in enumerate(value)
+                       if key!='VTFLOW' or i!=7):return
+                if key=='VTFLOW' and not -(1<<31)<=value[7]<(1<<31):return
+                if key=='BTBOARD' and (value[0] not in (0,46) or value[1]>252 or value[2]>1):return
+                if key=='BTRECOVER' and (value[0]>4 or value[4]>11):return
+                if key=='PANELRATE' and (value[0] not in (0,60,90,120,165,185,240) or value[5] not in (0,60,90,120,165,185,240)):return
+                if key=='FANBUSY' and (value[0]>1 or value[1]>2 or value[2]>1):return
+                if key=='RGBIDS' and not (value[1]<value[0]<=8 and value[2]<=2):return
+            if key=='VIDEO':
+                if any(not (-(1<<31)<=v<(1<<31) if i in (0,1,2,12,13) else 0<=v<=0xffffffff)
+                       for i,v in enumerate(value)):return
             if key in ('HAPTICPROBE','HAPTICPLAY'):
                 side,step,chip,detail=value
                 if not (side in (0,1) and 0<=step<=9 and 0<=chip<=65535 and 0<=detail<=15):return
@@ -290,7 +309,7 @@ class Device:
                 if not step and (not chip or (key=='HAPTICPLAY' and detail!=7)):return
                 self.last[key+str(side)]=value
                 return
-            if key in ('TYPEC','UCSI','USBBOOT','USBCLOCK','USBSPEED','USBPIPE','USBROLE','USBHALT','XHCI','OTG','DPALT','DPLINK','DPHEAD','DPDPU','DPHIST','DPTRACE','DPAHIST'):
+            if key in ('TYPEC','UCSI','USBBOOT','USBCLOCK','USBSPEED','USBRESET','USBPIPE','USBROLE','USBHALT','XHCI','OTG','DPALT','DPLINK','DPHEAD','DPDPU','DPHIST','DPTRACE','DPAHIST'):
                 event=usb_event(key,value)
                 if event and (not self.usb or self.usb[-1]!=event):
                     self.usb.append(event)
@@ -484,6 +503,40 @@ class Device:
             phase=self.last['BTFRONT'][0]
             yield 'Hamilton early registration '+{0:'failed',1:'transport only',2:'transport and controller service'}.get(phase,'unknown')
         if 'BTCLIENT' in self.last:yield f'Hamilton power/boot reads/opens/speed requests {self.last["BTCLIENT"]}'
+        if 'PANELRATE' in self.last:
+            hz,down,up,why,restored,boot=self.last['PANELRATE']
+            last=f'{hz}Hz' if hz else 'unobserved'
+            yield f'Panel boot={boot}Hz TE_confirmed={last} down={down} up={up} last_backoff={why:#x} restored={restored}'
+        if 'VIDEO' in self.last:
+            st,rc,mmu,driver,clients,msgs,refused,opened,closed,decoded,bad,fw,pas,clock=self.last['VIDEO']
+            yield (f'Iris stage={st}/{rc} mmu={mmu} paravirt={driver} clients={clients} messages={msgs} '
+                   f'refused={refused} opened={opened} closed={closed} decoded={decoded} '
+                   f'frame_errors={bad} firmware_errors={fw} pas={pas} clock={clock}')
+        if 'VTRECOVER' in self.last:
+            faults,skips,restarts,restored,fmt,w,h,streak=self.last['VTRECOVER']
+            codec={int.from_bytes(f,'big'): f.decode() for f in (b'avc1',b'hvc1',b'hev1',b'vp09',b'av01')}
+            yield (f'Iris recovery faults={faults} skipped={skips} restarts={restarts} '
+                   f'output_resumed={restored} last_codec={codec.get(fmt,"unknown")} '
+                   f'size={w}x{h} consecutive_at_failure={streak}')
+        if 'VTFLOW' in self.last:
+            i,queued,hw,out,dropped,fail,step,rc,bad,sessions,raw,fw,api,state=self.last['VTFLOW']
+            yield (f'Video input={i} queued={queued} decoded={hw} returned={out} dropped={dropped} '
+                   f'host_errors={fail} stage={step}/{rc} frame_errors={bad} session_errors={sessions} '
+                   f'last_session_error={raw:#x} firmware_errors={fw} last_api_error={api:#x} paravirt={state}')
+        if 'BTBOARD' in self.last:
+            profile,changed,loaded=self.last['BTBOARD']
+            yield f'Hamilton RF profile={profile} bytes_changed={changed} NVM_sent={loaded}'
+        if 'BTRECOVER' in self.last:
+            owner,tries,auto,recovered,last,exits=self.last['BTRECOVER']
+            phase=('absent','starting','online','offline','blocked')[owner]
+            yield (f'Hamilton state={phase} attempts={tries} retries={auto} recovered={recovered} '
+                   f'last_failure={last} runtime_faults={exits}')
+        if 'FANBUSY' in self.last:
+            misses,pauses,hold=self.last['FANBUSY']
+            yield f'Fan last contention misses={misses} pauses={pauses} waiting_at_event={hold}'
+        if 'RGBIDS' in self.last:
+            count,index,confirmed=self.last['RGBIDS']
+            yield f'RGB discovery candidates={count} probing={index+1} confirmed={confirmed}'
         if 'BTHCI' in self.last:
             sent,reply,reset,last,failed,rc,late,op=self.last['BTHCI']
             yield f'Hamilton HCI commands={sent} replies={reply} resets={reset} last={last:04x} last_error={failed:04x}/{rc:02x} timeouts={late} last_timeout={op:04x}'

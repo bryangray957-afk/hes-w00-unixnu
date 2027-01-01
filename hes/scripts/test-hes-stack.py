@@ -1,5 +1,5 @@
 """Execute the HES stack initializer from the linked fileset and check its AMFI binding."""
-import argparse, hashlib, json, re, subprocess, sys, tempfile
+import os, argparse, hashlib, json, re, subprocess, sys, tempfile
 from pathlib import Path
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_LR
@@ -25,7 +25,7 @@ def run(work, legacy, previous=False):
     else:
         # Older release images have no build directory. Derive the slide
         # from the matching stock fileset and cross-check its AMFI entry.
-        stock=Image((root/'private/d12-work/mac17j').read_bytes())
+        stock=Image((Path(os.environ.get('HES_KERNELCACHE',root/'private/d12-work/mac17j'))).read_bytes())
         assert hashlib.sha256(stock.data).hexdigest()==source['inputs']['kernelcache_sha256']
         slide=image.base-stock.base
         amfi='com.apple.driver.AppleMobileFileIntegrity'

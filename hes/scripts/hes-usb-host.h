@@ -41,7 +41,7 @@ static int is_device(IOUSBDeviceInterface500 **dev){
     return 1;
 }
 static int acquire(IOUSBDeviceInterface500 **dev){
-    IOUSBFindInterfaceRequest req={255,0,0,0};
+    IOUSBFindInterfaceRequest req={255,0xffff,0xffff,0xffff};
     io_iterator_t it=0;
     if((*dev)->CreateInterfaceIterator(dev,&req,&it))return 0;
     io_service_t service=IOIteratorNext(it);
@@ -51,9 +51,12 @@ static int acquire(IOUSBDeviceInterface500 **dev){
     IOObjectRelease(service);
     IOUSBInterfaceInterface500 **p=link_if;
     UInt8 n,alt;
-    if(!p || (*p)->GetInterfaceNumber(p,&n) || n ||
-       (*p)->GetAlternateSetting(p,&alt) || alt || (*p)->USBInterfaceOpen(p))return 0;
+    if(!p || (*p)->GetInterfaceNumber(p,&n) || n || (*p)->USBInterfaceOpen(p))return 0;
     claimed=1;
+    // is_device() already verified both descriptors. A previous utility
+    // may have died in alt 1. Only reset it after an exclusive open.
+    if((*p)->GetAlternateSetting(p,&alt) || (alt && alt!=HES_BULK_ALT))return 0;
+    if(alt && (*p)->SetAlternateInterface(p,0))return 0;
     if((*p)->SetAlternateInterface(p,HES_BULK_ALT))return 0;
     selected=1;
     UInt8 count;
@@ -106,6 +109,7 @@ static void disconnect_link(void){
     if(selected && (*p)->SetAlternateInterface(p,0))fprintf(stderr,"传输接口未能复位，请重新接线。\n");
     if(claimed)(*p)->USBInterfaceClose(p);
     (*p)->Release(p);link_if=NULL;
+    claimed=selected=0;pipes[0]=pipes[1]=0;
 }
 static int exchange_block(int sending,void *block){
     IOUSBInterfaceInterface500 **p=link_if;

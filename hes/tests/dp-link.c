@@ -30,7 +30,12 @@ vm_offset_t ml_io_map_unmappable(vm_offset_t pa,vm_size_t bytes,unsigned attr){
 }
 uint32_t iceland_dpout_max_width(void){return 3840;}
 unsigned hes_dp_state(unsigned h){return h==sim.handle?sim.mode:0;}
-bool hes_external_start(void){return true;}
+static unsigned fail_head,head_calls;
+bool hes_external_start(void){
+    ++head_calls;
+    if(fail_head){--fail_head;return false;}
+    return true;
+}
 bool hes_dp_scanout_ready(void){return !joined || sim_ready();}
 bool hes_dp_scanout_busy(void){return joined?sim_busy():sim.busy;}
 void hes_dp_scanout_signal(void){++sim.signals;if(joined)sim_signal();}
@@ -182,6 +187,13 @@ static bool step(void){return hes_dp_link_update(sim.handle,sim.mode,(sim.mode&0
 static void test_early_display_failure(void){
     assert(!dp);
     reset(false,true);
+    fail_head=2;
+    assert(step() && !dp && !map_calls && head_calls==1);
+    for(unsigned i=0;i<10;i++)assert(step() && head_calls==1 && !sim.transactions);
+    IOSleep(250);
+    assert(step() && !dp && !map_calls && head_calls==2);
+    IOSleep(499);assert(step() && head_calls==2);
+    IOSleep(1);
     map_fail=3;
     for(unsigned i=0;i<3;i++){
         assert(step() && !dp && !hes_fault);
@@ -195,6 +207,16 @@ static void test_early_display_failure(void){
     assert(hes_dp_link_end() && !hes_fault);
     reset(false,false);++sim.handle;
     assert(step() && dp && dp->lk.up && map_calls==10);
+    // Exercise the actual generated RCG divider without truncating the
+    // fractional 0.5 kHz common to the wide NTSC modes.
+    for(unsigned k=0;k<2;k++){
+        unsigned pixel=k?296703u:593407u,m=0,n=0;
+        frac16(pixel,2u*rate_px[2],&m,&n);
+        assert(m && n && m<=65535 && n<=65535);
+        assert(s3_pclk_on(2,pixel,true) && dp->pm==m && dp->pn==n);
+        uint64_t a=(uint64_t)m*2u*rate_px[2],b=(uint64_t)pixel*n;
+        assert((a>b?a-b:b-a)*1000000ull<=b);
+    }
     sim.mode=0;
     assert(hes_dp_link_end() && !sim.aux);
     puts("HES DP startup failed before PHY, original USB lease usable and missing window restored on next attach OK");

@@ -97,13 +97,17 @@ struct HesTextureChoice {
     // arrival order. If the new entry cannot fit, leave the pool intact.
     template<class Pool,class Entry,class Retired>
     static bool makeRoom(Pool &p,uint64_t &bytes,const Entry &incoming,
-                         size_t slots,uint64_t limit,Retired &out){
-        if(!slots || p.size()>entries || !incoming.allocBytes || incoming.allocBytes>limit)
+                         size_t slots,uint64_t limit,Retired &out,uint64_t reserved=0){
+        if(reserved>bytes || reserved>limit || !slots || p.size()>entries || !incoming.allocBytes || incoming.allocBytes>limit)
             return false;
         const auto spare=limit-incoming.allocBytes;
+        if(reserved>spare)return false;
         if(p.size()<slots && bytes<=spare)return true;
         Remaining remaining(p,true);
         remaining.include(incoming);
+        // ReadyTexture can only detach a mapped, single-sample view. Its
+        // charge stays in bytes; count it once against the View quota too.
+        remaining.views+=reserved;
         bool drop[entries]={};
         uint64_t kept=bytes;
         size_t count=p.size();
@@ -114,7 +118,7 @@ struct HesTextureChoice {
             drop[i]=true;
             --count;
         }
-        if(count>=slots || kept>spare)return false;
+        if(count>=slots || kept>spare || kept<reserved)return false;
         size_t dst=0;
         for(size_t i=0;i<p.size();++i){
             if(drop[i])out.push_back(p[i].res);

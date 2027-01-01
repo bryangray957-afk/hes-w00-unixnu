@@ -2,11 +2,15 @@
 # Internal packaging stage. All inputs and intermediate secrets must be
 # confined to one private build. Never handle credentials in shell variables.
 set -euo pipefail
+source "$(dirname "$0")/../scripts/hes-toolchain.sh"
 cd "$(dirname "$0")/../.."
 umask 077
 ulimit -c 0
 work=${HES_DAILY_WORK:?use hes/build-daily.sh}
-[[ -d $work && ! -L $work && -O $work && $(stat -f '%Lp' "$work") == 700 ]]
+[[ -d $work && ! -L $work && -O $work ]]
+"$PYTHON" -B -c 'import os,stat,sys
+s=os.lstat(sys.argv[1])
+sys.exit(not (stat.S_ISDIR(s.st_mode) and s.st_uid==os.geteuid() and stat.S_IMODE(s.st_mode)==0o700))' "$work"
 [[ ! -e private/.ufs-diag-lock ]]
 unset PYTHONOPTIMIZE
 export PYTHONDONTWRITEBYTECODE=1
@@ -77,10 +81,10 @@ export HES_GMU_YIELD=${HES_GMU_YIELD:-0}
 (
     export HES_NATIVE_UI=1 HES_ZH_HANS=1 HES_DISPLAY_RECOVERY=1 HES_TABLET_UI=1
     export HES_READ_METER=1 HES_STAGE_TOUCH=1 HES_HIDPI=0 HES_RETINA_TRIAL=0
-    python3.14 -B hes/scripts/hes_large_seed.py
+    "$PYTHON" -B hes/scripts/hes_large_seed.py
 )
 if [[ ${HES_EXTERNAL_SEED:-0} == 1 ]]; then
-    xcrun clang++ -std=c++17 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
+    "$CXX" -std=c++17 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
         hes/system/test-external-seed.cpp -o "$work/test-seed"
     "$work/test-seed" "$work/external.dbr" "$work/hes-data.bin" | tee -a "$work/daily-tests.log"
 fi
@@ -104,12 +108,10 @@ bash hes/scripts/test-daily-linked.sh "$candidate"
 if [[ ${HES_EXTERNAL_SEED:-0} == 1 ]]; then
     mkdir "$candidate/external"
     if [[ ${HES_REUSE_M6:-0} == 1 && ( ${HES_VIDEO:-0} != 1 || ${HES_VIDEO_BOOT:-0} == 1 ) ]]; then
-        deployed=private/ufs-active.M6sKO1/external/hes-data.bin
+        deployed=$HES_M6_SEED
         cmp "$work/hes-data.bin" "$deployed"
-        /bin/cp -c "$deployed" "$candidate/external/"
-    else
-        cp "$work/hes-data.bin" "$candidate/external/"
     fi
+    cp "$work/hes-data.bin" "$candidate/external/hes-data.bin"
     (cd "$candidate/external" && shasum -a 256 hes-data.bin >SHA256SUMS)
 fi
 if [[ ${HES_EXTERNAL_ADSP:-0} == 1 ]]; then
@@ -118,9 +120,9 @@ if [[ ${HES_EXTERNAL_ADSP:-0} == 1 ]]; then
     cp "$work/external-adsp/"*.mbn "$dest/"
     (cd "$candidate/external" && shasum -a 256 private/var/firmware/audio/*.mbn >SHA256SUMS)
 fi
-python3.14 -B hes/scripts/finish-daily.py "$candidate" --trim | tee "$work/readback.log"
+"$PYTHON" -B hes/scripts/finish-daily.py "$candidate" --trim | tee "$work/readback.log"
 if [[ ${HES_REUSE_M6:-0} == 1 ]]; then
-    PYTHONPATH=hes/scripts python3.14 -B -c 'import sys,hes_external; from pathlib import Path; hes_external.audit(Path(sys.argv[1]),current=True)' "$candidate" | tee -a "$candidate/linked.txt"
+    PYTHONPATH=hes/scripts "$PYTHON" -B -c 'import sys,hes_external; from pathlib import Path; hes_external.audit(Path(sys.argv[1]),current=True)' "$candidate" | tee -a "$candidate/linked.txt"
 fi
 # Keep test summaries alongside the release. Do not retain build inputs,
 # provisioning details, compiler diagnostics or any temporary file paths.

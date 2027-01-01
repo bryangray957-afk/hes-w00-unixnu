@@ -276,7 +276,7 @@ if __name__ == '__main__':
     args.client_present |= args.ws_fence
     args.ws_overlap |= args.client_present
     args.baldur_desktop |= args.ws_overlap
-    version=31 if args.desktop_pool else 30 if args.ready_textures else 29 if args.parallel_reset else 28 if args.single_reset else 27 if args.ordered_prefix else 26 if args.fetch_runs else 25 if args.tile_order else 24 if args.pass_cost else 23 if args.turnip_passes else 22 if args.wide_passes else 21 if args.pass_chain else 20 if args.slice_fence else 19 if args.ui_passes else 18 if args.tile_bounds else 17 if args.ws_fence else 16 if args.client_present else 15 if args.ws_overlap else 14
+    version='31.1' if args.desktop_pool else 30 if args.ready_textures else 29 if args.parallel_reset else 28 if args.single_reset else 27 if args.ordered_prefix else 26 if args.fetch_runs else 25 if args.tile_order else 24 if args.pass_cost else 23 if args.turnip_passes else 22 if args.wide_passes else 21 if args.pass_chain else 20 if args.slice_fence else 19 if args.ui_passes else 18 if args.tile_bounds else 17 if args.ws_fence else 16 if args.client_present else 15 if args.ws_overlap else 14
     out = args.out or (hes_air_pack.GPU.with_name(f'hes-a840-render-v{version}')
                        if args.baldur_desktop else hes_air_pack.GPU)
     gmem = args.gmem or args.baldur_desktop

@@ -64,7 +64,7 @@ def staged_source():
     version = os.getenv('HES_RENDER_VERSION', '7')
     if version not in ('5', '7', '8', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31'):
         raise ValueError('HES_RENDER_VERSION must be 5, 7, 8 or 10 through 31')
-    base=GPU.with_name('hes-a840-render-v' + version)
+    base=GPU.with_name('hes-a840-render-v' + ('31.1' if version=='31' else version))
     if int(version)>=10:
         gmem=int(version)>=11
         desktop=int(version)>=13

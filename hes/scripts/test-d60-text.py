@@ -27,6 +27,7 @@ static uint64_t hes_sheng_smc2(uint64_t fid, uint64_t a, uint64_t b, uint64_t *s
     fn = fn.replace('__asm__ volatile("isb; mrs %0, cntvct_el0; mrs %1, cntfrq_el0" : "=r"(ticks), "=r"(freq));', 'ticks = 120; freq = 10;')
 code='''
 #include <stdint.h>
+#include <stdbool.h>
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -200,47 +201,32 @@ elif 'hes_watchdog_sample' in fn:
  assert(!strcmp(sample, "D82 SEC 5 N 1 CNT 12 RC 00000000 X2 000000000000002A"));
 """)
 if 'hes_late_panic_hold(void)' in fn:
-    import re
     at=code.index('void hes_late_panic_hold(void)')
-    hold,count=re.subn(r'__asm__ volatile\(.*?\);',lambda m:
-        'freq = mock_hz;' if 'cntfrq' in m[0] else 'start = 0;' if 'start' in m[0]
-        else 'now = ++mock_ticks; if (mock_ticks == ack_at) hes_panic_sent = 1;',
-        code[at:], flags=re.S)
-    assert count==3
-    code=code[:at]+'static unsigned mock_ticks, mock_hz, ack_at;\n'+hold
+    assert 'cntvct_el0' not in code[at:] and 'cntfrq_el0' not in code[at:]
     code=code.replace(' puts("history,', '''
- hes_gui_events=1u<<10;
+ fb[1948][96]=0; hes_gui_events=1u<<10;
  hes_frozen=0;
  hes_draw(840,"HIDDEN",0xffffffffU);
  assert(!fb[840][96]);
  hes_frozen=1;
  memset(hes_first_message,'F',390);
  hes_message_ready=1;
- mock_hz=1;
  hes_late_panic_hold();
- assert(!mock_ticks);
+ assert(!fb[1948][96]);
  hes_gui_events|=1;
  hes_message_ready=0;
  hes_late_panic_hold();
- assert(!mock_ticks);
+ assert(!fb[1948][96]);
  hes_message_ready=1;
- mock_hz=0;
  hes_late_panic_hold();
- assert(!mock_ticks);
- mock_hz=1;
- hes_late_panic_hold();
- assert(mock_ticks==30 && fb[1948][96]==0xffff9040U);
+ assert(fb[1948][96]==0xffff9040U);
  hes_draw(840,"BAD",0xffffffffU);
  hes_draw(2285,"BAD",0xffffffffU);
  assert(!fb[840][96] && !fb[2285][96]);
  for(unsigned i=0;i<5;i++)assert(fb[1972+i*24][96]==0xffff9040U);
- mock_ticks=0;
- ack_at=3;
- hes_late_panic_hold();
- assert(mock_ticks==3);
- hes_late_panic_hold();
- assert(mock_ticks==3);
- puts("late panic timeout, display handoff and USB completion OK");
+ hes_panic_sent=1;fb[1948][96]=0;
+ hes_late_panic_hold();assert(!fb[1948][96]);
+ puts("late panic single draw, display handoff and USB completion OK");
  puts("history,''')
 if 'uintptr_t hes_panic_bgra;' in fn:
     clean='__asm__ volatile("dc cvac, %0" :: "r"(mirror) : "memory");'
@@ -275,34 +261,34 @@ with tempfile.TemporaryDirectory() as d:
  subprocess.run(['clang','-x','c','-Wall','-Werror','-o',d+'/check','-'],input=code,text=True,check=True)
  subprocess.run([d+'/check'],check=True)
 
-# Exercise the actual label updates with one synthetic tick per second.
-start = s.index('char label[] = "D49 FASTBOOT')
-timer = s[start:s.index('if (!hes_restart_reason)', start)]
+# Replay the exact diagnostic delay with a working and a stopped counter.
 import re
-timer, count = re.subn(r'__asm__ volatile\(.*?\);', lambda m:
-    'freq = 1;' if 'cntfrq' in m[0] else 'start = 0;' if 'dsb' in m[0] else 'now++;',
-    timer, flags=re.S)
-assert count == 3
-check = '''
+start=s.index('hes_reset_status("HES FASTBOOT IN 2 S")')
+timer=s[start:s.index('hes_reset_status("D49 IMEM WRITE")',start)]
+timer,count=re.subn(r'__asm__ volatile\(.*?\);',lambda m:
+    'freq=rate;' if 'cntfrq' in m[0] else 'start=0;' if 'dsb' in m[0]
+    else 'now=stalled?0:++ticks;',timer,flags=re.S)
+assert count==3 and 'if (!--spins)' in timer
+check='''
 #include <stdint.h>
 #include <assert.h>
-#include <stdio.h>
 #include <string.h>
-static unsigned now;
-static void hes_reset_status(const char *label) {
-    char expected[40];
-    snprintf(expected, sizeof expected, "D49 FASTBOOT IN %02u S", 10-now);
-    assert(now < 10 && !strcmp(label, expected));
-    puts(label);
+static uint64_t rate,ticks;
+static int stalled,reset;
+static void hes_reset_status(const char *s){assert(!strcmp(s,"HES FASTBOOT IN 2 S"));}
+static void countdown(void){
+    uint64_t freq,start,now;
+'''+timer+'''
+    ++reset;
 }
-static void countdown(void) {
-    uint64_t freq, start;
-''' + timer + '''
+int main(void){
+    countdown();assert(!reset && !ticks);
+    rate=10;countdown();assert(reset==1 && ticks==20);
+    stalled=1;countdown();assert(reset==1 && ticks==20);
+    rate=1ULL<<32;countdown();assert(reset==1);
 }
-int main(void) { countdown(); assert(now == 10); }
 '''
 with tempfile.TemporaryDirectory() as d:
     subprocess.run(['clang','-x','c','-Wall','-Werror','-o',d+'/timer','-'],input=check,text=True,check=True)
-    output = subprocess.check_output([d+'/timer'],text=True,timeout=3)
-    assert output.splitlines() == [f'D49 FASTBOOT IN {i:02} S' for i in range(10,0,-1)]
-    print('D49 countdown labels 10 through 01 OK')
+    subprocess.run([d+'/timer'],check=True,timeout=4)
+print('Opt-in post-log reset delay: bounded 2s, stopped and invalid timers OK')

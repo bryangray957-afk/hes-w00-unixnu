@@ -1,0 +1,9 @@
+# Historical D243 diagnostics only. Never selected for desktop builds.
+hes-d243-event.patch
+hes-d243-loop.patch
+hes-d243-caller.patch
+hes-d243-dma.patch
+hes-d243-regs.patch
+hes-d243-live-dma.patch
+hes-d243-ep0.patch
+hes-d243-trb.patch

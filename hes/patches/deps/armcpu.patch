@@ -1,8 +1,15 @@
-diff --git a/ArmCpu.cpp b/ArmCpu.cpp
-index 3f78b2d..2b7f30f 100644
 --- a/ArmCpu.cpp
 +++ b/ArmCpu.cpp
-@@ -415,6 +415,38 @@ static uint64_t gCoreAffinity[ARMCPU_SMP_SLOTS];
+@@ -383,7 +383,7 @@
+ // only needs the virtual addresses and its own redistributor frame.
+ static OSSharedPtr<IOMemoryMap> gDistMap, gRedistMap;
+ static uintptr_t gDist = 0, gFrames = 0;
+-static uint64_t gFramesSize = 0;
++static uint64_t gFramesSize = 0, gFramesPhysical = 0;
+ static IOCPUInterruptController *gController = nullptr;
+ static volatile uint32_t gGicShared = 0;
+ static uint64_t gRedistStride = 0; // DT redistributor-stride; 0 = infer from GICR_TYPER.VLPIS
+@@ -415,6 +415,39 @@
  static uint8_t gCoreClusterType[ARMCPU_SMP_SLOTS];
  static volatile uint32_t gCoreOnlineMask = 0;
  static uint32_t gExpectedOnlineMask = 0;
@@ -12,7 +19,8 @@ index 3f78b2d..2b7f30f 100644
 +static HesLpiHandler gHesLpiHandler;
 +extern "C" bool armcpu_its_frames (uintptr_t *frames, uint64_t *pa, HesLpiHandler handler)
 +{
-+  if (!frames || !pa || !handler || !gDist || !gFrames || gFramesSize != 0x200000 ||
++  if (!frames || !pa || !handler || !gDist || !gFrames || !gFramesPhysical || (gFramesPhysical & 65535) ||
++      gFramesPhysical > (1ull << 48) - 0x200000 || gFramesSize != 0x200000 ||
 +      !(read32 (gDist, 4) & (1u << 17)) ||
 +      (__atomic_load_n (&gCoreOnlineMask, __ATOMIC_ACQUIRE) & 0x30) != 0x30) { return false; }
 +  unsigned found = 0;
@@ -25,7 +33,7 @@ index 3f78b2d..2b7f30f 100644
 +      if (gCoreAffinity[4 + q] != (type >> 32) || !(type & 1) ||
 +          (read32 (frame, 0x14) & 6) || (found & (1u << q))) { return false; }
 +      frames[q] = frame;
-+      pa[q] = 0x17080000ull + offset;
++      pa[q] = gFramesPhysical + offset;
 +      found |= 1u << q;
 +    }
 +    if (type & 16) {
@@ -41,7 +49,15 @@ index 3f78b2d..2b7f30f 100644
  static int32_t gSpiCpuArg = -1;            // -1: auto P-core RR (excl. prime); 0: keep CPU0; 1..15: pin logical CPU
  static volatile uint32_t gSmpSpiReady = 0;
  static volatile uint32_t gSpiSleepPendingRestore = 0;
-@@ -1296,6 +1328,15 @@ void ArmCpu::interrupt (void)
+@@ -575,6 +608,7 @@
+   gRedistMap = redistributors;
+   gDist = dist;
+   gFrames = redistBase;
++  gFramesPhysical = bus[1] + regions[2] - bus[0];
+   gFramesSize = redistSize;
+   return true;
+ }
+@@ -1296,6 +1330,15 @@
      uint64_t id;
      __asm__ volatile ("mrs %0, icc_iar1_el1" : "=r" (id));
      armcpu_irq_id=static_cast<uint32_t>(id & 0xffffff);
@@ -57,7 +73,7 @@ index 3f78b2d..2b7f30f 100644
      if ((id & 0xffffff) >= 1020) {
        armcpu_irq_phase=0;
        if (drained > 128) { armcpu_irq_long_drains = armcpu_irq_long_drains + 1; }
-@@ -1910,13 +1951,40 @@ static IOReturn spiAttachUnlocked (uint32_t intid, bool edge, void (*handler) (v
+@@ -1910,13 +1953,40 @@
    return kIOReturnSuccess;
  }
  
@@ -99,7 +115,7 @@ index 3f78b2d..2b7f30f 100644
    IOLockUnlock (lock); return result;
  }
  
-@@ -1929,6 +1997,7 @@ extern "C" IOReturn armcpu_spi_share (uint32_t intid, void (*handler) (void *),
+@@ -1929,6 +1999,7 @@
    if (lock == nullptr) { return kIOReturnNoResources; }
    IOLockLock (lock);
    const uint32_t used = __atomic_load_n (&gSpiUsed, __ATOMIC_ACQUIRE);
@@ -107,10 +123,12 @@ index 3f78b2d..2b7f30f 100644
    bool found = false; IOReturn result = kIOReturnSuccess;
    for (uint32_t slot = 0; slot < used; ++slot) {
      if (gSpi[slot].id != intid) { continue; }
-@@ -1960,6 +2029,25 @@ extern "C" IOReturn armcpu_spi_mask (uint32_t intid, bool masked)
+@@ -1958,6 +2029,25 @@
+   write32 (gDist, (masked ? 0x180U : 0x100U) + (intid / 32) * 4, 1U << (intid % 32));
+   __asm__ volatile ("dsb sy" ::: "memory");
    return kIOReturnSuccess;
- }
- 
++}
++
 +// Read-only diagnostic snapshot. No registration, acknowledgement or ownership.
 +extern "C" uint32_t armcpu_spi_observe (uint32_t intid)
 +{
@@ -128,26 +146,6 @@ index 3f78b2d..2b7f30f 100644
 +  __asm__ volatile ("dsb sy" ::: "memory");
 +  const uint32_t after = __atomic_load_n (&gSpiRoutes[intid], __ATOMIC_ACQUIRE);
 +  return value | ((before | after) ? 32U : 0U) | (before != after ? 64U : 0U);
-+}
-+
- extern "C" uint64_t armcpu_spi_count (uint32_t intid)
- {
-   const uint32_t used = __atomic_load_n (&gSpiUsed, __ATOMIC_ACQUIRE);
-@@ -2091,3 +2179,17 @@ extern "C" unsigned armcpu_stats_row (unsigned index, char *row, unsigned size)
-             static_cast<unsigned long long> (core.takenMost[1] * 1000000ULL / hz));
-   return static_cast<unsigned> (strnlen (row, size));
  }
-+
-+// HES D223 diagnostic: one pending request on the already registered, masked USB SPI.
-+extern "C" unsigned hes_gic_test223 (void)
-+{
-+  constexpr uint32_t id = 165, off = (id / 32) * 4, bit = 1u << (id % 32);
-+  static unsigned issued;
-+  if (!gDist || !armcpu_gic_ready || !__atomic_load_n (&gSpiRoutes[id], __ATOMIC_ACQUIRE)) return 0;
-+  if ((read32 (gDist, 0x100 + off) | read32 (gDist, 0x200 + off) | read32 (gDist, 0x300 + off)) & bit) return 0;
-+  if (__atomic_exchange_n (&issued, 1u, __ATOMIC_ACQ_REL)) return 0;
-+  __asm__ volatile ("dsb ishst" ::: "memory");
-+  write32 (gDist, 0x200 + off, bit);
-+  __asm__ volatile ("dsb sy" ::: "memory");
-+  return 3u | ((read32 (gDist, 0x200 + off) & bit) ? 4u : 0u);
-+}
+ 
+ extern "C" uint64_t armcpu_spi_count (uint32_t intid)

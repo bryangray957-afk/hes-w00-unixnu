@@ -1,0 +1,1188 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 09067002e672375f3d74f29559eab5ef3b441582..0dfde5f9a5d23c439d765bfe00240f837d9869d6 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -4,6 +4,7 @@
+ 
+ #include <kern/bits.h>
+ #include <kern/task.h>
++#include <kern/backtrace.h>
+ #include <kern/thread.h>
+ #include <kern/assert.h>
+ #include <kern/clock.h>
+@@ -79,6 +80,71 @@ __XNU_PRIVATE_EXTERN    int             syscalls_log[SYS_MAXSYSCALL];
+ extern int mach_trap_count;
+ #endif
+ 
++extern const char *syscallnames[];
++unsigned hes_pid1_seq, hes_pid1_fcntl, hes_pid1_code, hes_gui_events, hes_message_ready; char hes_first_message[391];
++char hes_abort_detail[256];
++unsigned hes_abort_state;
++/* Nonblocking boot flight recorder. Only copy fixed records while holding the gate. */
++struct hes_events {
++	unsigned head, tail;
++	char records[256][96];
++};
++static struct hes_events hes_normal, hes_important;
++static unsigned hes_gate;
++unsigned hes_drops;
++void hes_record(const char *);
++unsigned hes_take(char *);
++void
++hes_record(const char *s)
++{
++	bool urgent = !strncmp(s, "OD ", 3) || !strncmp(s, "ABORT ", 6) || !strncmp(s, "BT ", 3) ||
++	    !strncmp(s, "AKS ", 4) || !strncmp(s, "SHIM ", 5) || !strncmp(s, "EN0 ", 4) ||
++	    !strncmp(s, "EXIT ", 5) || !strncmp(s, "EXEC ", 5) || !strncmp(s, "REASON ", 7);
++	struct hes_events *q = urgent ? &hes_important : &hes_normal;
++	if (!__sync_bool_compare_and_swap(&hes_gate, 0, 1)) {
++		__atomic_fetch_add(&hes_drops, 1, __ATOMIC_RELAXED);
++		return;
++	}
++	if (q->head - q->tail >= 256) {
++		q->tail++;
++		__atomic_fetch_add(&hes_drops, 1, __ATOMIC_RELAXED);
++	}
++	char *dst = q->records[q->head++ & 255];
++	memset(dst, 0, 96);
++	strlcpy(dst, s, 96);
++	__atomic_store_n(&hes_gate, 0, __ATOMIC_RELEASE);
++}
++unsigned
++hes_take(char *dst)
++{
++	unsigned id = 0;
++	if (!__sync_bool_compare_and_swap(&hes_gate, 0, 1)) return 0;
++	struct hes_events *q = hes_important.head != hes_important.tail ? &hes_important : &hes_normal;
++	if (q->head != q->tail) {
++		memcpy(dst, q->records[q->tail & 255], 96);
++		id = (++q->tail & 0x1fffffff) | (q == &hes_important ? 0x20000000 : 0);
++	}
++	__atomic_store_n(&hes_gate, 0, __ATOMIC_RELEASE);
++	return id;
++}
++extern void hes_early_line(unsigned, const char *);
++extern void hes_user_row(unsigned, const char *);
++void hes_mach_event(struct proc *, int);
++void
++hes_mach_event(struct proc *p, int trap)
++{
++	static unsigned count;
++	if (p && proc_pid(p) == 1) {
++		unsigned n = __atomic_add_fetch(&count, 1, __ATOMIC_RELAXED);
++		if (n <= 512 || !(n & 255)) {
++			char msg[72];
++			snprintf(msg, sizeof(msg), "PID1 MACH %u TRAP %d", n, trap);
++			hes_user_row(0, msg);
++			if (n <= 128 || (n >= 270 && n <= 512)) hes_early_line(0, msg);
++		}
++	}
++}
++
+ /*
+  * Function:	unix_syscall
+  *
+@@ -149,6 +215,104 @@ unix_syscall(
+ 	}
+ #endif
+ 	pid = proc_pid(proc);
++	/* Record the first child abort before the boot supervisor handles it. */
++	if (pid > 1 && (code == SYS_abort_with_payload ||
++	    ((code == SYS___pthread_kill || code == SYS_kill) && uthread->uu_arg[1] == SIGABRT)) &&
++	    __sync_bool_compare_and_swap(&hes_abort_state, 0, 1)) {
++		char reason[142] = { 0 };
++		if (code == SYS_abort_with_payload && uthread->uu_arg[4]) {
++			size_t copied = 0;
++			(void)copyinstr((user_addr_t)uthread->uu_arg[4], reason, sizeof(reason), &copied);
++			reason[sizeof(reason)-1] = 0;
++		}
++		snprintf(hes_abort_detail, sizeof(hes_abort_detail), "%s pid %d call %u ns %u code %llx %.141s",
++		    proc->p_comm, pid, (unsigned)code,
++		    code == SYS_abort_with_payload ? (unsigned)uthread->uu_arg[0] : 0,
++		    code == SYS_abort_with_payload ? (unsigned long long)uthread->uu_arg[1] : 0ULL, reason);
++		__atomic_store_n(&hes_abort_state, 2, __ATOMIC_RELEASE);
++	}
++	if (pid > 1 && (pid < 128 || (!strcmp(proc->p_comm, "WindowServer") || !strcmp(proc->p_comm, "loginwindow"))) && (code == SYS_abort_with_payload ||
++	    ((code == SYS___pthread_kill || code == SYS_kill) && uthread->uu_arg[1] == SIGABRT))) {
++		char line[96], reason[96] = {0};
++		bool payload = code == SYS_abort_with_payload;
++		if (payload && uthread->uu_arg[4]) {
++			size_t n = 0;
++			(void)copyinstr((user_addr_t)uthread->uu_arg[4], reason, sizeof(reason)-1, &n);
++		}
++		snprintf(line, sizeof(line), "ABORT %d %s %u ns %u code %llx", pid, proc->p_comm,
++		    (unsigned)code, payload ? (unsigned)uthread->uu_arg[0] : 0,
++		    payload ? (unsigned long long)uthread->uu_arg[1] : 0ULL);
++		hes_record(line);
++		if (reason[0]) {
++			snprintf(line, sizeof(line), "REASON %d %.74s", pid, reason);
++			hes_record(line);
++		}
++		typedef uintptr_t hes_pc_t __kernel_data_semantics;
++		hes_pc_t pcs[12] = {0};
++		struct backtrace_user_info inf = BTUINFO_INIT;
++		unsigned n = backtrace_user(pcs, 12, NULL, &inf);
++		for (unsigned i = 0; i < n && i < 12; i += 4) {
++			snprintf(line, sizeof(line), "BT %d %u %llx %llx %llx %llx", pid, i,
++			    (unsigned long long)pcs[i], (unsigned long long)pcs[i+1],
++			    (unsigned long long)pcs[i+2], (unsigned long long)pcs[i+3]);
++			hes_record(line);
++		}
++	}
++	/* D50: capture PID 1 before exit or signal delivery, outside signal locks. */
++	if (pid == 1 && (code == SYS_abort_with_payload || code == SYS_exit ||
++	    ((code == SYS___pthread_kill || code == SYS_kill) && uthread->uu_arg[1] == SIGABRT))) {
++		extern void hes_spawn_row(unsigned, const char *);
++		typedef uintptr_t hes_frame_t __kernel_data_semantics;
++		hes_frame_t frames[24] = { 0 };
++		struct backtrace_user_info info = BTUINFO_INIT;
++		unsigned n = backtrace_user(frames, 24, NULL, &info);
++		uint64_t dyld[2] = { 0 }, main_addr = 0;
++		user_addr_t addr = task_get_all_image_info_addr(current_task());
++		if (addr && !copyin(addr, dyld, sizeof(dyld)) && (dyld[0] >> 32) && dyld[1]) {
++			if (copyin(dyld[1], &main_addr, sizeof(main_addr))) {
++				main_addr = 0;
++			}
++		}
++		char row[79];
++		snprintf(row, sizeof(row), "D50 CALL %u TID %llu MAIN %llX FRAMES %u",
++		    (unsigned)code, (unsigned long long)thread_tid(current_thread()),
++		    (unsigned long long)main_addr, n);
++		hes_spawn_row(0, row);
++		for (unsigned j = 0; j < 24; j += 4) {
++			snprintf(row, sizeof(row), "BT %02u %llX %llX %llX %llX", j,
++			    (unsigned long long)frames[j], (unsigned long long)frames[j + 1],
++			    (unsigned long long)frames[j + 2], (unsigned long long)frames[j + 3]);
++			hes_spawn_row(1 + j / 4, row);
++		}
++	}
++	char child_name[20] = { 0 };
++	if (pid > 1 || (pid == 1 && code == SYS_posix_spawn)) {
++		strlcpy(child_name, proc->p_comm, sizeof(child_name));
++	}
++	static unsigned events;
++	unsigned seq = pid == 1 ? __atomic_add_fetch(&events, 1, __ATOMIC_RELAXED) : 0;
++	/* D35 stopped showing individual BSD calls before launchd startup. */
++	if (seq) {
++		extern unsigned hes_pid1_seq;
++		__atomic_store_n(&hes_pid1_code, (unsigned)code, __ATOMIC_RELAXED);
++		__atomic_store_n(&hes_pid1_seq, seq, __ATOMIC_RELAXED);
++	}
++	if (seq == 1900) {
++		extern void hes_watch_init_task(void);
++		hes_watch_init_task();
++	}
++	int detail = seq >= 1650 && seq <= 4096;
++	int report = seq && (seq <= 1024 || detail || !(seq & 255));
++	if (report) {
++		char msg[72];
++		snprintf(msg, sizeof(msg), "PID1 BSD %u CALL %u TID %llu", seq, (unsigned)code,
++		    (unsigned long long)thread_tid(current_thread()));
++		hes_user_row(1, msg);
++		if (seq <= 256 || detail || !(seq & 255)) {
++			snprintf(msg, sizeof(msg), "IN %u %u %s", seq, (unsigned)code, syscallnames[syscode]);
++			hes_early_line(0, msg);
++		}
++	}
+ 
+ #ifdef CONFIG_IOCOUNT_TRACE
+ 	uthread->uu_iocount = 0;
+@@ -180,6 +344,63 @@ unix_syscall(
+ 	AUDIT_SYSCALL_ENTER(code, proc, uthread);
+ 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
++	if (!strcmp(child_name, "apfs_boot_util") && (code == SYS_renameatx_np ||
++	    code == SYS_mkdirat || code == SYS_openat || code == SYS_fstatat64)) {
++		char msg[96];
++		snprintf(msg, sizeof(msg), "OD seed %d %s err=%d", pid, syscallnames[syscode], error);
++		hes_record(msg);
++	}
++	if (!strcmp(child_name, "opendirectoryd")) {
++		int arg = -1;
++		switch (code) {
++		case SYS_openat: case SYS_openat_nocancel: case SYS_openat_dprotected_np:
++		case SYS_getattrlistat: case SYS_readlinkat: case SYS_fstatat64: arg = 1; break;
++		case SYS_open: case SYS_open_nocancel: case SYS_open_dprotected_np:
++		case SYS_stat64: case SYS_lstat64: case SYS_getattrlist:
++		case SYS_readlink: case SYS_access: arg = 0; break;
++		}
++		char odpath[256] = {0}, msg[96];
++		const char *label = NULL;
++		if (arg >= 0) {
++			size_t copied = 0;
++			int rc = copyinstr((user_addr_t)uthread->uu_arg[arg], odpath, sizeof(odpath)-1, &copied);
++			if (!rc) {
++				if (strnstr(odpath, "dslocal", sizeof(odpath))) label = "dslocal";
++				else if (!strncmp(odpath, "/System/Library/OpenDirectory/", 30)) label = odpath+30;
++				else if (strnstr(odpath, "OpenDirectory/", sizeof(odpath))) label = "OD override";
++				else if (!strcmp(odpath, "Search.plist") || !strcmp(odpath, "Local.plist")) label = odpath;
++			}
++		}
++		if (label || (error && (code == SYS_mmap || code == SYS_map_with_linking_np || code == SYS_fcntl)) ||
++		    (arg >= 0 && (error == EACCES || error == EPERM || error == EIO))) {
++			static unsigned od_count;
++			if (__atomic_fetch_add(&od_count, 1, __ATOMIC_RELAXED) < 128) {
++				snprintf(msg, sizeof(msg), "OD %d %s err=%d %.58s", pid, syscallnames[syscode], error, label ? label : "other");
++				hes_record(msg);
++			}
++		}
++	}
++	static unsigned hes_mac_success;
++	bool sample_mac = code == SYS___mac_syscall && (error || !strcmp(child_name, "opendirectoryd") ||
++	    !strcmp(child_name, "applekeystored") || !strcmp(child_name, "WindowServer") || !strcmp(child_name, "loginwindow") ||
++	    __atomic_fetch_add(&hes_mac_success, 1, __ATOMIC_RELAXED) < 32);
++	if (pid > 0 && (pid < 128 || (!strcmp(child_name, "WindowServer") || !strcmp(child_name, "loginwindow"))) && (code == SYS_mount || code == SYS_unmount ||
++	    code == SYS_posix_spawn || code == SYS_execve || sample_mac ||
++	    (error && (!strncmp(child_name, "mount", 5) || !strncmp(child_name, "apfs", 4) || !strcmp(child_name, "applekeystored") || ((!strcmp(child_name, "WindowServer") || !strcmp(child_name, "loginwindow")) && error != ENOENT && error != EAGAIN && error != EINTR))))) {
++		char path[64] = {0}, line[96];
++		int arg = -1;
++		switch (code) {
++		case SYS_mount: case SYS_posix_spawn: case SYS_openat: case SYS_openat_nocancel: arg = 1; break;
++		case SYS___mac_syscall: case SYS_open: case SYS_open_nocancel: case SYS_unmount: case SYS_access:
++		case SYS_execve: case SYS_stat64: case SYS_lstat64: case SYS_fsctl: arg = 0; break;
++		}
++		if (arg >= 0) {
++			size_t copied = 0;
++			(void)copyinstr((user_addr_t)uthread->uu_arg[arg], path, sizeof(path)-1, &copied);
++		}
++		snprintf(line, sizeof(line), "%d %.16s %s err=%d %.60s", pid, child_name, syscallnames[syscode], error, path);
++		if (error != ENOENT || !strnstr(path, "FeatureFlags/", sizeof(path))) hes_record(line);
++	}
+ 
+ #if CONFIG_MACF
+ skip_syscall:
+@@ -204,6 +425,112 @@ skip_syscall:
+ 	assertf(prior == NULL, "thread_set_allocation_name(\"%s\") not cleared", kern_allocation_get_name(prior));
+ #endif /* DEBUG || DEVELOPMENT */
+ 
++	if (report) {
++		char msg[72];
++		snprintf(msg, sizeof(msg), "PID1 RETURN %u CALL %u ERR %d", seq, (unsigned)code, error);
++		hes_user_row(2, msg);
++		if (seq <= 256 || detail || !(seq & 255)) {
++			char ret[72];
++			snprintf(ret, sizeof(ret), "OUT %u ERR %d %s", seq, error, syscallnames[syscode]);
++			hes_early_line(0, ret);
++		}
++		if (error) {
++			if (detail && error == ENOENT && (code == SYS_open ||
++			    code == SYS_access || code == SYS_lstat64 || code == SYS_stat64 ||
++			    code == SYS_readlink || code == SYS_execve || code == SYS_posix_spawn)) {
++				char path[96] = { 0 };
++				unsigned slot = code == SYS_posix_spawn ? 1 : 0;
++				size_t copied = 0;
++				int status = copyinstr((user_addr_t)uthread->uu_arg[slot],
++				    path, sizeof(path), &copied);
++				if (status == 0 || status == ENAMETOOLONG) {
++					path[sizeof(path) - 1] = 0;
++					snprintf(msg, sizeof(msg), "MISS %u %u %.52s", seq, (unsigned)code, path);
++					hes_early_line(0, msg);
++				}
++			}
++			hes_user_row(3, msg);
++		}
++	}
++	/* D61: display the fixed RAM probe's short Bash output. */
++	if (pid > 1 && !strcmp(child_name, "bash") &&
++	    (code == SYS_write || code == SYS_write_nocancel) &&
++	    (uthread->uu_arg[0] == 1 || uthread->uu_arg[0] == 2)) {
++		extern void hes_spawn_row(unsigned, const char *);
++		char buf[64] = { 0 }, line[79];
++		unsigned n = error ? 0 : (unsigned)uthread->uu_rval[0];
++		if (n >= sizeof(buf)) {
++			n = sizeof(buf) - 1;
++		}
++		if (n && !copyin((user_addr_t)uthread->uu_arg[1], buf, n)) {
++			for (unsigned i = 0; i < n; i++) {
++				if (buf[i] < 32 || buf[i] > 126) {
++					buf[i] = ' ';
++				}
++			}
++			snprintf(line, sizeof(line), "D61 FD%u %s", (unsigned)uthread->uu_arg[0], buf);
++		} else {
++			snprintf(line, sizeof(line), "D61 BASH WRITE ERR %d N %u", error, n);
++		}
++		hes_spawn_row(uthread->uu_arg[0] == 1 ? 8 : 10, line);
++	}
++	/* D60: report stdout completion without copying user buffers. */
++	if (pid > 1 && !strcmp(child_name, "echo") && uthread->uu_arg[0] == 1 &&
++	    (code == SYS_write || code == SYS_write_nocancel ||
++	    code == SYS_writev || code == SYS_writev_nocancel)) {
++		extern void hes_spawn_row(unsigned, const char *);
++		char line[79];
++		snprintf(line, sizeof(line), "D60 ECHO PID %d STDOUT BYTES %d ERR %d",
++		    pid, error ? 0 : (int)uthread->uu_rval[0], error);
++		hes_spawn_row(8, line);
++	}
++	if (pid == 1 && (code == SYS_guarded_open_np || code == SYS_open ||
++	    code == SYS_openat || code == SYS_open_nocancel || code == SYS_openat_nocancel)) {
++		extern void hes_spawn_row(unsigned, const char *);
++		char path[128] = { 0 };
++		char line[79];
++		unsigned arg = (code == SYS_openat || code == SYS_openat_nocancel) ? 1 : 0;
++		size_t copied = 0;
++		int rc = copyinstr((user_addr_t)uthread->uu_arg[arg], path, sizeof(path), &copied);
++		path[sizeof(path) - 1] = 0;
++		if (code == SYS_guarded_open_np && error) {
++			snprintf(line, sizeof(line), "GUARD ERR %d RC %d %.54s", error, rc, path);
++			hes_spawn_row(6, line);
++		}
++		if (!rc && (strnstr(path, "local.hes.probe", sizeof(path)) || strnstr(path, "LaunchDaemons", sizeof(path)))) {
++			static unsigned probe_seen;
++			if (strnstr(path, "local.hes.probe", sizeof(path)) ||
++			    !__atomic_load_n(&probe_seen, __ATOMIC_RELAXED)) {
++				if (strnstr(path, "local.hes.probe", sizeof(path))) {
++					__atomic_store_n(&probe_seen, 1, __ATOMIC_RELAXED);
++				}
++				snprintf(line, sizeof(line), "JOB OPEN %d %.60s", error, path);
++				hes_spawn_row(7, line);
++			}
++		}
++	}
++	if (pid == 1 && code == SYS_posix_spawn) {
++		extern void hes_spawn_row(unsigned, const char *);
++		static unsigned first_spawn;
++		if (!__atomic_exchange_n(&first_spawn, 1, __ATOMIC_RELAXED)) {
++			char row[64];
++			snprintf(row, sizeof(row), "FIRST SPAWN ERR %d", error);
++			hes_spawn_row(4, row);
++		}
++	}
++	if ((pid == 1 && code == SYS_posix_spawn) ||
++	    (pid > 1 && (!strncmp(child_name, "rc.temporary", 12) || !strcmp(child_name, "echo") || !strcmp(child_name, "xpcproxy")))) {
++		extern void hes_console_bytes(const char *, unsigned);
++		static unsigned observed;
++		unsigned bit = pid == 1 ? 1 : !strcmp(child_name, "xpcproxy") ? 2 :
++		    (code == SYS_write || code == SYS_writev || code == SYS_write_nocancel) ? 8 : 4;
++		if (!(__atomic_fetch_or(&observed, bit, __ATOMIC_RELAXED) & bit)) {
++			char line[78];
++			snprintf(line, sizeof(line), "\nCHILD TEST %s PID %d %s ERR %d",
++			    child_name, pid, syscallnames[syscode], error);
++			hes_console_bytes(line, (unsigned)strlen(line));
++		}
++	}
+ 	arm_prepare_syscall_return(callp, state, uthread, error);
+ 
+ 	uthread->uu_flag &= ~UT_NOTCANCELPT;
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index 5bc65a1ea96ffdebaa8fa548674e686892526d97..443225ac8c2a54d58132bae6ad610dd45ea22c05 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -263,6 +263,7 @@ TUNABLE(int, minimalboot, "-minimalboot", 0);
+ int darkboot = 0;
+ #endif
+ 
++extern void hes_early_line(unsigned, const char *);
+ extern kern_return_t IOFindBSDRoot(char *, unsigned int, dev_t *, u_int32_t *);
+ extern void IOSecureBSDRoot(const char * rootName);
+ extern kern_return_t IOKitBSDInit(void );
+@@ -570,6 +571,7 @@ native_mobile_graphics_load_probe(void)
+ void
+ bsd_init(void)
+ {
++	hes_early_line(0, "BSD INIT");
+ 	boot_progress_stage("bsd_init enter");
+ 	struct uthread *ut;
+ 	vnode_t init_rootvnode = NULLVP;
+@@ -590,7 +592,7 @@ bsd_init(void)
+ #if DEBUG_BSDINIT
+ #define bsd_init_kprintf(x, ...) kprintf("bsd_init: " x, ## __VA_ARGS__)
+ #else
+-#define bsd_init_kprintf(x, ...) boot_progress_stage("bsd_init: " x)
++#define bsd_init_kprintf(x, ...) do { hes_early_line(0, "BSD: " x); boot_progress_stage("bsd_init: " x); } while (0)
+ #endif
+ 
+ 	throttle_init();
+@@ -1021,9 +1023,11 @@ bsd_init(void)
+ #endif
+ 
+ 		bsd_init_kprintf("vfs_mountroot\n");
+-		boot_progress_stage("vfs_mountroot enter");
++		hes_early_line(0, "VFS MOUNTROOT");
++	boot_progress_stage("vfs_mountroot enter");
+ 		if (0 == (err = vfs_mountroot())) {
+-			boot_progress_stage("vfs_mountroot mounted; authentication pending");
++			hes_early_line(0, "ROOT MOUNTED - AUTH PENDING");
++	boot_progress_stage("vfs_mountroot mounted; authentication pending");
+ 			break;
+ 		}
+ 		rootdevice[0] = '\0';
+@@ -1335,6 +1339,7 @@ setconf(void)
+ 	u_int32_t       flags;
+ 	kern_return_t   err;
+ 
++	hes_early_line(0, "WAITING FOR BSD ROOT DEVICE");
+ 	err = IOFindBSDRoot(rootdevice, sizeof(rootdevice), &rootdev, &flags);
+ 	if (err) {
+ 		printf("setconf: IOFindBSDRoot returned an error (%d);"
+diff --git a/bsd/kern/kern_cs.c b/bsd/kern/kern_cs.c
+index ba1beafc03cbfb79d43bfaf6920df11c0c86b442..3f2d464debd1a0fc0b7ec2cf79bf13f8cf47013e 100644
+--- a/bsd/kern/kern_cs.c
++++ b/bsd/kern/kern_cs.c
+@@ -796,6 +796,27 @@ csblob_get_code_directory(struct cs_blob *csblob)
+ 	return csblob->csb_cd;
+ }
+ 
++/* D55: keep the active dictionary conversion tied to its calling thread. */
++extern unsigned hes_object_event(const struct cs_blob *, unsigned, unsigned *);
++struct hes_copy_slot {
++	uintptr_t owner;
++	char label[64];
++};
++static struct hes_copy_slot hes_copies[16];
++
++const char *hes_copy_label(void);
++const char *
++hes_copy_label(void)
++{
++	uintptr_t me = (uintptr_t)current_thread();
++	for (unsigned i = 16; i > 0; i--) {
++		if (__atomic_load_n(&hes_copies[i - 1].owner, __ATOMIC_ACQUIRE) == me && me) {
++			return hes_copies[i - 1].label;
++		}
++	}
++	return "D58 NO ACTIVE COPY";
++}
++
+ void *
+ csblob_entitlements_dictionary_copy(struct cs_blob *csblob)
+ {
+@@ -805,7 +826,30 @@ csblob_entitlements_dictionary_copy(struct cs_blob *csblob)
+ 	if (!amfi) {
+ 		panic("CoreEntitlements: missing AMFI bridge\n");
+ 	}
+-	return amfi->OSEntitlements_asdict(csblob->csb_entitlements);
++	uintptr_t me = (uintptr_t)current_thread();
++	struct hes_copy_slot *slot = NULL;
++	for (unsigned i = 0; me && i < 16; i++) {
++		uintptr_t empty = 0;
++		if (__atomic_compare_exchange_n(&hes_copies[i].owner, &empty, me, 0,
++		    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
++			slot = &hes_copies[i];
++			const unsigned char *h = csblob->csb_cdhash;
++			extern unsigned hes_xpc_status(void);
++			unsigned copies = 0;
++			unsigned state = hes_object_event(csblob, 0, &copies);
++			snprintf(slot->label, sizeof(slot->label), "D58 CD %02X%02X%02X%02X%02X%02X EVT %02X OBJ %02X OK %u",
++			    h[0], h[1], h[2], h[3], h[4], h[5], hes_xpc_status(), state, copies);
++			break;
++		}
++	}
++	void *result = amfi->OSEntitlements_asdict(csblob->csb_entitlements);
++	if (result) {
++		hes_object_event(csblob, 16, NULL);
++	}
++	if (slot) {
++		__atomic_store_n(&slot->owner, 0, __ATOMIC_RELEASE);
++	}
++	return result;
+ }
+ 
+ OS_NORETURN
+@@ -1840,7 +1884,20 @@ cs_entitlements_dictionary_copy_vnode(vnode_t vnode, off_t offset, void **entitl
+ 		return 0;
+ 	}
+ 
++	/* D54: identify the signed image at the dictionary copy boundary. */
++	extern void hes_spawn_row(unsigned, const char *);
++	char line[79];
++	const unsigned char *hash = csblob->csb_cdhash;
++	snprintf(line, sizeof(line), "D54 COPY IN CD %02X%02X%02X%02X%02X%02X XML %u DER %u OBJ %u",
++	    hash[0], hash[1], hash[2], hash[3], hash[4], hash[5],
++	    csblob->csb_entitlements_blob ? (unsigned)ntohl(csblob->csb_entitlements_blob->length) : 0U,
++	    csblob->csb_der_entitlements_blob ? (unsigned)ntohl(csblob->csb_der_entitlements_blob->length) : 0U,
++	    csblob->csb_entitlements ? 1U : 0U);
++	hes_spawn_row(2, line);
+ 	*entitlements = csblob_entitlements_dictionary_copy(csblob);
++	snprintf(line, sizeof(line), "D54 COPY OUT CD %02X%02X%02X%02X%02X%02X DICT %u",
++	    hash[0], hash[1], hash[2], hash[3], hash[4], hash[5], *entitlements ? 1U : 0U);
++	hes_spawn_row(2, line);
+ 	return 0;
+ }
+ 
+diff --git a/bsd/kern/kern_descrip.c b/bsd/kern/kern_descrip.c
+index 00323e6129dae97401b7e44cbc65622c51e38f91..84a8496c15ea5aad3c0650b67ed7012848c45838 100644
+--- a/bsd/kern/kern_descrip.c
++++ b/bsd/kern/kern_descrip.c
+@@ -2881,6 +2881,10 @@ sys_fcntl_nocancel(proc_t p, struct fcntl_nocancel_args *uap, int32_t *retval)
+ {
+ 	int fd = uap->fd;
+ 	int cmd = uap->cmd;
++	if (proc_pid(p) == 1) {
++		extern unsigned hes_pid1_fcntl;
++		__atomic_store_n(&hes_pid1_fcntl, (unsigned)cmd, __ATOMIC_RELAXED);
++	}
+ 	struct fileproc *fp;
+ 	struct vnode *vp = NULLVP;      /* for AUDIT_ARG() at end */
+ 	unsigned int oflags, nflags;
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index cdad90e486905ffee8f418b0036e02defa7127fe..38e4b1f9675c50df0891de56fb9eafabf04c5add 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -2104,6 +2104,18 @@ grade:
+ 	 */
+ 	boot_progress_process_stage(proc_getpid(p),p->p_name,"exec load_machfile enter");
+ 	lret = load_machfile(imgp, mach_header, thread, &map, &load_result);
++	if ((imgp->ip_flags & IMGPF_SPAWN) && proc_getpid(current_proc()) == 1) {
++		extern void hes_spawn_row(unsigned, const char *);
++		char row[79];
++		snprintf(row, sizeof(row), "MACH LOAD %d", (int)lret);
++		hes_spawn_row(3, row);
++	}
++	if (proc_getpid(p) == 1) {
++		extern void hes_early_line(unsigned, const char *);
++		char msg[64];
++		snprintf(msg, sizeof(msg), "PID1 MACH LOAD RESULT %d", (int)lret);
++		hes_early_line(0, msg);
++	}
+ 	boot_progress_process_stage(proc_getpid(p),p->p_name,"exec load_machfile returned");
+ 	if (lret != LOAD_SUCCESS) {
+ 		error = load_return_to_errno(lret);
+@@ -3060,6 +3072,12 @@ exec_activate_image(struct image_params *imgp)
+ 
+ again:
+ 	error = namei(ndp);
++	if ((imgp->ip_flags & IMGPF_SPAWN) && proc_getpid(current_proc()) == 1) {
++		extern void hes_spawn_row(unsigned, const char *);
++		char row[79];
++		snprintf(row, sizeof(row), "TARGET %d %.60s", error, excpath);
++		hes_spawn_row(1, row);
++	}
+ 	if (error) {
+ 		if (error == ERESTART) {
+ 			error = EINTR;
+@@ -4416,6 +4434,19 @@ int
+ posix_spawn(proc_t ap, struct posix_spawn_args *uap, int32_t *retval)
+ {
+ 	proc_t p = ap;
++	extern void hes_console_bytes(const char *, unsigned);
++	int hes_init = proc_getpid(ap) == 1;
++	char hes_msg[78];
++	if (hes_init) {
++		char path[62] = { 0 };
++		size_t copied = 0;
++		int rc = copyinstr(uap->path, path, sizeof(path), &copied);
++		path[sizeof(path) - 1] = 0;
++		snprintf(hes_msg, sizeof(hes_msg), "\nSPAWN %d %s", rc, path);
++		extern void hes_spawn_row(unsigned, const char *);
++		hes_spawn_row(0, hes_msg + 1);
++		hes_console_bytes(hes_msg, (unsigned)strlen(hes_msg));
++	}
+ 	user_addr_t pid = uap->pid;
+ 	int ival[2];            /* dummy retval for setpgid() */
+ 	char *subsystem_root_path = NULL;
+@@ -4863,6 +4894,10 @@ do_fork1:
+ 		 * caller's persona (if it exists)
+ 		 */
+ 		error = fork1(p, &imgp->ip_new_thread, PROC_CREATE_SPAWN, coal);
++		if (hes_init) {
++			snprintf(hes_msg, sizeof(hes_msg), "\nFORK RESULT %d", error);
++			hes_console_bytes(hes_msg, (unsigned)strlen(hes_msg));
++		}
+ 		/* returns a thread and task reference */
+ 
+ 		if (error == 0) {
+@@ -5147,6 +5182,10 @@ do_fork1:
+ 	 * as 0 and pretends the call succeeded.
+ 	 */
+ 	error = exec_activate_image(imgp);
++	if (hes_init) {
++		snprintf(hes_msg, sizeof(hes_msg), " ACTIVATE %d", error);
++		hes_console_bytes(hes_msg, (unsigned)strlen(hes_msg));
++	}
+ #if defined(HAS_APPLE_PAC)
+ 	const uint8_t disable_user_jop = imgp->ip_flags & IMGPF_NOJOP ? TRUE : FALSE;
+ 	ml_task_set_jop_pid_from_shared_region(new_task, disable_user_jop);
+@@ -5302,6 +5341,10 @@ bad_px_sa:
+ 	}
+ 
+ bad:
++	if (hes_init) {
++		snprintf(hes_msg, sizeof(hes_msg), " SETUP %d", error);
++		hes_console_bytes(hes_msg, (unsigned)strlen(hes_msg));
++	}
+ 
+ 	if (error == 0) {
+ 		/* reset delay idle sleep status if set */
+@@ -5653,6 +5696,28 @@ bad:
+ 
+ 	/* flag exec has occurred, notify only if it has not failed due to FP Key error */
+ 	if (!error && ((p->p_lflag & P_LTERM_DECRYPTFAIL) == 0)) {
++		{
++			extern void hes_early_line(unsigned, const char *);
++			const char *image_name = proc_best_name(p);
++			extern void hes_record(const char *);
++			if (proc_getpid(p) < 256) {
++				char event[96];
++				snprintf(event, sizeof(event), "EXEC %d %s", proc_getpid(p), image_name);
++				hes_record(event);
++			}
++			if (!strcmp(image_name, "WindowServer") || !strcmp(image_name, "loginwindow") ||
++			    !strcmp(image_name, "Finder") || !strcmp(image_name, "Dock") ||
++			    !strcmp(image_name, "Setup Assistant")) {
++				extern unsigned hes_gui_events;
++				unsigned bit = !strcmp(image_name, "WindowServer") ? 0 :
++				    !strcmp(image_name, "loginwindow") ? 1 : !strcmp(image_name, "Finder") ? 2 :
++				    !strcmp(image_name, "Dock") ? 3 : 4;
++				__atomic_fetch_or(&hes_gui_events, 1u << (bit + 0), __ATOMIC_RELAXED);
++				char line[78];
++				snprintf(line, sizeof(line), "EXEC %s PID %d", image_name, proc_getpid(p));
++				hes_early_line(0, line);
++			}
++		}
+ 		proc_knote(p, NOTE_EXEC);
+ 	}
+ 
+@@ -6294,6 +6359,28 @@ __mac_execve(proc_t p, struct __mac_execve_args *uap, int32_t *retval __unused)
+ 
+ 	/* flag exec has occurred, notify only if it has not failed due to FP Key error */
+ 	if (exec_done && ((p->p_lflag & P_LTERM_DECRYPTFAIL) == 0)) {
++		{
++			extern void hes_early_line(unsigned, const char *);
++			const char *image_name = proc_best_name(p);
++			extern void hes_record(const char *);
++			if (proc_getpid(p) < 256) {
++				char event[96];
++				snprintf(event, sizeof(event), "EXEC %d %s", proc_getpid(p), image_name);
++				hes_record(event);
++			}
++			if (!strcmp(image_name, "WindowServer") || !strcmp(image_name, "loginwindow") ||
++			    !strcmp(image_name, "Finder") || !strcmp(image_name, "Dock") ||
++			    !strcmp(image_name, "Setup Assistant")) {
++				extern unsigned hes_gui_events;
++				unsigned bit = !strcmp(image_name, "WindowServer") ? 0 :
++				    !strcmp(image_name, "loginwindow") ? 1 : !strcmp(image_name, "Finder") ? 2 :
++				    !strcmp(image_name, "Dock") ? 3 : 4;
++				__atomic_fetch_or(&hes_gui_events, 1u << (bit + 0), __ATOMIC_RELAXED);
++				char line[78];
++				snprintf(line, sizeof(line), "EXEC %s PID %d", image_name, proc_getpid(p));
++				hes_early_line(0, line);
++			}
++		}
+ 		proc_knote(p, NOTE_EXEC);
+ 	}
+ 
+@@ -8907,6 +8994,7 @@ native_gpu_addon_install(proc_t p, user_addr_t scratch)
+ #endif
+ 		uint8_t *data = kalloc_data(size ? size : 1, Z_WAITOK);
+ 		int error = data ? native_gpu_addon_inflate(addon + at, packed, data, size) : ENOMEM;
++		int inflate_status = error;
+ 		if (!error) {
+ 			error = native_gpu_addon_write(path, data, size, mode, file_ctx);
+ 			if (error == ENOENT && !(error = native_gpu_addon_parents(p, scratch, path))) {
+@@ -8926,6 +9014,20 @@ native_gpu_addon_install(proc_t p, user_addr_t scratch)
+ 			}
+ 		}
+ #endif
++		if (!strcmp(name, "bootshim/apfs_boot_util")) {
++			extern void hes_record(const char *);
++			char event[96];
++			vnode_t check = NULLVP;
++			int readerr = vnode_open(path, FREAD | O_NOFOLLOW, 0, 0, &check, file_ctx);
++			int same = -1;
++			if (!readerr) {
++				if (!inflate_status) same = native_gpu_addon_equal(check, data, size, mode, file_ctx);
++				vnode_close(check, FREAD, file_ctx);
++			}
++			snprintf(event, sizeof(event), "SHIM inflate=%d write=%d read=%d match=%d bytes=%llu",
++			    inflate_status, error, readerr, same, (unsigned long long)size);
++			hes_record(event);
++		}
+ 		if (data) {
+ 			kfree_data(data, size ? size : 1);
+ 		}
+@@ -9926,6 +10028,16 @@ native_owner_macos_boot_shims(proc_t p, user_addr_t scratch)
+ 	    "/System/Library/Filesystems/apfs.fs/Contents/Resources/apfs_checkseal",
+ 	    "/System/Library/Filesystems/apfs.fs/Contents/Resources/apfs_boot_util", &native_owner_boot_shim_stage,
+ 	    &native_owner_boot_shim_status);
++	extern void hes_record(const char *);
++	vnode_t origin = NULLVP, visible = NULLVP;
++	int srcerr = vnode_lookup("/private/var/ngpu/bootshim/apfs_boot_util", 0, &origin, vfs_context_current());
++	int dsterr = vnode_lookup("/System/Library/Filesystems/apfs.fs/Contents/Resources/apfs_boot_util", 0, &visible, vfs_context_current());
++	char event[96];
++	snprintf(event, sizeof(event), "SHIM src=%d dst=%d same_vnode=%d addon_errno=%d", srcerr, dsterr,
++	    !srcerr && !dsterr && origin == visible, native_gpu_addon_error);
++	hes_record(event);
++	if (!srcerr) vnode_put(origin);
++	if (!dsterr) vnode_put(visible);
+ 	printf("owner Data: apfs_boot_util shim stage %d, status %d\n", native_owner_boot_shim_stage, native_owner_boot_shim_status);
+ }
+ 
+@@ -10880,6 +10992,12 @@ load_init_program(proc_t p)
+ 		}
+ 	}
+ 
++	{
++		extern void hes_early_line(unsigned, const char *);
++		char msg[64];
++		snprintf(msg, sizeof(msg), "PID 1 EXEC ERRNO %d", error);
++		hes_early_line(0, msg);
++	}
+ 	panic("Process 1 exec of %s failed, errno %d", ((i == 0) ? "<null>" : init_programs[i - 1]), error);
+ }
+ 
+@@ -11349,6 +11467,13 @@ process_signature(proc_t p, struct image_params *imgp)
+ 	 * which is unexpected but security framework does not
+ 	 * approve of exec, kill and return immediately.
+ 	 */
++	if (proc_getpid(p) == 1) {
++		extern void hes_early_line(unsigned, const char *);
++		char msg[72];
++		snprintf(msg, sizeof(msg), "PID1 MAC RC %d PLATFORM %u SDK %X",
++		    imgp->ip_mac_return, (unsigned)proc_platform(p), (unsigned)proc_sdk(p));
++		hes_early_line(0, msg);
++	}
+ 	if (imgp->ip_mac_return != 0) {
+ 		boot_progress_process_stage(proc_getpid(p),p->p_name,"exec MAC policy REFUSED");
+ 		KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
+@@ -11369,6 +11494,8 @@ process_signature(proc_t p, struct image_params *imgp)
+ 	/* call the launch constraints hook */
+ 	os_reason_t launch_constraint_reason;
+ 	if ((error = mac_proc_check_launch_constraints(p, imgp, &launch_constraint_reason)) != 0) {
++		extern void hes_early_line(unsigned, const char *);
++		hes_early_line(0, "LAUNCH CONSTRAINT FAILURE");
+ 		signature_failure_reason = launch_constraint_reason;
+ 		goto done;
+ 	}
+@@ -11381,6 +11508,8 @@ process_signature(proc_t p, struct image_params *imgp)
+ 		if ((imgp->ip_csflags & CS_RESTRICT || proc_issetugid(p)) &&
+ 		    !(imgp->ip_csflags & CS_REQUIRE_LV) &&
+ 		    (imgp->ip_subsystem_root_path != NULL)) {
++			extern void hes_early_line(unsigned, const char *);
++			hes_early_line(0, "SUBSYSTEM ROOT REFUSED");
+ 			signature_failure_reason = os_reason_create(OS_REASON_EXEC, EXEC_EXIT_REASON_SECURITY_POLICY);
+ 			error = EACCES;
+ 			goto done;
+@@ -11528,6 +11657,8 @@ done:
+ 		 */
+ 
+ 		boot_progress_process_stage(proc_getpid(p),p->p_name,"exec process signature enter");
++		extern void hes_early_line(unsigned, const char *);
++		hes_early_line(0, "PROCESS SIGNATURE MACHINE CHECK");
+ 		error = proc_process_signature(p, &signature_failure_reason);
+ 		boot_progress_process_stage(proc_getpid(p),p->p_name,error ? "exec process signature REFUSED" : "exec process signature accepted");
+ 	}
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+index 98380e153ad1da711e4f2996050317daab90f7ae..c493a84003cf8f92503164165696d3a813706f87 100644
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1606,11 +1606,6 @@ __attribute__((noreturn))
+ void
+ exit(proc_t p, struct exit_args *uap, int *retval)
+ {
+-	/* exit-trace (BootUiTraceProbe.c, the board's): the user frames of a listed process's exit(), with the cache slide. */
+-	extern void native_exit_trace(int pid, const char *name, int status) __attribute__((weak_import));
+-	if (native_exit_trace) {
+-		native_exit_trace(proc_getpid(p), p->p_comm, (int)uap->rval);
+-	}
+ 	p->p_xhighbits = ((uint32_t)(uap->rval) & 0xFF000000) >> 24;
+ 	exit1(p, W_EXITCODE((uint32_t)uap->rval, 0), retval);
+ 
+@@ -1768,6 +1763,14 @@ exit_with_reason(proc_t p, int rv, int *retval, boolean_t thread_can_terminate,
+ 
+ 	assert(p->p_exit_reason == OS_REASON_NULL);
+ 	p->p_exit_reason = exit_reason;
++	if (proc_getpid(p) < 256 || (rv & 127)) {
++		extern void hes_record(const char *);
++		char line[96];
++		snprintf(line, sizeof(line), "EXIT %d %s status=%d sig=%d ns=%u code=%llx", proc_getpid(p), p->p_comm,
++		    (rv >> 8) & 255, rv & 127, exit_reason ? exit_reason->osr_namespace : 0u,
++		    exit_reason ? (unsigned long long)exit_reason->osr_code : 0ULL);
++		hes_record(line);
++	}
+ 
+ 	p->p_lflag |= P_LEXIT;
+ 	p->p_xstat = rv;
+@@ -1776,6 +1779,45 @@ exit_with_reason(proc_t p, int rv, int *retval, boolean_t thread_can_terminate,
+ 	proc_transend(p, 1);
+ 	proc_unlock(p);
+ 
++	if (proc_getpid(p) == 2) {
++		extern void hes_spawn_row(unsigned, const char *);
++		char line[78];
++		snprintf(line, sizeof(line), "PID2 EXIT %d SIG %d RAW %X",
++		    (rv >> 8) & 255, rv & 127, (unsigned)rv);
++		hes_spawn_row(5, line);
++	}
++	{
++		extern void hes_early_line(unsigned, const char *);
++		const char *image_name = proc_best_name(p);
++		if (!strcmp(image_name, "WindowServer") || !strcmp(image_name, "loginwindow") ||
++		    !strcmp(image_name, "Finder") || !strcmp(image_name, "Dock") ||
++		    !strcmp(image_name, "Setup Assistant")) {
++			extern unsigned hes_gui_events;
++			unsigned bit = !strcmp(image_name, "WindowServer") ? 0 :
++			    !strcmp(image_name, "loginwindow") ? 1 : !strcmp(image_name, "Finder") ? 2 :
++			    !strcmp(image_name, "Dock") ? 3 : 4;
++			__atomic_fetch_or(&hes_gui_events, 1u << (bit + 5), __ATOMIC_RELAXED);
++			char line[78];
++			snprintf(line, sizeof(line), "EXIT %s PID %d CODE %d SIG %d", image_name, proc_getpid(p), (rv >> 8) & 255, rv & 127);
++			hes_early_line(0, line);
++		}
++	}
++	/* D61: retain the final shell status. */
++	if (proc_getpid(p) > 1 && !strcmp(p->p_comm, "bash")) {
++		extern void hes_spawn_row(unsigned, const char *);
++		char line[79];
++		snprintf(line, sizeof(line), "D61 BASH PID %d EXIT %d SIG %d RAW %X",
++		    proc_getpid(p), (rv >> 8) & 255, rv & 127, (unsigned)rv);
++		hes_spawn_row(9, line);
++	}
++	/* D60: use the final image name, not an assumed PID. */
++	if (proc_getpid(p) > 1 && (!strcmp(p->p_comm, "echo") || !strcmp(p->p_comm, "xpcproxy"))) {
++		extern void hes_spawn_row(unsigned, const char *);
++		char line[79];
++		snprintf(line, sizeof(line), "D60 %s PID %d EXIT %d SIG %d RAW %X",
++		    p->p_comm, proc_getpid(p), (rv >> 8) & 255, rv & 127, (unsigned)rv);
++		hes_spawn_row(!strcmp(p->p_comm, "echo") ? 9 : 10, line);
++	}
+ 	proc_prepareexit(p, rv, perf_notify);
+ 
+ 	/* Last thread to terminate will call proc_exit() */
+diff --git a/bsd/kern/kern_newsysctl.c b/bsd/kern/kern_newsysctl.c
+index 6bdf2443c9b80fd0807b42c35388f006abb8af9d..4ed62b68b6a1af521544e87c0cd6aa56c68def1f 100644
+--- a/bsd/kern/kern_newsysctl.c
++++ b/bsd/kern/kern_newsysctl.c
+@@ -1231,6 +1231,12 @@ sysctl_sysctl_name2oid(__unused struct sysctl_oid *oidp, __unused void *arg1,
+ 	 *		avoid making name2oid needlessly complex.
+ 	 */
+ 	lck_rw_lock_shared(&sysctl_geometry_lock);
++	if (req->p && proc_pid(req->p) == 1) {
++		extern void hes_early_line(unsigned, const char *);
++		char msg[72];
++		snprintf(msg, sizeof(msg), "LOOKUP %s", p);
++		hes_early_line(0, msg);
++	}
+ 	error = name2oid(p, oid, &len);
+ 	lck_rw_done(&sysctl_geometry_lock);
+ 
+@@ -1992,11 +1998,29 @@ found:
+ 	    ptrauth_function_pointer_type_discriminator(typeof(oid_handler)));
+ #endif /* defined(HAS_APPLE_PAC) */
+ 
++	if (!from_kernel && req->p && proc_pid(req->p) == 1) {
++		extern void hes_early_line(unsigned, const char *);
++		char msg[72];
++		extern volatile uint32_t native_aes_kat_status, native_aes_registered, native_aes_interface_status;
++		snprintf(msg, sizeof(msg), "AES KAT %u IO %u REGISTER %u", native_aes_kat_status,
++		    native_aes_interface_status, native_aes_registered);
++		hes_early_line(0, msg);
++		extern void hes_img4_status(void);
++		hes_img4_status();
++		snprintf(msg, sizeof(msg), "HANDLER %s", namestring);
++		hes_early_line(0, msg);
++	}
+ 	if ((oid->oid_kind & CTLTYPE) == CTLTYPE_NODE) {
+ 		i = oid_handler(oid, name + indx, (int)(namelen - indx), req);
+ 	} else {
+ 		i = oid_handler(oid, oid->oid_arg1, oid->oid_arg2, req);
+ 	}
++	if (!from_kernel && req->p && proc_pid(req->p) == 1) {
++		extern void hes_early_line(unsigned, const char *);
++		char msg[72];
++		snprintf(msg, sizeof(msg), "HANDLER RETURN %d", i);
++		hes_early_line(0, msg);
++	}
+ 	error = i;
+ 
+ 	if (unlocked_node_found) {
+@@ -2079,6 +2103,12 @@ sysctl(proc_t p, struct sysctl_args *uap, __unused int32_t *retval)
+ 		return error;
+ 	}
+ 
++	if (proc_pid(p) == 1) {
++		extern void hes_early_line(unsigned, const char *);
++		char msg[72];
++		snprintf(msg, sizeof(msg), "MIB %d %d LEN %u", name[0], name[1], (unsigned)uap->namelen);
++		hes_early_line(0, msg);
++	}
+ 	AUDIT_ARG(ctlname, name, uap->namelen);
+ 
+ 	if (uap->newlen > SIZE_T_MAX) {
+diff --git a/bsd/kern/kern_prot.c b/bsd/kern/kern_prot.c
+index 2a4cdff906f5f657b6a9f72b8ddfa05fd3377df4..55364624ab98f6779cb1e25f1cfd3db1fbd0cafa 100644
+--- a/bsd/kern/kern_prot.c
++++ b/bsd/kern/kern_prot.c
+@@ -157,6 +157,10 @@ setprivexec(proc_t p, struct setprivexec_args *uap, int32_t *retval)
+ int
+ getpid(proc_t p, __unused struct getpid_args *uap, int32_t *retval)
+ {
++	if (proc_getpid(p) == 1) {
++		extern void hes_early_line(unsigned, const char *);
++		hes_early_line(0, "PID 1 USER GETPID RECEIVED");
++	}
+ 	*retval = proc_getpid(p);
+ 	return 0;
+ }
+diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
+index c25ed3fb98106095c82e12177f9e85a4c9dea7be..34b0dc944a7524b7944623bbb9c1c1cf91758187 100644
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -1495,6 +1495,7 @@ build_userspace_exit_reason(uint32_t reason_namespace, uint64_t reason_code, use
+ 		}
+ 	}
+ 
++	const char *hes_payload = NULL;
+ 	if (num_items_to_copy != 0) {
+ 		uint32_t reason_buffer_size_estimate = 0;
+ 		mach_vm_address_t data_addr = 0;
+@@ -1527,6 +1528,9 @@ build_userspace_exit_reason(uint32_t reason_namespace, uint64_t reason_code, use
+ 			    payload_size,
+ 			    &data_addr)) {
+ 				error = copyin(payload, (void *) data_addr, payload_size);
++				if (!error) {
++					hes_payload = (const char *)data_addr;
++				}
+ 				if (error) {
+ 					os_log(OS_LOG_DEFAULT, "build_userspace_exit_reason: failed to copy in payload data with error %d\n", error);
+ 					goto out_failed_copyin;
+@@ -1538,6 +1542,12 @@ build_userspace_exit_reason(uint32_t reason_namespace, uint64_t reason_code, use
+ 		}
+ 	}
+ 
++	if (proc_getpid(current_proc()) == 1) {
++		extern void hes_abort_report(unsigned, uint64_t, const char *, unsigned, const char *, unsigned);
++		hes_abort_report(reason_namespace, reason_code, reason_user_desc,
++		    (unsigned)reason_user_desc_len, hes_payload, payload_size);
++	}
++
+ 	if (reason_user_desc != NULL) {
+ 		kfree_data(reason_user_desc, EXIT_REASON_USER_DESC_MAX_LEN);
+ 		reason_user_desc = NULL;
+@@ -2085,6 +2095,17 @@ psignal_internal(proc_t p, task_t task, thread_t thread, int flavor, int signum,
+ 			    ((proc_getcsflags(p) & CS_KILLED) ? "(CS_KILLED)" : ""));
+ 		} else {
+ 			launchd_exit_reason_desc = exit_reason_get_string_desc(signal_reason);
++			extern void hes_early_line(unsigned, const char *);
++			char msg[72];
++			snprintf(msg, sizeof(msg), "PID1 KILL NS %u CODE %llX CS %X",
++			    (unsigned)signal_reason->osr_namespace,
++			    (unsigned long long)signal_reason->osr_code,
++			    (unsigned)proc_getcsflags(p));
++			hes_early_line(0, msg);
++			if (launchd_exit_reason_desc != NULL) {
++				snprintf(msg, sizeof(msg), "DETAIL %.60s", launchd_exit_reason_desc);
++				hes_early_line(0, msg);
++			}
+ 			panic_plain("unexpected SIGKILL of %s %s with reason -- namespace %d code 0x%llx description %." LAUNCHD_PANIC_REASON_STRING_MAXLEN "s",
+ 			    (p->p_name[0] != '\0' ? p->p_name : "initproc"),
+ 			    ((proc_getcsflags(p) & CS_KILLED) ? "(CS_KILLED)" : ""),
+@@ -2122,6 +2143,15 @@ psignal_internal(proc_t p, task_t task, thread_t thread, int flavor, int signum,
+ 		return;
+ 	}
+ 
++	if (signum == SIGABRT && sig_proc == initproc) {
++		extern void hes_console_bytes(const char *, unsigned);
++		char info[78];
++		snprintf(info, sizeof(info), "\nABRT FROM %d TID %llu MODE %X CALLER %llX",
++		    proc_getpid(current_proc()), (unsigned long long)thread_tid(current_thread()),
++		    (unsigned)flavor, (unsigned long long)(uintptr_t)__builtin_return_address(0));
++		hes_console_bytes(info, (unsigned)strlen(info));
++	}
++
+ 	if ((flavor & (PSIG_VFORK | PSIG_THREAD)) == 0) {
+ 		proc_knote(sig_proc, NOTE_SIGNAL | signum);
+ 	}
+diff --git a/bsd/kern/kern_sysctl.c b/bsd/kern/kern_sysctl.c
+index 83f1b7c9e03f1d39f92b6961c28f9ca6701b733f..3319367cd4a00c91c17c8f6690291bdae8b61df1 100644
+--- a/bsd/kern/kern_sysctl.c
++++ b/bsd/kern/kern_sysctl.c
+@@ -5701,11 +5701,13 @@ sysctl_panic_test SYSCTL_HANDLER_ARGS
+ 	case 3:
+ 		sptm_vs_sptm_panic_test();
+ #endif /* CONFIG_SPTM */
++#if CONFIG_XNUPOST
+ 	case 4:
+ 		xnu_vs_xnu_panic_test();
+ 	case 5:
+ 		(void) ml_set_interrupts_enabled(false);
+ 		stack_overflow_panic_test();
++#endif
+ 	case 6:
+ 		Debugger("panic_test");
+ 		break;
+diff --git a/bsd/kern/lockdown_mode.c b/bsd/kern/lockdown_mode.c
+index 1c104b3f2519f1f1445f83be056e6ef81bb456f1..0ae0dc2b2cdd17e29422116dfa952c56fe5ef3f6 100644
+--- a/bsd/kern/lockdown_mode.c
++++ b/bsd/kern/lockdown_mode.c
+@@ -39,6 +39,9 @@ int lockdown_mode_state = 0;
+ 
+ SYSCTL_DECL(_security_mac);
+ SYSCTL_INT(_security_mac, OID_AUTO, lockdown_mode_state, CTLFLAG_RD | CTLFLAG_LOCKED, &lockdown_mode_state, 0, "Lockdown Mode state");
++/* Newer libsystem_darwin reads this name during service launch. */
++SYSCTL_INT(_security_mac, OID_AUTO, lockdown_mode_state_public, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &lockdown_mode_state, 0, "Lockdown Mode state");
+ 
+ __startup_func
+ void
+diff --git a/bsd/kern/mach_loader.c b/bsd/kern/mach_loader.c
+index 8da63eaadb90d8b14c2df364f5578f895fe9c754..62ad4bd9b8b8806ff7f0210e04a1117d5661b4dc 100644
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -4147,7 +4147,14 @@ get_macho_vnode(
+ 	/* init the namei data to point the file user's program name */
+ 	NDINIT(ndp, LOOKUP, OP_OPEN, FOLLOW | LOCKLEAF, UIO_SYSSPACE, CAST_USER_ADDR_T(path), ctx);
+ 
+-	if ((error = namei(ndp)) != 0) {
++	error = namei(ndp);
++	if ((imgp->ip_flags & IMGPF_SPAWN) && proc_getpid(current_proc()) == 1) {
++		extern void hes_spawn_row(unsigned, const char *);
++		char row[79];
++		snprintf(row, sizeof(row), "DYLD %d %.60s", error, path);
++		hes_spawn_row(2, row);
++	}
++	if (error != 0) {
+ 		if (error == ENOENT) {
+ 			error = LOAD_ENOENT;
+ 		} else {
+diff --git a/bsd/kern/sys_generic.c b/bsd/kern/sys_generic.c
+index edac75bcde1765bbd7a500064956b2166473e363..089eff885f4734b50f90f002cd49e6537c2c0213 100644
+--- a/bsd/kern/sys_generic.c
++++ b/bsd/kern/sys_generic.c
+@@ -716,7 +716,17 @@ int
+ write(struct proc *p, struct write_args *uap, user_ssize_t *retval)
+ {
+ 	__pthread_testcancel(1);
+-	return write_nocancel(p, (struct write_nocancel_args *)uap, retval);
++	int rc = write_nocancel(p, (struct write_nocancel_args *)uap, retval);
++	if (!rc && *retval > 0 && (uap->fd == 1 || uap->fd == 2) && proc_pid(p) == 1) {
++		extern void hes_console_bytes(const char *, unsigned);
++		static unsigned writes;
++		if (__atomic_add_fetch(&writes, 1, __ATOMIC_RELAXED) <= 128) {
++			char buf[256];
++			unsigned len = (unsigned)MIN((uint64_t)*retval, sizeof(buf));
++			if (!copyin(uap->cbuf, buf, len)) hes_console_bytes(buf, len);
++		}
++	}
++	return rc;
+ }
+ 
+ int
+diff --git a/bsd/kern/ubc_subr.c b/bsd/kern/ubc_subr.c
+index e6459bd74743de7513fbcbf53ebd46171e9e5ad4..c87d7a8df86319f7f9248252d68f616c183c31ab 100644
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -4446,6 +4446,73 @@ validate_main_binary_check(
+ #endif /* XNU_TARGET_OS_OSX */
+ }
+ 
++/* D58: correlate the published object without printing or dereferencing its address. */
++struct hes_lifecycle {
++	uintptr_t object;
++	unsigned state;
++	unsigned copies;
++};
++static struct hes_lifecycle hes_objects[16];
++
++static struct hes_lifecycle *
++hes_find_object(const struct cs_blob *blob, int create)
++{
++	static const unsigned char cd[] = { 0xb9, 0xdc, 0x6a, 0x1c, 0x8a, 0x21 };
++	if (memcmp(blob->csb_cdhash, cd, sizeof(cd))) {
++		return NULL;
++	}
++	uintptr_t key = (uintptr_t)blob->csb_entitlements;
++	if (!key) {
++		return NULL;
++	}
++	for (unsigned i = 0; i < 16; i++) {
++		uintptr_t old = __atomic_load_n(&hes_objects[i].object, __ATOMIC_ACQUIRE);
++		if (!old && create && __atomic_compare_exchange_n(&hes_objects[i].object,
++		    &old, key, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++			return &hes_objects[i];
++		}
++		if (old == key) {
++			return &hes_objects[i];
++		}
++	}
++	return NULL;
++}
++
++unsigned hes_object_event(const struct cs_blob *, unsigned, unsigned *);
++unsigned
++hes_object_event(const struct cs_blob *blob, unsigned event, unsigned *copies)
++{
++	struct hes_lifecycle *entry = hes_find_object(blob, event == 1 || event == 8);
++	if (copies) {
++		*copies = entry ? __atomic_load_n(&entry->copies, __ATOMIC_ACQUIRE) : 0;
++	}
++	if (!entry) {
++		return 0;
++	}
++	if (event == 16) {
++		__atomic_fetch_add(&entry->copies, 1U, __ATOMIC_RELAXED);
++	}
++	return __atomic_fetch_or(&entry->state, event, __ATOMIC_ACQ_REL);
++}
++
++/* D57: cumulative status for the diagnostic RAM disk xpcproxy. */
++static unsigned hes_xpc_events;
++unsigned hes_xpc_status(void);
++unsigned
++hes_xpc_status(void)
++{
++	return __atomic_load_n(&hes_xpc_events, __ATOMIC_ACQUIRE);
++}
++
++static void
++hes_xpc_note(const struct cs_blob *blob, unsigned event)
++{
++	static const unsigned char prefix[] = { 0xb9, 0xdc, 0x6a, 0x1c, 0x8a, 0x21 };
++	if (!memcmp(blob->csb_cdhash, prefix, sizeof(prefix))) {
++		__atomic_fetch_or(&hes_xpc_events, event, __ATOMIC_RELEASE);
++	}
++}
++
+ /**
+  * Accelerate entitlements for a code signature object. When we have a code
+  * signing monitor, this acceleration is done within the monitor which then
+@@ -4473,6 +4540,7 @@ accelerate_entitlement_queries(
+ 		return EPERM;
+ 	}
+ 
++	hes_xpc_note(cs_blob, ret == KERN_SUCCESS ? 2U : 4U);
+ 	/* Adjust the OSEntitlements context with AMFI */
+ 	if (ret == KERN_SUCCESS) {
+ 		if (amfi->OSEntitlements.adjustContext != NULL) {
+@@ -4512,6 +4580,7 @@ accelerate_entitlement_queries(
+ 	 * context on its own.
+ 	 */
+ 	assert(ret == KERN_NOT_SUPPORTED);
++	hes_xpc_note(cs_blob, 8U);
+ 
+ 	if (amfi->OSEntitlements.adjustContext != NULL) {
+ 		ret = amfi->OSEntitlements.adjustContext(cs_blob->csb_entitlements, cs_blob, NULL);
+@@ -4966,7 +5035,11 @@ ubc_cs_blob_add(
+ 	 * that is the last part of signature validation which can shift the code
+ 	 * signature around.
+ 	 */
++	hes_xpc_note(&tmp_blob, 1U);
++	hes_object_event(&tmp_blob, 1, NULL);
+ 	error = accelerate_entitlement_queries(&tmp_blob);
++	hes_xpc_note(&tmp_blob, error == 0 ? 16U : 32U);
++	hes_object_event(&tmp_blob, error == 0 ? 2 : 4, NULL);
+ 	if (error != 0) {
+ 		goto out;
+ 	}
+@@ -5164,6 +5237,7 @@ ubc_cs_blob_add(
+ 	 * page while adding in a new blob for this vnode.
+ 	 */
+ 	uip->cs_blobs = blob_ro;
++	hes_object_event(blob_ro, 8, NULL);
+ 
+ 	/* Make sure to reload pointer from uip to double check */
+ 	if (uip->cs_blobs->csb_next) {
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+index 27bf6334e7fe60662aef608592acbd6f25aa5b6b..ec4ed5801c3095497fa5d1964b07336f42012936 100644
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -15787,3 +15787,9 @@ fs_snapshot(__unused proc_t p, struct fs_snapshot_args *uap,
+ 
+ 	return error;
+ }
++
++/* HES native build has no authenticated owner volume. */
++#if !defined(XNU_OWNER_ROOT_AUDIT) || !XNU_OWNER_ROOT_AUDIT
++volatile int native_owner_root_accepted = 0;
++volatile dev_t native_owner_root_mount_device = NODEV;
++#endif

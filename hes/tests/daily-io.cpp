@@ -25,13 +25,31 @@ struct HdBus {
     unsigned read(unsigned off){return off==0x110?0x500:0;}
 };
 #endif
-static bool mapMmio(MapWin &,unsigned,unsigned){return false;}
-static unsigned rd(uintptr_t,unsigned){assert(false);return 0;}
-static bool readPon(volatile uint32_t *,unsigned,uint8_t &){assert(false);return false;}
+static bool testPon,ponDenied;
+static unsigned ponDrops;
+static bool mapMmio(MapWin &w,unsigned va,unsigned){assert(testPon);w.va=va;return true;}
+static unsigned rd(uintptr_t va,unsigned reg){
+    assert(testPon);
+    if(va==0xc400000)return reg?1u:0x80000000u;
+    if(va==0xc403000)return 0x80000013u;
+    if(va==0xf165000)return 1;
+    assert(va==0xc42a000);
+    return 0;
+}
+static bool readPon(volatile uint32_t *,unsigned reg,uint8_t &v,bool *denied=nullptr){
+    assert(testPon);
+    if(reg==0x10){
+        if(denied)*denied=ponDenied;
+        if(ponDenied)return false;
+        if(ponDrops){--ponDrops;return false;}
+    }
+    v=reg==4?1:reg==5?9:0;
+    return true;
+}
 static bool hes_send_buttons(unsigned){return true;}
 static unsigned hes_hid_was_paired(){return 1;}
 static void hes_daily_start(){}
-static bool hes_try_spmi(){return false;}
+static bool hes_try_spmi(){return testPon;}
 static void hes_leave_spmi(){}
 static unsigned flips=1,te=0x214,Dsi[1]={};
 static bool monitor=false;
@@ -44,7 +62,7 @@ static void log3(const char *key,unsigned,unsigned,unsigned){
 #ifndef HES_DCS_REPLAY
 namespace hd224 {
 struct Pending {
-    unsigned bytes=0,dbv=0;
+    unsigned bytes=0,dbv=0,since=0;
     bool pageReady=false,notIssued=false;
     enum Result {Waiting, Complete, Failed};
     Result finish(HdBus &b,unsigned){
@@ -63,6 +81,20 @@ bool brightness(HdBus &b,unsigned x,bool *issued=nullptr,Pending * =nullptr,unsi
 #include "../display/HesDailyIO.inc"
 #ifndef HES_DCS_REPLAY
 int main(){
+    testPon=true;
+    daily.started=true;
+    daily.reconnect=1;
+    ponDrops=3;
+    for(unsigned t=1;t<=37;t+=12){daily.tick(t);assert(daily.online);}
+    assert(!daily.keyFailures);
+    ponDrops=4;
+    for(unsigned t=49;t<=85;t+=12)daily.tick(t);
+    assert(!daily.online && daily.reconnect==1085);
+    daily.tick(1090);assert(daily.online && !daily.keyFailures);
+    ponDenied=true;daily.tick(1102);
+    assert(!daily.online && daily.reconnect==6102);
+    ponDenied=testPon=false;
+    daily=DailyIO{};
     daily.started=true;
     daily.online=true;
     daily.light.applied=0xa64;

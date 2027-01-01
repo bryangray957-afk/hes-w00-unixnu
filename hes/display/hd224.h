@@ -5,7 +5,7 @@
 namespace hd224 {
 // HD224 TE stamps use the 19.2 MHz display reference. Stock DFPS profiles:
 // 60/90/120/165/185/240 Hz, all 2% tolerance around 19200000/hz ticks.
-// Scoped here so the legacy 120/165-only timing::active() path is unchanged.
+// Full DCS profile set. Desktop scanout accepts only measured panel rates.
 constexpr unsigned ticksFor(unsigned hz){
     return hz==240?80000u:hz==185?103784u:hz==165?116364u:
            hz==120?160000u:hz==90?213333u:hz==60?320000u:0u;
@@ -16,8 +16,8 @@ constexpr bool matchesRate(unsigned dt,unsigned hz){
 }
 // Non-blocking TE watcher equivalent to measure() for the display work loop.
 struct RateWatch {
-    unsigned last=~0u,matched=0,hz=0;
-    void reset(unsigned){last=~0u;matched=0;hz=0;}
+    unsigned last=~0u,matched=0,hz=0,gaps=0;
+    void reset(unsigned){last=~0u;matched=hz=gaps=0;}
     bool observe(unsigned stamp,unsigned want){
         if(stamp==~0u){reset(want);return false;}
         if(last==~0u){last=stamp;return false;}
@@ -26,8 +26,19 @@ struct RateWatch {
         const unsigned dt=stamp-last;
         last=stamp;
         if(matchesRate(dt,want)){
+            gaps=0;
             if(++matched>=5){hz=want;return true;}
-        }else matched=0;
+        }else{
+            // A workloop delay can hide several edges. Tolerate a
+            // bounded gap but never count an inferred TE. In particular,
+            // repeated 60 Hz observations cannot confirm 120/240 Hz.
+            const unsigned unit=ticksFor(want);
+            const unsigned steps=unit && dt<=unit*5?(dt+unit/2)/unit:0;
+            if(matched && gaps<2 && steps>=2 && steps<=4 && matchesRate(dt/steps,want)){
+                ++gaps;return false;
+            }
+            matched=hz=gaps=0;
+        }
         return false;
     }
 };
@@ -165,7 +176,16 @@ template<class Bus> bool brightness(Bus &bus,unsigned dbv,bool *issued=nullptr,
     const unsigned page[]={0x801500feu};
     const unsigned level[]={0xc0390003u,0xff000051u|((dbv>>8)<<8)|((dbv&255u)<<16)};
     if(pending && pending->bytes)return false;
-    if(!(pending && pending->pageReady) && !send(bus,page,nullptr,pending,now,atLatch))return false;
+    if(!(pending && pending->pageReady) && !send(bus,page,nullptr,pending,now,atLatch)){
+        // On blank, spend at most 64 us of this latch window getting
+        // page zero acknowledged. Never reset a busy FIFO.
+        if(!atLatch || dbv || !pending || !pending->bytes)return false;
+        for(unsigned i=0;i<32 && pending->bytes && bus.owned();i++){
+            bus.delayUs(2);
+            if(!(bus.read(8)&31u))pending->finish(bus,now);
+        }
+        if(!pending->pageReady)return false;
+    }
     if(pending)pending->dbv=dbv;
     return send(bus,level,issued,pending,now,atLatch);
 }

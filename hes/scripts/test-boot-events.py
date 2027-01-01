@@ -1,5 +1,5 @@
 """Offline tests for USB reports, truncated batches and enumeration boundaries."""
-import json,runpy,tempfile,zlib,subprocess,io,contextlib
+import json,runpy,tempfile,zlib,subprocess,io,contextlib,sys
 from pathlib import Path
 from unittest.mock import patch
 import watch190
@@ -145,8 +145,11 @@ with patch.object(subprocess,'run',side_effect=subprocess.TimeoutExpired('reader
         watch190.read_e6('reader',1,2,watch190.decode_d9)
     r=json.loads(out.getvalue())
     assert len(r['ep0'])==2 and len(r['invalid'])==2 and r['rc']==124
-with tempfile.TemporaryDirectory() as tmp:
-    for mode in (False,True):watch190.build_reader(tmp,mode)
+if sys.platform=='darwin':
+    with tempfile.TemporaryDirectory() as tmp:
+        for mode in (False,True):watch190.build_reader(tmp,mode)
+else:
+    print('IOKit reader build requires macOS. Testing the host-independent USB protocol here.')
 print('USB readers, CRC, partial timeout, gaps, reconnect isolation, status and reassembly OK')
 sample=dict(pid1_calls=120,fcntl=97,syscall=92,pages=42000)
 assert watch190.scan_delay([sample])==3

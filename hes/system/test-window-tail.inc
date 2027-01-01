@@ -164,6 +164,25 @@ int main(int argc,char **argv){
         auto beforePoison=calls;
         assert(!w.run(&bad,512*8,256*8,&completion) && beforePoison==calls);
         assert(!w.scratchBusy_ && !rootHeld && !tablePending && rootCopies==copies);
+        // More than one full rotation, followed by errors. An empty
+        // stream must never remain locked out of background publication.
+        {
+            std::vector<unsigned char> ahead(w.streamCount_*Window::capacity_*4096);
+            w.ahead_=ahead.data();
+            w.clock_=~0u;rootResult=1;
+            for(int method:{1,0,-2}){
+                rootDirect=method;
+                for(unsigned j=0;j<2*w.streamCount_;++j){
+                    check(((j*31)%480)*8,28*8,0,0,method>=0);
+                    for(const auto &st:w.streams_)assert(st.count || !st.stamp);
+                }
+            }
+            rootDirect=1;corrupt=base;
+            check(0,28*8,0,0,false);
+            corrupt=integrityFailure=0;
+            for(const auto &st:w.streams_)assert(st.count || !st.stamp);
+            w.ahead_=nullptr;for(auto &st:w.streams_)st={};
+        }
         rootResult=rootDirect=0;
 #endif
         Buffer shortCopy{std::vector<unsigned char>(32*4096-1)};

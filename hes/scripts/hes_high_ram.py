@@ -7,10 +7,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 PLATFORM = ROOT/'private/silicium/Platforms/Honor/hesPkg'
-FLOOR, LIMIT = 0x8c0000000, 0xbe5800000
-BLOCK, STEP = 32 << 20, 2 << 20
-OFFSET = 0x1004000
-WINDOW = ((LIMIT - FLOOR - OFFSET) // STEP) * STEP
+from hes_memory import FLOOR, LIMIT, OFFSET, STEP, WINDOW, verify_stock
+BLOCK = 32 << 20
 # The small ARM64 address layout also has to map the physical aperture.
 # The compressor claims its pool plus a freezer reserve,
 # including in mode 2 (in-memory compression, swap off). Bound both before
@@ -70,7 +68,8 @@ def check_geometry(kernel=None):
     assert any(a <= FLOOR and LIMIT <= b for a,b in ram)
     assert FLOOR % BLOCK == 0 and WINDOW == 12870 << 20
     assert FLOOR + OFFSET + WINDOW <= LIMIT < FLOOR + OFFSET + WINDOW + STEP
-    for file in (ROOT/'hes/scripts/prepare-uefi.py', PLATFORM/'Library/MemoryMapLib/MemoryMapLib.c'):
+    verify_stock(ROOT/'private/live.dtb')
+    for file in (PLATFORM/'Library/MemoryMapLib/MemoryMapLib.c',):
         match, = re.findall(r'\{"XNU_RAM", (0x[0-9a-fA-F]+), (0x[0-9a-fA-F]+), AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN\}', file.read_text())
         assert tuple(int(v,16) for v in match) == (FLOOR,LIMIT-FLOOR)
     source = (PLATFORM/'DarwinBoot/DarwinBoot.c').read_text()

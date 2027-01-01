@@ -1,0 +1,894 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 4e656b5ea07e1ae1c86db1bcf65edd162735d50d..054e678f824fc9e3c50de6ec704431d38d612a7e 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -96,7 +96,8 @@ struct hes_events {
+ 	unsigned head, tail;
+ 	char records[256][96];
+ };
+-static struct hes_events hes_normal, hes_important, hes_critical;
++static struct hes_events hes_normal, hes_important, hes_critical, hes_frames;
++static unsigned hes_frame_burst;
+ /* Independent of EP0 and queue capacity. Only numeric counters and errno. */
+ unsigned hes_load_status[8];
+ unsigned hes_loader_state;
+@@ -145,7 +146,26 @@ hes_record(const char *s)
+ 			__atomic_fetch_add(&hes_persona_snapshot[5], 1, __ATOMIC_RELAXED);
+ 		}
+ 	}
+-	struct hes_events *q = critical ? &hes_critical : urgent ? &hes_important : &hes_normal;
++	/* Do not let boot traffic evict one of the records for a tap. The
++	 * display worker never waits for the reader or allocates memory. */
++	bool frame = critical && !strncmp(s, "MARK DPU ", 9) &&
++	    (!strncmp(s + 9, "CA ", 3) || !strncmp(s + 9, "CLICK ", 6) ||
++	    !strncmp(s + 9, "PATH ", 5) || !strncmp(s + 9, "TASK ", 5) ||
++	    !strncmp(s + 9, "DRAG ", 5));
++	/* Preserve the numbered read-meter burst under boot log pressure.
++	 * Reuse the bounded frame ring and its existing 3:1 fairness. */
++	if (critical && (!strncmp(s, "MARK METER2 ", 12) || !strncmp(s, "MARK ROOT ", 10) || !strncmp(s, "MARK DAILY POWER ", 17))) frame = true;
++	if (critical && (!strncmp(s, "MARK DPU DFPS", 13) || !strncmp(s, "MARK DPU KEYLAT ", 16))) frame = true;
++	/* Keep cable transitions while this port drives a display. */
++	if (critical && !strncmp(s, "MARK DAILY ", 11) &&
++	    (!strncmp(s+11, "USB", 3) || !strncmp(s+11, "DP", 2) ||
++	     !strncmp(s+11, "OTG ", 4) || !strncmp(s+11, "XHCI ", 5) ||
++	     !strncmp(s+11, "TYPEC ", 6) || !strncmp(s+11, "UCSI ", 5) ||
++	     !strncmp(s+11, "BT", 2) ||
++	     !strncmp(s+11, "FAN", 3) || !strncmp(s+11, "RGB", 3) || !strncmp(s+11, "HAPTIC", 6) ||
++	     !strncmp(s+11, "SENSORFS ", 9))) frame = true;
++	struct hes_events *q = frame ? &hes_frames : critical ? &hes_critical :
++	    urgent ? &hes_important : &hes_normal;
+ 	if (!__sync_bool_compare_and_swap(&hes_gate, 0, 1)) {
+ 		__atomic_fetch_add(&hes_drops, 1, __ATOMIC_RELAXED);
+ 		return;
+@@ -166,15 +186,139 @@ hes_take(char *dst)
+ 	if (!__sync_bool_compare_and_swap(&hes_gate, 0, 1)) return 0;
+ 	struct hes_events *q = hes_critical.head != hes_critical.tail ? &hes_critical :
+ 	    hes_important.head != hes_important.tail ? &hes_important : &hes_normal;
++	/* Keep at least one in four reads for other diagnostic traffic. */
++	if (hes_frames.head != hes_frames.tail &&
++	    (hes_frame_burst < 3 || q->head == q->tail)) {
++		q = &hes_frames;
++		if (hes_frame_burst < 3) hes_frame_burst++;
++	} else {
++		hes_frame_burst = 0;
++	}
+ 	if (q->head != q->tail) {
+ 		memcpy(dst, q->records[q->tail & 255], 96);
+ 		/* DD uses the low two wire bits for the fragment number. */
+ 		id = (++q->tail & 0x0fffffff) | (q == &hes_critical ? 0x30000000 :
+-		    q == &hes_important ? 0x20000000 : 0);
++		    q == &hes_important ? 0x20000000 : q == &hes_frames ? 0x10000000 : 0);
+ 	}
+ 	__atomic_store_n(&hes_gate, 0, __ATOMIC_RELEASE);
+ 	return id;
+ }
++/* HES: repeated D4 samples survive event queue overflow. These counts
++ * cover BSD returns, not LaunchServices requests or window visibility.
++ * Never read arguments, pathnames or pointers supplied by a caller. */
++static unsigned hes_spawn_total, hes_spawn_errors, hes_exec_errors;
++/* HES D3. One atomic word per event class. No arguments, paths or text
++ * from processes are retained. A frequent service retry cannot overwrite
++ * the last front-end failure, and USB can attach after the incident. */
++static uint64_t hes_health[27];
++unsigned hes_health_image(const char *);
++void hes_health_event(unsigned, unsigned, unsigned, unsigned);
++void hes_health_snapshot(unsigned *, unsigned);
++unsigned
++hes_health_image(const char *name)
++{
++	static const char * const images[] = {
++		"other", "System Settings", "Safari", "Notes",
++		"Calculator", "Preview", "TextEdit", "Finder",
++		"App Store", "Terminal", "Mail", "Photos",
++		"Maps", "com.apple.WebKit.WebContent", "com.apple.WebKit.GPU", "com.apple.WebKit.Networking",
++		"com.apple.WebKit", "NotificationCenter", "WidgetKit", "WidgetExtension",
++		"chronod", "widgetd", "WeatherWidget", "lsd",
++		"runningboardd", "launchservicesd", "syspolicyd", "iconservicesd",
++		"iconservicesagent", "IconServicesAgent", "Dock", "xpcproxy",
++		"launchd", "mobileactivationd", "cryptexd", "wifip2pd",
++		"unixnu-absentd", "Spotlight", "corespotlightd", "launchservices",
++		"PlugInKit", "pkd", "com.apple.appkit.xpc.openAndSavePanelService", "usernoted",
++	};
++	if (!name) return 0;
++	for (unsigned i = 1; i < sizeof(images)/sizeof(images[0]); ++i) {
++		if (name[0] == images[i][0] && !strcmp(name, images[i])) return i;
++	}
++	return 0;
++}
++void
++hes_health_event(unsigned slot, unsigned image, unsigned tag, unsigned value)
++{
++	if (slot >= 27) return;
++	uint64_t ns;
++	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++	uint64_t item = ((ns / 1000000) << 32) | ((image & 255u) << 24) |
++	    ((tag & 255u) << 16) | (value & 65535u);
++	/* Preserve the first desktop failure across a WindowServer restart loop. */
++	if (slot >= 12 && slot <= 15) {
++		uint64_t empty = 0;
++		(void)__atomic_compare_exchange_n(&hes_health[slot], &empty, item, false,
++		    __ATOMIC_RELEASE, __ATOMIC_RELAXED);
++	} else {
++		__atomic_store_n(&hes_health[slot], item, __ATOMIC_RELEASE);
++	}
++}
++void
++hes_health_snapshot(unsigned *out, unsigned bank)
++{
++	out[0] = bank % 9u;
++	for (unsigned i = 0; i < 3; ++i) {
++		uint64_t item = __atomic_load_n(&hes_health[3 * out[0] + i], __ATOMIC_ACQUIRE);
++		out[1 + 2 * i] = (unsigned)(item >> 32);
++		out[2 + 2 * i] = (unsigned)item;
++	}
++}
++static uint64_t hes_launch_failure;
++uint64_t hes_app_started;
++void hes_launch_snapshot(unsigned *);
++void
++hes_launch_snapshot(unsigned *out)
++{
++	uint64_t fail = __atomic_load_n(&hes_launch_failure, __ATOMIC_ACQUIRE);
++	uint64_t app = __atomic_load_n(&hes_app_started, __ATOMIC_ACQUIRE);
++	unsigned procs = (unsigned)__atomic_load_n(&nprocs, __ATOMIC_RELAXED);
++	unsigned limit = (unsigned)__atomic_load_n(&maxproc, __ATOMIC_RELAXED);
++	out[0] = __atomic_load_n(&hes_spawn_total, __ATOMIC_RELAXED);
++	out[1] = __atomic_load_n(&hes_spawn_errors, __ATOMIC_RELAXED);
++	out[2] = __atomic_load_n(&hes_exec_errors, __ATOMIC_RELAXED);
++	out[3] = (unsigned)(fail >> 32);
++	out[4] = ((unsigned)app << 24) | (unsigned)fail;
++	out[5] = (unsigned)(app >> 32);
++	out[6] = (procs < 65535 ? procs : 65535) << 16 | (limit < 65535 ? limit : 65535);
++}
++static void
++hes_launch_return(int pid, unsigned code, int error, const char *caller)
++{
++	bool spawn = code == SYS_posix_spawn;
++	if (spawn) __atomic_fetch_add(&hes_spawn_total, 1u, __ATOMIC_RELAXED);
++	if (error <= 0) return; /* EJUSTRETURN and ERESTART are not errno. */
++	bool image = spawn || code == SYS_execve;
++	if (image) {
++		unsigned id = pid == 1 ? 32 : hes_health_image(caller);
++		hes_health_event(id == 31 || id == 32 ? 2 : 3, id, spawn ? 1 : 2, (unsigned)error);
++	}
++	if (error == ENOSPC || error == EDQUOT || error == EIO || error == ENFILE ||
++	    error == EMFILE || error == ENOMEM) {
++		hes_health_event(4, hes_health_image(caller), 0, (unsigned)error);
++	}
++	if (!image && error != ENOSPC && error != EDQUOT && error != ENFILE &&
++	    error != EMFILE && error != EROFS && error != EIO) return;
++	static unsigned resources[6];
++	unsigned reason = error == ENOSPC ? 0 : error == EDQUOT ? 1 : error == ENFILE ? 2 :
++	    error == EMFILE ? 3 : error == EROFS ? 4 : 5;
++	unsigned *slot = spawn ? &hes_spawn_errors : image ? &hes_exec_errors : &resources[reason];
++	unsigned n = __atomic_add_fetch(slot, 1u, __ATOMIC_RELAXED);
++	if (!image && n > 4 && (n & (n-1))) return;
++	uint64_t ns;
++	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++	unsigned ms = (unsigned)(ns / 1000000);
++	unsigned kind = spawn ? (pid == 1 ? 1 : 2) : image ? 3 : 4;
++	if (image) {
++		uint64_t value = ((uint64_t)ms << 32) | (kind << 16) | ((unsigned)error & 65535u);
++		__atomic_store_n(&hes_launch_failure, value, __ATOMIC_RELEASE);
++	}
++	if (n <= 4 || !(n & (n-1))) {
++		char line[96];
++		snprintf(line, sizeof(line), "MARK APPERR %x %x %x %x %x %x",
++		    ms, kind, (unsigned)pid, code, (unsigned)error, n);
++		hes_record(line);
++	}
++}
+ extern void hes_early_line(unsigned, const char *);
+ extern void hes_user_row(unsigned, const char *);
+ void hes_mach_event(struct proc *, int);
+@@ -641,6 +785,11 @@ unix_syscall(
+ #if CONFIG_MACF
+ skip_syscall:
+ #endif /* CONFIG_MACF */
++	if (__improbable(code == SYS_posix_spawn || code == SYS_execve ||
++	    error == ENOSPC || error == EDQUOT || error == ENFILE || error == EMFILE ||
++	    error == EROFS || error == EIO || error == ENOMEM)) {
++		hes_launch_return(pid, (unsigned)code, error, child_name);
++	}
+ 
+ 	unix_syscall_kprintf("code %d, error %d, results %x, %x (pid %d - %s, tid %lld)\n", code, error,
+ 	    uthread->uu_rval[0], uthread->uu_rval[1],
+diff --git a/bsd/kern/kdebug_triage.c b/bsd/kern/kdebug_triage.c
+index d8c12509bf1b4884339a3201d17c7436dd6b8fdd..78723709768cfca38d906e1bbbe750bdc4a43841 100644
+--- a/bsd/kern/kdebug_triage.c
++++ b/bsd/kern/kdebug_triage.c
+@@ -122,6 +122,35 @@ ktriage_convert_to_string(uint64_t debugid, uintptr_t arg, char *buf, uint32_t b
+ 	return;
+ }
+ 
++/*
++ * Keep only recent VM triage numbers. Reading the kernel's full triage
++ * buffer would allocate memory and consume records wanted by CrashReporter.
++ * One atomic word per event; no path, address, payload or pointer retained.
++ */
++static uint64_t hes_vm_events[128];
++static uint32_t hes_vm_index;
++
++unsigned hes_recent_vm_codes(uint64_t tid);
++unsigned
++hes_recent_vm_codes(uint64_t tid)
++{
++	if (!tid || tid > UINT32_MAX) {
++		return 0;
++	}
++	const uint32_t end = __atomic_load_n(&hes_vm_index, __ATOMIC_RELAXED);
++	const uint32_t now = (uint32_t)(mach_continuous_time() >> 20);
++	unsigned packed = 0, shift = 0;
++	for (unsigned i = 1; i <= 128 && shift < 24; ++i) {
++		uint64_t v = __atomic_load_n(&hes_vm_events[(end - i) & 127], __ATOMIC_RELAXED);
++		if ((v >> 32) != tid || ((now - (uint32_t)(v >> 8)) & 0xffffff) > 32) {
++			continue;
++		}
++		packed |= (unsigned)(v & 0xff) << shift;
++		shift += 8;
++	}
++	return packed;
++}
++
+ static void
+ _write_triage_record_nopreempt(uintptr_t debugid, uintptr_t arg, uintptr_t thread_id)
+ {
+@@ -168,6 +197,14 @@ _write_triage_record_nopreempt(uintptr_t debugid, uintptr_t arg, uintptr_t threa
+ 			kd->arg5 = thread_id;
+ 			kd->timestamp = now;
+ 
++			if (KDBG_TRIAGE_EXTRACT_CLASS(debugid) == KDBG_TRIAGE_SUBSYS_VM &&
++			    thread_id && thread_id <= UINT32_MAX && KDBG_TRIAGE_EXTRACT_CODE(debugid) <= 255) {
++				uint32_t n = __atomic_fetch_add(&hes_vm_index, 1u, __ATOMIC_RELAXED);
++				uint64_t v = ((uint64_t)thread_id << 32) | (((now >> 20) & 0xffffff) << 8) |
++				    KDBG_TRIAGE_EXTRACT_CODE(debugid);
++				__atomic_store_n(&hes_vm_events[n & 127], v, __ATOMIC_RELAXED);
++			}
++
+ 			os_atomic_inc(&kdsp_actual->kds_bufcnt, release);
+ 			break;
+ 		}
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 4d047be2e31c16ba31402a985a18b7405188d13e..72137e7f2c5b57a47719c118be6c1721f40c8794 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -416,7 +416,9 @@ static void exec_port_actions_destroy(struct exec_port_actions *port_actions);
+ 
+ /* XNU uptime, independent of USB queue depth. No argv, document or file path. */
+ uint64_t hes_foreground_exec_tick;
+-static int hes_settings_pid;
++static int hes_settings_pid, hes_safari_pid;
++extern unsigned hes_health_image(const char *);
++extern void hes_health_event(unsigned, unsigned, unsigned, unsigned);
+ extern thread_t get_firstthread(task_t);
+ void hes_desktop_stall(unsigned, unsigned, unsigned);
+ 
+@@ -426,13 +428,20 @@ void hes_desktop_stall(unsigned, unsigned, unsigned);
+ void
+ hes_desktop_stall(unsigned ms, unsigned phase, unsigned ws)
+ {
+-	const unsigned pids[] = { ws, (unsigned)__atomic_load_n(&hes_settings_pid, __ATOMIC_ACQUIRE) };
+-	for (unsigned i = 0; i < 2; ++i) {
++	/* Phase 3 is a sparse post-release sample on a moving desktop. */
++	extern unsigned hes_dock_snapshot[7];
++	static const char * const names[] = { "WindowServer", "System Settings", "Dock", "Safari" };
++	const unsigned pids[] = {
++		ws, (unsigned)__atomic_load_n(&hes_settings_pid, __ATOMIC_ACQUIRE),
++		__atomic_load_n(&hes_dock_snapshot[0], __ATOMIC_RELAXED),
++		(unsigned)__atomic_load_n(&hes_safari_pid, __ATOMIC_ACQUIRE)
++	};
++	for (unsigned i = phase == 3 ? 1 : 0; i < (phase == 3 ? 4 : 2); ++i) {
+ 		if (!pids[i]) continue;
+ 		proc_t p = proc_find((int)pids[i]);
+ 		if (!p) continue;
+ 		task_t t = proc_task(p);
+-		thread_t th = t && !strcmp(proc_best_name(p), i ? "System Settings" : "WindowServer") ?
++		thread_t th = t && !strcmp(proc_best_name(p), names[i]) ?
+ 		    get_firstthread(t) : THREAD_NULL;
+ 		proc_rele(p);
+ 		if (!th) continue;
+@@ -452,17 +461,22 @@ hes_desktop_stall(unsigned ms, unsigned phase, unsigned ws)
+ static void
+ hes_desktop_exec(const char *name, int pid)
+ {
++	unsigned image = hes_health_image(name);
++	if (image && image <= 12) hes_health_event(5, image, 0, (unsigned)pid);
+ 	uint64_t tick = mach_absolute_time();
+-	bool app = !strcmp(name, "System Settings") || !strcmp(name, "Safari") ||
+-	    !strcmp(name, "Notes") || !strcmp(name, "Calculator") ||
+-	    !strcmp(name, "Preview") || !strcmp(name, "TextEdit");
++	/* Reuse the exact basename match. Skip Finder, which also starts
++	 * without user input, and all WebKit and background helpers. */
++	bool app = image && image <= 12 && image != 7;
+ 	if (!strcmp(name, "System Settings")) {
+ 		__atomic_store_n(&hes_settings_pid, pid, __ATOMIC_RELEASE);
++	} else if (!strcmp(name, "Safari")) {
++		__atomic_store_n(&hes_safari_pid, pid, __ATOMIC_RELEASE);
+ 	}
+ 	if (app) {
+ 		__atomic_store_n(&hes_foreground_exec_tick, tick, __ATOMIC_RELEASE);
+ 	}
+ 	if (!app && strcmp(name, "WindowServer") && strcmp(name, "loginwindow") &&
++	    strncmp(name, "com.apple.WebKit.", 17) &&
+ 	    strcmp(name, "Finder") && strcmp(name, "Dock") && strncmp(name, "Wallpaper", 9) &&
+ 	    strcmp(name, "VTDecoderXPCService")) {
+ 		return;
+@@ -478,6 +492,13 @@ hes_desktop_exec(const char *name, int pid)
+ 	uint64_t ns;
+ 	char line[96];
+ 	absolutetime_to_nanoseconds(tick, &ns);
++	if (app) {
++		extern uint64_t hes_app_started;
++		unsigned id = !strcmp(name, "System Settings") ? 1 : !strcmp(name, "Safari") ? 2 :
++		    !strcmp(name, "Notes") ? 3 : !strcmp(name, "Calculator") ? 4 :
++		    !strcmp(name, "Preview") ? 5 : 6;
++		__atomic_store_n(&hes_app_started, ((ns / 1000000) << 32) | id, __ATOMIC_RELEASE);
++	}
+ 	snprintf(line, sizeof(line), "MARK GUI exec ms=%u pid=%d %.32s",
+ 	    (unsigned)(ns / 1000000), pid, name);
+ 	hes_record(line);
+@@ -3094,6 +3115,7 @@ native_exec_stand_in_present(vfs_context_t ctx)
+ static int
+ exec_activate_image(struct image_params *imgp)
+ {
++	unsigned hes_image = 0, hes_step = 1;
+ 	struct nameidata *ndp = NULL;
+ 	const char *excpath;
+ 	int error;
+@@ -3133,6 +3155,10 @@ exec_activate_image(struct image_params *imgp)
+ 		goto bad_notrans;
+ 	}
+ 
++	/* Classify only an already copied, NUL-terminated executable basename. */
++	const char *hes_base = excpath;
++	for (const char *s = excpath; *s; ++s) if (*s == '/') hes_base = s + 1;
++	hes_image = hes_health_image(hes_base);
+ 	/* Use excpath, which contains the copyin-ed exec path */
+ 	DTRACE_PROC1(exec, uintptr_t, excpath);
+ 
+@@ -3142,6 +3168,7 @@ exec_activate_image(struct image_params *imgp)
+ 	    UIO_SYSSPACE, CAST_USER_ADDR_T(excpath), imgp->ip_vfs_context);
+ 
+ again:
++	hes_step = 2;
+ 	error = namei(ndp);
+ 	if ((imgp->ip_flags & IMGPF_SPAWN) && proc_getpid(current_proc()) == 1) {
+ 		extern void hes_spawn_row(unsigned, const char *);
+@@ -3183,12 +3210,14 @@ again:
+ 		proc_unlock(p);
+ 		goto bad_notrans;
+ 	}
++	hes_step = 3;
+ 	error = proc_transstart(p, 1, 0);
+ 	proc_unlock(p);
+ 	if (error) {
+ 		goto bad_notrans;
+ 	}
+ 
++	hes_step = 4;
+ 	error = exec_check_permissions(imgp);
+ 	if (error) {
+ 		goto bad;
+@@ -3200,6 +3229,7 @@ again:
+ 		*imgp->ip_origvattr = *imgp->ip_vattr;
+ 	}
+ 
++	hes_step = 5;
+ 	error = vn_rdwr(UIO_READ, imgp->ip_vp, imgp->ip_vdata, PAGE_SIZE, 0,
+ 	    UIO_SYSSPACE, IO_NODELOCKED,
+ 	    vfs_context_ucred(imgp->ip_vfs_context),
+@@ -3218,6 +3248,7 @@ encapsulated_binary:
+ 		error = EBADEXEC;
+ 		goto bad;
+ 	}
++	hes_step = 6;
+ 	error = -1;
+ 	for (i = 0; error == -1 && execsw[i].ex_imgact != NULL; i++) {
+ 		error = (*execsw[i].ex_imgact)(imgp);
+@@ -3297,6 +3328,12 @@ bad:
+ 	proc_transend(p, 0);
+ 
+ bad_notrans:
++	if (error > 0) {
++		const bool background = !hes_image || (hes_image >= 31 && hes_image <= 36);
++		hes_health_event(background ? 0 : 1, hes_image, hes_step, (unsigned)error);
++	} else if (stood_in) {
++		hes_health_event(11, hes_image, 0, 0);
++	}
+ 	if (imgp->ip_strings) {
+ 		execargs_free(imgp);
+ 	}
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+index 49bd87761e5f44290dbf564d6aee798e7a942ce1..0c3ad3e00c9133d4ec1032836347c549b951068d 100644
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1768,6 +1768,8 @@ exit_with_reason(proc_t p, int rv, int *retval, boolean_t thread_can_terminate,
+ 		extern unsigned hes_ws_state, hes_ws_count;
+ 		extern char hes_ws_line[96];
+ 		__atomic_add_fetch(&hes_ws_count, 1, __ATOMIC_RELAXED);
++		extern void hes_health_event(unsigned, unsigned, unsigned, unsigned);
++		hes_health_event(12, 0, exit_reason ? (unsigned)exit_reason->osr_namespace : 0, (unsigned)rv);
+ 		if (__sync_bool_compare_and_swap(&hes_ws_state, 0, 1)) {
+ 			snprintf(hes_ws_line, sizeof(hes_ws_line), "WS PID %d STATUS %d SIG %d NS %u CODE %llx",
+ 			    proc_getpid(p), (rv >> 8) & 255, rv & 127, exit_reason ? exit_reason->osr_namespace : 0u,
+@@ -1781,6 +1783,51 @@ exit_with_reason(proc_t p, int rv, int *retval, boolean_t thread_can_terminate,
+ 		unsigned slot = exit_reason->osr_code == 0x3e9ULL ? 0 : 1;
+ 		__atomic_fetch_add(&hes_watchdog_exits[slot], 1, __ATOMIC_RELAXED);
+ 	}
++	/* HES: preserve the cause of a guest service exit even if the normal
++	 * USB queue fills. Never log arguments, paths, payloads or URLs. */
++	{
++		const char *image = proc_best_name(p);
++		extern unsigned hes_health_image(const char *);
++		extern void hes_health_event(unsigned, unsigned, unsigned, unsigned);
++		unsigned id = hes_health_image(image);
++		if (!id) id = hes_health_image(p->p_comm);
++		/* Keep abnormal exits separate from clean helper turnover. */
++		if (id && (rv || exit_reason)) {
++			unsigned slot = id <= 12 ? 6 : id <= 16 ? 7 : id <= 22 ? 8 :
++			    id <= 26 ? 9 : id <= 30 ? 10 : id >= 37 ? 9 : 12;
++			if (slot < 12) hes_health_event(slot, id,
++			    exit_reason ? (unsigned)exit_reason->osr_namespace : 0, (unsigned)rv);
++		}
++		static const char * const tracked[] = {
++			"Safari", "com.apple.WebKit.WebContent", "com.apple.WebKit.Networking",
++			"com.apple.WebKit.GPU", "bluetoothd", "BlueTool", "airportd",
++			"locationd", "timed", "com.apple.WebKit", "WiFiAgent",
++			"SafariLaunchAgent", "SafariBookmarksSyncAgent", "SafariNotificationAgent",
++			"System Settings", "Network", "ControlCenter", "configd", "clocksyncd",
++			"lsd", "runningboardd", "xpcproxy", "launchservicesd", "syspolicyd",
++			"Notes", "Calculator", "Preview", "TextEdit", "iconservicesd",
++			"NotificationCenter", "WidgetKit", "WidgetExtension", "chronod", "widgetd",
++			"WeatherWidget", "iconservicesagent", "IconServicesAgent", "Dock",
++			"Spotlight", "corespotlightd", "pkd", "unixnu-absentd"
++		};
++		static unsigned events[sizeof(tracked) / sizeof(tracked[0])];
++		for (unsigned i = 0; i < sizeof(tracked) / sizeof(tracked[0]); ++i) {
++			if (strcmp(image, tracked[i]) && strcmp(p->p_comm, tracked[i])) continue;
++			unsigned n = __atomic_add_fetch(events + i, 1u, __ATOMIC_RELAXED);
++			if (i && n > 4 && (n & (n - 1))) break;
++			extern void hes_record(const char *);
++			uint64_t ns;
++			char event[96];
++			absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++			snprintf(event, sizeof(event), "MARK SERVICE %x %x %x %x %x %x %x %llx",
++			    (unsigned)(ns / 1000000), i, n, (unsigned)proc_getpid(p),
++			    (unsigned)(rv >> 8) & 255u, (unsigned)rv & 127u,
++			    exit_reason ? exit_reason->osr_namespace : 0u,
++			    exit_reason ? (unsigned long long)exit_reason->osr_code : 0ULL);
++			hes_record(event);
++			break;
++		}
++	}
+ 	if (!strncmp(p->p_comm, "Wallpaper", 9)) {
+ 		extern void hes_record(const char *);
+ 		uint64_t ns;
+diff --git a/bsd/kern/kern_shutdown.c b/bsd/kern/kern_shutdown.c
+index 6e082fdcb09a33c8244135e7d57c258cd1d07b89..847a8d418827ffa185f9a4c3257f418af34d1cae 100644
+--- a/bsd/kern/kern_shutdown.c
++++ b/bsd/kern/kern_shutdown.c
+@@ -72,6 +72,10 @@
+ #include <sys/kdebug.h>
+ 
+ #include <pexpert/pexpert.h>
++#include <corecrypto/cchmac.h>
++#include <corecrypto/ccsha2.h>
++#include <sys/random.h>
++#include <kern/thread.h>
+ extern void hes_desktop_fastboot(void);
+ extern unsigned hes_fb_prepare(void);
+ extern void hes_record(const char *);
+@@ -263,9 +267,82 @@ extern int vm_swapfile_create_thread_running;
+ extern int vm_swapfile_gc_thread_running;
+ extern uint32_t cl_sparse_push_error;
+ 
++/* HES USB control is compiled into the personal desktop driver only.
++ * The challenge and the two direction-specific tags never enter telemetry.
++ * No global destination flag can leak into an unrelated shutdown. */
++static int hes_reboot_kernel(int howto, char *message, bool usb);
++uint64_t hes_usb_fb_challenge(const uint8_t *key, uint8_t *reply, uint8_t *expected);
++bool hes_usb_fb_valid(uint64_t deadline, const uint8_t *expected, const uint8_t *received);
++void hes_usb_fb_restart(uint64_t deadline);
++
++static bool
++hes_usb_fb_available(void)
++{
++	unsigned enabled = 0;
++	return !os_atomic_load(&system_inshutdown, relaxed) &&
++	       PE_parse_boot_argn("hes-fbmenu", &enabled, sizeof(enabled)) && enabled == 1;
++}
++
++uint64_t
++hes_usb_fb_challenge(const uint8_t *key, uint8_t *reply, uint8_t *expected)
++{
++	uint8_t message[40] = { 'H', 'E', 'S', '-', 'F', 'B', '1', 'D' };
++	uint64_t deadline;
++	if (!hes_usb_fb_available()) {
++		return 0;
++	}
++	read_random(message + 8, 32);
++	memcpy(reply, message + 8, 32);
++	cchmac(ccsha256_di(), 32, key, sizeof(message), message, reply + 32);
++	message[7] = 'H';
++	cchmac(ccsha256_di(), 32, key, sizeof(message), message, expected);
++	clock_interval_to_deadline(8, NSEC_PER_SEC, &deadline);
++	return deadline;
++}
++
++bool
++hes_usb_fb_valid(uint64_t deadline, const uint8_t *expected, const uint8_t *received)
++{
++	return deadline && mach_absolute_time() < deadline &&
++	       cc_cmp_safe(32, expected, received) == 0;
++}
++
++static void
++hes_usb_fb_worker(void *arg __unused, wait_result_t result __unused)
++{
++	hes_record("MARK FB USB AUTH");
++	/* Let the EP0 poller finish its event batch before sync and unmount. */
++	delay_for_interval(250, NSEC_PER_MSEC);
++	(void)hes_reboot_kernel(0, NULL, true);
++	hes_record("MARK FB USB ABORT");
++	(void)thread_terminate(current_thread());
++}
++
++void
++hes_usb_fb_restart(uint64_t deadline)
++{
++	static unsigned started;
++	thread_t worker;
++	if (!deadline || mach_absolute_time() >= deadline || !hes_usb_fb_available() ||
++	    !os_atomic_cmpxchg(&started, 0u, 1u, acq_rel)) {
++		return;
++	}
++	if (kernel_thread_start(hes_usb_fb_worker, NULL, &worker) == KERN_SUCCESS) {
++		thread_deallocate(worker);
++	} else {
++		hes_record("MARK FB USB THREAD FAILED");
++	}
++}
++
+ int
+ reboot_kernel(int howto, char *message)
+ {
++	return hes_reboot_kernel(howto, message, false);
++}
++
++static int
++hes_reboot_kernel(int howto, char *message, bool usb)
++{
+ 	int hostboot_option = 0;
+ 	bool hes_fb = false;
+ 	uint64_t startTime;
+@@ -281,11 +358,16 @@ reboot_kernel(int howto, char *message)
+ 		return EBUSY;
+ 	}
+ 
+-	unsigned fb_status = hes_fastboot_requested(howto) ? hes_fb_prepare() : 5;
++	unsigned fb_status = (usb || hes_fastboot_requested(howto)) ? hes_fb_prepare() : 5;
+ 	hes_fb = fb_status == 0;
+ 	char fb_note[64];
+ 	snprintf(fb_note, sizeof(fb_note), "MARK FB PREP flags=%x status=%u", howto, fb_status);
+ 	hes_record(fb_note);
++	if (usb && !hes_fb) {
++		/* A failed destination check must leave a running desktop intact. */
++		os_atomic_store(&system_inshutdown, 0u, release);
++		return EIO;
++	}
+ 	lck_mtx_lock(&vm_swap_data_lock);
+ 
+ 	/* Turn OFF future swapfile reclaimation / compaction etc.*/
+diff --git a/bsd/uxkern/ux_exception.c b/bsd/uxkern/ux_exception.c
+index 57b5837a5a11d0f768476339304ae7ef05848be7..143f09fa1fae816286c873e3edc5254b8429b8c4 100644
+--- a/bsd/uxkern/ux_exception.c
++++ b/bsd/uxkern/ux_exception.c
+@@ -36,6 +36,7 @@
+ 
+ #include <mach/boolean.h>
+ #include <mach/exception.h>
++#include <kern/clock.h>
+ #include <mach/kern_return.h>
+ 
+ #include <sys/proc.h>
+@@ -175,11 +176,49 @@ handle_ux_exception(thread_t                    thread,
+ 	if (exception == EXC_BAD_ACCESS && !strcmp(p->p_comm, "WindowServer")) {
+ 		extern void hes_record(const char *);
+ 		char line[96];
+-		snprintf(line, sizeof(line), "MARK WSFAULT pid=%d code=%llx sig=%d",
+-		    proc_getpid(p), (unsigned long long)code, ux_signal);
++		extern unsigned hes_recent_vm_codes(uint64_t);
++		unsigned vm = hes_recent_vm_codes(thread_tid(thread));
++		extern void hes_health_event(unsigned, unsigned, unsigned, unsigned);
++		hes_health_event(13, 0, (unsigned)ux_signal, (unsigned)code);
++		hes_health_event(14, 0, vm >> 16, vm);
++		snprintf(line, sizeof(line), "MARK WSFAULT pid=%d code=%llx sig=%d vm=%u/%u/%u",
++		    proc_getpid(p), (unsigned long long)code, ux_signal, vm & 255,
++		    (vm >> 8) & 255, (vm >> 16) & 255);
+ 		hes_record(line);
+ 	}
+ 
++	/* Match fault time to a later service exit by PID and signal. Never
++	 * copy a user address, instruction pointer or memory into USB logs. */
++	if (exception == EXC_BAD_ACCESS && (ux_signal == SIGSEGV || ux_signal == SIGBUS)) {
++		const char *image = proc_best_name(p);
++		static const char * const names[] = {
++			"Safari", "com.apple.WebKit.GPU", "com.apple.WebKit.WebContent",
++			"com.apple.WebKit.Networking", "System Settings", "Dock",
++			"Notes", "Calculator", "Preview", "TextEdit"
++		};
++		static unsigned counts[sizeof(names) / sizeof(names[0])];
++		for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
++			if (strcmp(image, names[i])) continue;
++			extern void hes_health_event(unsigned, unsigned, unsigned, unsigned);
++			extern unsigned hes_health_image(const char *);
++			hes_health_event(19, hes_health_image(image), (unsigned)ux_signal, (unsigned)code);
++			unsigned n = __atomic_add_fetch(counts + i, 1u, __ATOMIC_RELAXED);
++			if (n > 8 && (n & (n - 1))) break;
++			extern void hes_record(const char *);
++			extern unsigned hes_recent_vm_codes(uint64_t);
++			extern unsigned int vm_page_free_count, vm_page_free_reserved;
++			uint64_t ns;
++			char line[96];
++			absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++			snprintf(line, sizeof(line), "MARK APPFAULT %x %x %x %x %x %x %x %x",
++			    (unsigned)(ns / 1000000), (unsigned)proc_getpid(p), (unsigned)code,
++			    (unsigned)ux_signal, (unsigned)((uint64_t)subcode < PAGE_SIZE),
++			    hes_recent_vm_codes(thread_tid(thread)), vm_page_free_count, vm_page_free_reserved);
++			hes_record(line);
++			break;
++		}
++	}
++
+ 	/* Send signal to thread */
+ 	if (ux_signal != 0) {
+ 		ut->uu_exception = exception;
+diff --git a/bsd/vm/vnode_pager.c b/bsd/vm/vnode_pager.c
+index dd3dbcdda116687fdbfa9e023dd7614821b97d46..abd3a70c0e8ab8f5956bbc4ce73391052c4c5ac4 100644
+--- a/bsd/vm/vnode_pager.c
++++ b/bsd/vm/vnode_pager.c
+@@ -612,6 +612,35 @@ ktriage_encode_v_tag_and_error(vnode_t vp, int error)
+ {
+ 	uint64_t tag = vp->v_tag;
+ 	uint32_t ktriage_error = (uint32_t)error;
++	/* Only failed VNOP_PAGEIN calls pass a nonzero error here. Keep
++	 * the filesystem class and errno before PAGER_ERROR replaces it. */
++	if (error) {
++		const char *image = proc_best_name(current_proc());
++		extern void hes_health_event(unsigned, unsigned, unsigned, unsigned);
++		extern unsigned hes_health_image(const char *);
++		bool ws = !strcmp(image, "WindowServer");
++		unsigned id = ws ? 0 : hes_health_image(image);
++		if (ws || id) {
++			mount_t mp = vnode_mount(vp);
++			uint64_t flags = mp ? vfs_flags(mp) : 0;
++			unsigned fs = ((unsigned)tag & 63u) | (flags & MNT_RDONLY ? 64u : 0) |
++			    (flags & MNT_ROOTFS ? 128u : 0);
++			hes_health_event(ws ? 15 : 20, id, fs, (unsigned)error);
++		}
++	}
++	if (error && !strcmp(proc_best_name(current_proc()), "WindowServer")) {
++		static unsigned failures;
++		unsigned n = __atomic_add_fetch(&failures, 1u, __ATOMIC_RELAXED);
++		if (n <= 4 || !(n & (n - 1))) {
++			extern void hes_record(const char *);
++			mount_t mp = vnode_mount(vp);
++			uint64_t flags = mp ? vfs_flags(mp) : 0;
++			char line[96];
++			snprintf(line, sizeof(line), "MARK WSPAGE pid=%d err=%d fs=%u ro=%u root=%u n=%u",
++			    proc_selfpid(), error, (unsigned)tag, !!(flags & MNT_RDONLY), !!(flags & MNT_ROOTFS), n);
++			hes_record(line);
++		}
++	}
+ 	return tag << 32 | ktriage_error;
+ }
+ 
+diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
+index 99f902f87f6c03b8fc6df593d8f9feb2b4f39637..e0b052356b87a0cfc310b7655de5aa1ce772dbbb 100644
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -42,6 +42,7 @@ extern "C" {
+ #include <kern/clock.h>
+ int hes_service_inherited_timer(void);
+ uint64_t hes_timer_health(void);
++unsigned hes_timer_observed(void);
+ void hes_record(const char *);
+ }
+ /* Adapted from UniXNU-sheng package/BootReset.c wdt_thread (MIT). */
+@@ -76,10 +77,19 @@ hes_timer_thread(void *, wait_result_t)
+             IOSleep(10000);
+             continue;
+         }
+-        /* SPMI v8 observer only: READ | ERROR | DONE | DROPPED.
+-         * The request never reached a write. Restart the full signature
+-         * and ownership check. Never retry a timeout, denial or write. */
+-        if (rc != 0x1109u || retry >= 2) {
++        /* Every allowed error is before the command channel write.
++         * 2nn5mn and 7JWsck stopped on a single inconsistent sample
++         * of ENABLE or PET after minutes of valid signatures. Re-read
++         * the complete signature, including timing and ownership.
++         * Never replay a write, retry denial/timeout or change policy. */
++        const bool mismatch = n && (rc == 0x446u || rc == 0x447u);
++        if (mismatch) {
++            char sample[80];
++            snprintf(sample, sizeof(sample), "MARK PMIC READ reg=%u value=%u n=%u",
++                rc & 255u, hes_timer_observed(), n);
++            hes_record(sample);
++        }
++        if (retry >= 2 || (!mismatch && rc != 0x1109u && rc != 0x1201u)) {
+             break;
+         }
+         ++retry;
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index be2e853751db0a09b07542eaceae039b9772bbcc..5160fa7b66713b984cb4589f611050dad6bf23eb 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -625,6 +625,24 @@ void hes_trace_end(void) { hes_trace_active = 0; }
+ /* D99: single IOKitBSDInit worker, HES-W00 PMK8850 only. Keep the D98
+  * timeout and reset policy untouched. Never replay a write. */
+ static unsigned hes_pings, hes_result = ~0u;
++static unsigned hes_spmi_busy, hes_observed;
++int hes_try_spmi(void);
++void hes_leave_spmi(void);
++unsigned hes_timer_observed(void);
++/* PON keys and the inherited PMIC timer have separate APIDs but use
++ * the same bus. Neither caller waits or spins behind the other. */
++int hes_try_spmi(void)
++{
++    return !__atomic_exchange_n(&hes_spmi_busy, 1u, __ATOMIC_ACQUIRE);
++}
++void hes_leave_spmi(void)
++{
++    __atomic_store_n(&hes_spmi_busy, 0u, __ATOMIC_RELEASE);
++}
++unsigned hes_timer_observed(void)
++{
++    return __atomic_load_n(&hes_observed, __ATOMIC_ACQUIRE);
++}
+ static volatile uint32_t *
+ hes_map_reg(uintptr_t pa)
+ {
+@@ -667,7 +685,11 @@ hes_pet_pmic(void)
+         __asm__ volatile("dsb sy" ::: "memory");
+         unsigned err = hes_wait_spmi(obs);
+         if (err) { return 0x1000u | err; }
+-        if ((obs[6] & 0xffu) != expected[i]) { return 0x400u | reg[i]; }
++        unsigned value = obs[6] & 0xffu;
++        if (value != expected[i]) {
++            __atomic_store_n(&hes_observed, value, __ATOMIC_RELEASE);
++            return 0x400u | reg[i];
++        }
+     }
+     if ((*map & 0x1fffu) != 0x15 || (*owner & 7u)) { return 3; }
+     ch[4] = 0x80;
+@@ -681,7 +703,11 @@ int hes_service_inherited_timer(void);
+ int
+ hes_service_inherited_timer(void)
+ {
+-    unsigned rc = hes_pet_pmic();
++    unsigned rc = 0x1201u;
++    if (hes_try_spmi()) {
++        rc = hes_pet_pmic();
++        hes_leave_spmi();
++    }
+     if (!rc) { __atomic_add_fetch(&hes_pings, 1, __ATOMIC_RELEASE); }
+     __atomic_store_n(&hes_result, rc, __ATOMIC_RELEASE);
+     return rc == 0;
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+index 987b965fd6550401820cf5062d2ed671da0769ba..3dc6731054b7f681f544b022f13801a09ad05c2c 100644
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -620,6 +620,15 @@ cpu_idle(void)
+ 		__builtin_arm_dsb(DSB_SY);
+ #if HAS_RETENTION_STATE
+ 		arm64_retention_wfi();
++#elif defined(HES_C4) && defined(BCM2837) && !defined(APPLE_ARM64_ARCH_FAMILY)
++		/* Baldur C4 at the ordinary WFI site, directly linked to ArmCpu.
++		 * A PSCI return (including a rejection) ends this idle attempt. */
++		extern int hes_c4_idle(unsigned);
++		if (wfi != 1 || hes_idle_smp != 1 || real_ncpus != 8 ||
++		    !hes_c4_idle((unsigned)cpu_data_ptr->cpu_number)) {
++			__builtin_arm_dsb(DSB_SY);
++			__builtin_arm_wfi();
++		}
+ #else
+ 		__builtin_arm_wfi();
+ #endif
+diff --git a/osfmk/vm/vm_kern.c b/osfmk/vm/vm_kern.c
+index 95a033fb53b2633b4e284db7f82108248adaf940..e4e118bf4bbcf792f819447331b80c5f05cd0741 100644
+--- a/osfmk/vm/vm_kern.c
++++ b/osfmk/vm/vm_kern.c
+@@ -467,6 +467,20 @@ kmem_range_id_size(kmem_range_id_t range_id)
+ }
+ 
+ 
++/* Report capacities, never kernel addresses. Called once on HES Data import. */
++void hes_data_map_report(void);
++void
++hes_data_map_report(void)
++{
++	extern void hes_record(const char *);
++	char line[96];
++	snprintf(line, sizeof(line), "MARK DATAMAP physmap=1 ptrMiB=%u dataMiB=%u sharedMiB=%u",
++	    (unsigned)(kmem_range_id_size(KMEM_RANGE_ID_PTR_0) >> 20),
++	    (unsigned)(kmem_range_id_size(KMEM_RANGE_ID_DATA_PRIVATE) >> 20),
++	    (unsigned)(kmem_range_id_size(KMEM_RANGE_ID_DATA_SHARED) >> 20));
++	hes_record(line);
++}
++
+ vm_guard_object_slab_t
+ kmem_slab(vm_map_kernel_flags_t vmk_flags)
+ {
+@@ -1039,6 +1053,19 @@ kmem_alloc_guard_internal(
+ 	vm_map_ilk_unlock(map);
+ 
+ 	if (__improbable(KERN_SUCCESS != kmr.kmr_return)) {
++		if (kmr.kmr_return == KERN_NO_SPACE && map == kernel_map &&
++		    vmk_flags.vmkf_range_id != KMEM_RANGE_ID_NONE) {
++			static unsigned failures;
++			unsigned n = os_atomic_inc_orig(&failures, relaxed) + 1;
++			if (n && !(n & (n - 1))) {
++				extern void hes_record(const char *);
++				char line[96];
++				snprintf(line, sizeof(line), "MARK KVA NOSPACE n=%u range=%u KiB=%llu flags=%x",
++				    n, (unsigned)vmk_flags.vmkf_range_id, (unsigned long long)(map_size >> 10),
++				    (unsigned)flags);
++				hes_record(line);
++			}
++		}
+ 		vm_object_deallocate(object);
+ 		goto out_error;
+ 	}
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+index 4f38dfe5da5a60332621eac2853754d93d27c7f5..45161feb5eb1bdddda13b9d852d234511c251bce 100644
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -8822,6 +8822,48 @@ out:
+ 	return kr;
+ }
+ 
++#if defined(__arm64__)
++/*
++ * HES temporary Data only. The block device owns these exclusive, busy
++ * pages until discard. Use the existing ARM normal-memory mapping, never
++ * a kalloc_large mapping in the pointer range shared with kernel stacks.
++ * pmap's compressor helpers also handle non-default cache attributes.
++ * No address from a user or from disk is ever used as a page handle.
++ */
++uint8_t *hes_ram_page_take(void);
++void hes_ram_page_give(uint8_t *bytes);
++
++uint8_t *
++hes_ram_page_take(void)
++{
++	vm_page_t page = VM_PAGE_NULL;
++	if ((PAGE_SIZE != 4096 && PAGE_SIZE != 16384) || vm_page_free_count <= vm_page_free_reserved ||
++	    vm_page_alloc_list(1, KMA_NOPAGEWAIT, &page) != KERN_SUCCESS) {
++		return NULL;
++	}
++	vm_page_lock_queues();
++	vm_page_wire(page, VM_KERN_MEMORY_IOKIT, FALSE);
++	vm_page_unlock_queues();
++	return pmap_map_compressor_page(VM_PAGE_GET_PHYS_PAGE(page));
++}
++
++void
++hes_ram_page_give(uint8_t *bytes)
++{
++	ppnum_t pn = pmap_find_phys(kernel_pmap, (vm_map_offset_t)bytes);
++	if (!pn || (vm_offset_t)bytes != phystokv(ptoa(pn))) {
++		panic("HES invalid temporary Data mapping");
++	}
++	vm_page_t page = vm_page_find_canonical(pn);
++	if (!page || VM_PAGE_OBJECT(page) || !page->vmp_busy ||
++	    !VM_PAGE_WIRED(page) || page->vmp_wire_count != 1) {
++		panic("HES invalid temporary Data page ownership");
++	}
++	pmap_unmap_compressor_page(pn, bytes);
++	vm_page_free_unlocked(page);
++}
++#endif
++
+ void
+ vm_page_set_offset(vm_page_t page, vm_object_offset_t offset)
+ {

@@ -1,44 +1,56 @@
 <div align="center">
 
-# 荣耀 WIN 平板 · 原生 macOS 27.3
+# 在荣耀 WIN 平板上运行 macOS 27.3
 
-**HES-W00**　｜　Snapdragon SM8850P　｜　Adreno 840　｜　2304 × 1440 横屏
+**8.4 英寸 · 2304 × 1440 横屏 · Adreno 840 · 60 / 165 Hz 实测切换**
 
-![阶段](https://img.shields.io/badge/阶段-实机开发中-d97706)
-![系统](https://img.shields.io/badge/macOS-27.3%20%2826C5035r%29-2563eb)
-![平台](https://img.shields.io/badge/平台-UniXNU-087f73)
+![Device](https://img.shields.io/badge/HONOR_WIN_Pad-HES--W00-202938)
+![SoC](https://img.shields.io/badge/Snapdragon-SM8850P-b52838)
+![macOS](https://img.shields.io/badge/macOS_27.3-26C5035r-1769aa)
+![Stage](https://img.shields.io/badge/阶段-开发预览-c26b12)
 
-简体中文 · [English](README.en.md)
+**简体中文** · [English](README.en.md)
 
-[实机进度](#实机进度) · [离线测试](#离线测试) · [移植指南](hes/PORT.md) · [外设清单](hes/DRIVERS.md) · [参与开发](#参与开发)
+[实机体验](#实机体验) · [硬件进度](#硬件进度) · [离线测试](#离线测试) · [移植指南](hes/PORT.md) · [审计复核](hes/AUDIT-61b17e2.md) · [参与开发](#参与开发)
 
 </div>
 
-在荣耀 WIN 平板上直接启动 XNU，进入 macOS 的 Finder 和 Dock。这个 [UniXNU](https://github.com/UniXNU/UniXNU) 分支记录了从首帧显示到触控操作、无线联网和外设调试的过程。
+这个 [UniXNU](https://github.com/UniXNU/UniXNU) 分支让荣耀 WIN 平板直接启动 XNU，进入 macOS 的 Finder 和 Dock。实机可以用手指操作横屏桌面、调节屏幕亮度、连接 Wi-Fi。开发工作集中在桌面流畅度、外设连接和重启后的数据保留。
 
-**想了解桌面体验？** 实机已能横屏操作、调节亮度和连接 Wi-Fi。屏幕曾在 60 Hz 和 165 Hz 之间双向切换，但滚动仍会卡顿，熄屏也偶有延迟。刷新率表示面板工作模式，应用未必能以相同帧率渲染。
+> [!IMPORTANT]
+> **目前提供源码和离线测试，尚无可直接安装的发行包。** 仓库不含 macOS 系统文件、设备固件和启动镜像。想先了解适配情况，可以看下方实测表。参与开发可从[无需平板的离线测试](#离线测试)开始。
+
+## 实机体验
+
+**触控与显示**　在 `Qs8sRT` 上，手指触控和左右两侧振动都有响应，面板可以在 60 Hz 和 165 Hz 之间来回切换。滚动时仍可能卡顿。165 Hz 是面板刷新率，应用实际帧率会随负载变化。
+
+**蓝牙与 USB**　独立蓝牙窗口已经能找到测试配件，系统设置里仍然看不到。同版 USB 最终以 480 Mb/s 连接。Fastboot 下记录到的 5 Gb/s 属于另一个启动环境。
+
+**本次源码更新**　截至 2027 年 1 月 1 日，[64 项审计复核](hes/AUDIT-61b17e2.md)中，60 项已修改源码，1 项采用过渡方案，3 项缺少支持原判断的证据。USB 复位、视频恢复、风扇转速读取和内核超时保护均有后续修改，实机效果待复测。
+
+## 硬件进度
+
+下表汇总多个构建的实测结果。各版本的差异见[外设记录](hes/DRIVERS.md)和[桌面调试记录](hes/BALDUR.md)。
+
+| 模块 | 进度 | 已验证的能力与限制 |
+| --- | --- | --- |
+| [桌面与 GPU](hes/BALDUR.md) | 🟢 已进桌面 | Finder、Dock 和 Adreno 840 渲染已运行，仍有长帧和待机发热 |
+| [内屏与触控](hes/display/) | 🟢 实机可用 | 横屏触控、手动亮度、60 ↔ 165 Hz 切换已实测，按键熄屏偶有延迟 |
+| [Wi-Fi](hes/daily/HesWifiCurrent.inc) | 🟢 已联网 | 测试机已连接无线网络 |
+| [UFS 与 Data](hes/ufs/CANOE-MCQ.md) | 🟡 部分可用 | 可读取内置存储中的系统文件，Data 仍使用临时卷 |
+| [蓝牙](hes/DRIVERS.md) | 🟡 部分可用 | 独立窗口能发现配件，系统列表、配对、重连与音频仍待验证 |
+| [USB 与 OTG](hes/usb/README.md) | 🟡 部分可用 | 已建立 USB 2.0 连接，USB 3 和 OTG 稳定性待测，OTG 的 DMA 隔离仍在完善 |
+| [Iris 视频解码](hes/video/README.md) | 🟡 已有输出 | 硬件解码出现过输出，也记录到固件错误，持续播放待验证 |
+| [外接显示](hes/dp/README.md) | 🟡 已检测到设备 | 部分版本能识别显示器，稳定出图、热插拔和外屏音频待验证 |
+| [振动、背灯与风扇](hes/DRIVERS.md) | 🟡 部分可用 | 左右振动有响应，机身背灯未亮，风扇尚未读到有效转速 |
+| [扬声器与麦克风](hes/DRIVERS.md) | ⚪ 待实测 | 已有驱动和音频接口，仍需确认双声道播放与录音质量 |
 
 > [!WARNING]
-> 当前发布内容为开发源码和离线测试，不含刷机包、macOS 系统文件或设备固件。实验使用临时 Data 卷，重启后数据可能丢失。不同设备的分区和内存布局可能不同，直接套用开发记录中的写盘命令可能导致数据丢失或无法启动。
-
-## 实机进度
-
-截至 2027 年 1 月 1 日，下表汇总多个测试版本。最近刷入的版本为 `tjMR35`，后续振动驱动改动尚未在平板上验证。
-
-| 模块 | 已观察到的结果 | 仍需验证 |
-| --- | --- | --- |
-| [桌面与图形](hes/BALDUR.md) | Finder、Dock 已出现，Adreno 840 参与渲染 | 滚动流畅度、长帧和待机发热 |
-| [内屏与触控](hes/DRIVERS.md) | 横屏触控、手动亮度、60 ↔ 165 Hz 切换 | 部分切换被中断，按键熄屏偶有停顿 |
-| [UFS 存储](hes/ufs/CANOE-MCQ.md) | 已从内置存储读取系统文件 | 持久化 Data 和连续重启可靠性 |
-| [无线连接](hes/DRIVERS.md) | Wi-Fi 已联网，蓝牙可收到低功耗广播 | 近期版本未发现配对中的耳机，音频链路待测 |
-| [USB](hes/usb/README.md) | 接入 Mac 后按 USB 2.0 枚举，主机报告 480 Mb/s | macOS 下的 USB 3、OTG 与反复插拔 |
-| [外接显示](hes/dp/README.md) | 部分版本能检测到显示器 | 稳定出图、热插拔和外屏音频 |
-| [视频解码](hes/video/README.md) | 已接入 Iris VPU 4.0 相关代码 | 实机硬解与播放性能 |
-| [机身外设](hes/DRIVERS.md) | 已实现灯效、振动与风扇控制逻辑 | 未观察到背灯或左右短振，风扇未读到有效转速 |
+> 临时 Data 卷中的改动可能在重启后丢失。开发记录中的分区地址和内存布局来自特定测试机。直接照搬写盘命令可能损坏数据或导致设备无法启动。
 
 ## 离线测试
 
-使用装有 Xcode、macOS SDK 和 Python 3.11 以上版本的 Apple Silicon Mac。基础测试不需要连接平板，也不读取设备分区。
+使用装有 Xcode、macOS SDK 和 Python 3.11 或更新版本的 Apple Silicon Mac。基础测试不需要连接平板，也不读取设备分区。
 
 ```sh
 git clone https://github.com/xiangyongjun/UniXNU-Honor-Win-Pad.git
@@ -47,6 +59,14 @@ PYTHON=python3 bash hes/test-offline.sh
 ```
 
 看到 `HES offline tests passed without external sources` 即表示基础测试通过。它覆盖 USB 日志解析、显示控制器模拟、触控事件和 UFS 读请求等。若要测试 GPU 命令提交或 Goodix SPI，请按[扩展测试说明](hes/PORT.md#offline-tests)准备指定版本的依赖。
+
+## 源码导航
+
+| 想了解什么 | 从哪里开始 |
+| --- | --- |
+| 日用构建采用哪些配置 | [板级配置](hes/board-daily.toml) · [构建脚本](hes/build-daily.sh) · [源码清单](hes/configs/daily-scripts.list) |
+| 启动时怎样交接硬件 | [UEFI](hes/scripts/uefi/) · [XNU 补丁](hes/patches/xnu/) · [存储驱动](hes/ufs/) |
+| 如何复核驱动修改 | [审计逐项说明](hes/AUDIT-61b17e2.md) · [测试用例](hes/tests/) · [离线测试入口](hes/test-offline.sh) |
 
 ## 参与开发
 

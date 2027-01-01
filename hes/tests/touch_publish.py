@@ -1,4 +1,5 @@
 """Run HES publication with the pinned Sheng helper and a mock HID sink."""
+import os
 from pathlib import Path
 import subprocess, tempfile
 root=Path(__file__).resolve().parents[2]
@@ -15,7 +16,7 @@ unsigned hes_touch_path[7];
 uint64_t clockNs;
 uint64_t mach_absolute_time(){return clockNs;}
 void absolutetime_to_nanoseconds(uint64_t t,uint64_t *out){*out=t;}
-unsigned acceptedSeq,markers;
+unsigned acceptedSeq,markers,idleLiftSeq;
 void hes_record(const char *s){assert(!strcmp(s,"MARK THP FILTER FLOOD"));++markers;}
 #endif
 bool input=true;
@@ -47,7 +48,7 @@ int main(){
 """
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'test'
-    subprocess.run(['clang++','-std=c++17','-fsanitize=address,undefined','-Ihes/package',
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-fsanitize=address,undefined','-Ihes/package',
                     '-Isheng/package','-x','c++','-','-o',exe],input=test,text=True,cwd=root,check=True)
     subprocess.run([exe],check=True)
 print('Sheng/HES HID idle, multi-touch, lift and retry passed')
@@ -211,7 +212,7 @@ int main(){
 """
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'paced'
-    subprocess.run(['clang++','-std=c++17','-fsanitize=address,undefined','-Ihes/package',
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-fsanitize=address,undefined','-Ihes/package',
                     '-Isheng/package','-Iiceland/package/touch','-DHES_GOODIX=1',
                     '-x','c++','-','-o',exe],input=paced,text=True,cwd=root,check=True)
     subprocess.run([exe],check=True)
@@ -230,7 +231,7 @@ burst=paced.split('    // A pre-pair')[0]+r"""
 """
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'paced'
-    subprocess.run(['clang++','-std=c++17','-fsanitize=address,undefined','-Ihes/package',
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-fsanitize=address,undefined','-Ihes/package',
                     '-Isheng/package','-Iiceland/package/touch','-DHES_GOODIX=1',
                     '-x','c++','-','-o',exe],input=burst,text=True,cwd=root,check=True)
     subprocess.run([exe],check=True)

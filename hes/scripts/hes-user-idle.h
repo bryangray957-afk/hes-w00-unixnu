@@ -28,6 +28,9 @@ static int hes_install_once(const char *directory,uid_t owner,const char *name,c
 #ifdef HES_LIGHTING
     if(ok && owner==501 && ((data==hes_lighting && length==sizeof hes_lighting) ||
         (data==hes_bluetooth && length==sizeof hes_bluetooth) ||
+#ifdef HES_GUEST_REFRESH
+        (data==hes_refresh && length==sizeof hes_refresh) ||
+#endif
         (data==hes_devices && length==sizeof hes_devices) ||
         (data==hes_transfer && length==sizeof hes_transfer)))
         ok=!fchown(fd,501,20) && !fchmod(fd,0700);

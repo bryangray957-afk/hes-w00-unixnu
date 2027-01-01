@@ -1,13 +1,22 @@
 // Workloop dedicated to GPR playback. Avoid doing any bus access from HAL
 // threads. Never unmute the amps before the DSP accepts the first period.
+static hes::pcm::Launch speakerLaunch{};
 static bool publishAudio(AudioCtx *a){
-    void *handle=OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    void *handle=nullptr;
+    for(unsigned n=0;n<4 && !handle;++n){
+        if(n)IOSleep(50u<<(n-1));
+        handle=OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    }
     if(!handle)return false;
+    // These constructors and postModLoad are strictly once per boot.
     native_audio_service_static_init();
     if(OSMetaClass::postModLoad(handle))return false;
     gAudio=a;
-    sheng_audio_service_start();
-    return native_audio_service[0]==1;
+    return hes::pcm::publish([&](){
+        if(!__atomic_load_n(&a->adspUp,__ATOMIC_ACQUIRE))return 0;
+        sheng_audio_service_start();
+        return int(native_audio_service[0]);
+    },[](unsigned ms){IOSleep(ms);});
 }
 // Keep the callbacks alive from the first GLINK poll. Only the service
 // thread registers the client, before it starts the ADSP boot worker.
@@ -33,18 +42,24 @@ static bool registerAudio(){
 }
 static void serveAudio(AudioCtx *a){
     for(unsigned i=0;i<300 && !__atomic_load_n(&a->adspUp,__ATOMIC_ACQUIRE);i++)IOSleep(50);
-    if(!__atomic_load_n(&a->adspUp,__ATOMIC_ACQUIRE) || !dspReady(a)){soundLog(-3,a->adspUp,native_audio_stats[1]);return;}
+    if(!__atomic_load_n(&a->adspUp,__ATOMIC_ACQUIRE) || !dspReady(a) ||
+       !__atomic_load_n(&a->adspUp,__ATOMIC_ACQUIRE)){
+        soundLog(-3,a->adspUp,native_audio_stats[1]);
+        speakerLaunch.release();
+        return;
+    }
+    speakerLaunch.commit();
     if(!configureAudioSmmuBypass() || !allocateRings(a)){soundLog(-4);return;}
     AmpBus bus{a};
     fs19::Pair<AmpBus> pair{bus};
-    bool speaker=bus.open();
-    if(!speaker)soundLog(-15);
-    else if(!pair.init()){
-        native_audio_stats[5]=int32_t(bus.lastOp);
-        native_audio_stats[6]=int32_t(bus.lastResult);
-        soundLog(-16,bus.lastOp,bus.lastResult);
-        speaker=false;
-    }
+    const auto online=[&](){return __atomic_load_n(&a->adspUp,__ATOMIC_ACQUIRE)!=0;};
+    bool speaker=bus.coldStart(pair,online,[](bool opened,unsigned op,unsigned result){
+        if(!opened){soundLog(-15);return;}
+        native_audio_stats[5]=int32_t(op);
+        native_audio_stats[6]=int32_t(result);
+        soundLog(-16,op,result);
+    });
+    if(!online()){if(speaker)pair.abort();soundLog(-21);return;}
     bool codecSafe=true;
     if(speaker && !openSpeakerGraph(a,bus,codecSafe)){pair.abort();speaker=false;}
     if(!speaker)__atomic_store_n(&a->ctl->state,0u,__ATOMIC_RELEASE);

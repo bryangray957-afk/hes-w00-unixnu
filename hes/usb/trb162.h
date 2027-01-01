@@ -45,6 +45,19 @@ public:
                !endpoint && ep.phase==Ep161::setup && expected==8 &&
                __atomic_load_n(&active->ctrl,__ATOMIC_ACQUIRE)==(flags|1u);
     }
+#ifdef HES_USB_DUAL_ROLE
+    // Only the original EP0 OUT SETUP descriptor may survive a bus reset.
+    // If hardware has already consumed it we need the matching completion
+    // in the same, ordered event batch. Never clear HWO or repost here.
+    bool retainedSetup(const Page &page,bool completed)const{
+        if(!streaming || failed || draining || consecutive || active!=&page ||
+           endpoint || ep.phase!=Ep161::setup || expected!=8 || flags!=0xc22)return false;
+        const auto control=__atomic_load_n(&page.ctrl,__ATOMIC_ACQUIRE);
+        if(page.lo!=bus+64 || page.hi)return false;
+        if(control==flags)return completed && !page.size;
+        return control==(flags|1u) && page.size==8;
+    }
+#endif
     bool arm(Page &p,unsigned physicalEp){
         if(active || failed || (p.ctrl&1))return false;
         unsigned kind=0,n=0,dir=0;

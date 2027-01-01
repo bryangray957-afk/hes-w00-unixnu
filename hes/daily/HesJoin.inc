@@ -16,12 +16,10 @@ void autoJoin(void *,wait_result_t){
         sheng_fw_close(h);
     }
 #ifdef HES_M6_WIFI
-    if(hes_read_saved_wifi(reinterpret_cast<uint8_t *>(&profiles[1]),sizeof profiles[1])
-       && profiles[1].valid())available|=2;
+    hes::mergeSaved(profiles,available,hes_read_saved_wifi);
 #endif
     // A newly saved credential for the same SSID replaces the original.
-    if(available==3 && profiles[0].length==profiles[1].length &&
-       !memcmp(profiles[0].ssid,profiles[1].ssid,profiles[0].length))available=2;
+    if(available==3 && hes::sameNetwork(profiles[0],profiles[1]))available=2;
     auto publish=[](unsigned status){
         __atomic_store_n(&hes_join_state,status,__ATOMIC_RELEASE);
     };
@@ -70,29 +68,38 @@ void autoJoin(void *,wait_result_t){
                 }
             }
         }
-        if(__atomic_load_n(&gUserJoin,__ATOMIC_ACQUIRE)){result=HesJoinIdle;break;}
-        if(selected<2){
-            auto &net=profiles[selected];
-            gKeyed=true;
-            gLinkSuppressed=false;
-            gAssocResult=kAssocPending;
-            gAssocModern=true;
-            __atomic_store_n(&gJoinPending,true,__ATOMIC_RELEASE);
-            // Select the protected BSS that actually matched. A stronger
-            // open AP advertising the same SSID must not be selected.
-            int rc=nw_wifi_connect(net.ssid,net.length,best.bssid,net.key,sizeof net.key);
-            ++attempts[selected];
-            last=rc?2:selected;
-            if(!rc){publish(HesJoinAuth);}
-            else{
-                gAssocResult=kAssocFailed;
-                __atomic_store_n(&gJoinPending,false,__ATOMIC_RELEASE);
+        // Only the last eligibility check and the radio enqueue share
+        // gLock with the manual claimant. No sleep, file I/O, user copy
+        // or wait for the station worker under this mutex.
+        if(!gLock)break;
+        {
+            ScanGuard guard;
+            if(!gPower || __atomic_load_n(&gUserJoin,__ATOMIC_ACQUIRE)){result=HesJoinIdle;break;}
+            nw_wifi_status live{};nw_wifi_status_get(&live);
+            if(live.state==NW_STA_OFF || live.state>=NW_STA_AUTH || live.state==NW_STA_SCANNING)continue;
+            if(selected<2){
+                auto &net=profiles[selected];
+                gKeyed=true;
+                gLinkSuppressed=false;
+                gAssocResult=kAssocPending;
+                gAssocModern=true;
+                __atomic_store_n(&gJoinPending,true,__ATOMIC_RELEASE);
+                // Select the protected BSS that actually matched. A stronger
+                // open AP advertising the same SSID must not be selected.
+                int rc=nw_wifi_connect(net.ssid,net.length,best.bssid,net.key,sizeof net.key);
+                ++attempts[selected];
+                last=rc?2:selected;
+                if(!rc){publish(HesJoinAuth);}
+                else{
+                    gAssocResult=kAssocFailed;
+                    __atomic_store_n(&gJoinPending,false,__ATOMIC_RELEASE);
+                }
+                delay=round+10;
+            }else{
+                publish(HesJoinSearch);
+                nw_wifi_scan(nullptr,0);
+                delay=round+8;
             }
-            delay=round+10;
-        }else{
-            publish(HesJoinSearch);
-            nw_wifi_scan(nullptr,0);
-            delay=round+8;
         }
         sheng_wifi_wake();
     }

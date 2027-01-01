@@ -33,7 +33,7 @@ def compose(dest,capture=False):
     s+=part('#include "ShengAdsp.h"','void iceland_adsp_start(').replace('../common/','')
     s+='void hes_record(const char *);\n'
     s+=part('void native_audio_service_static_init','volatile uint32_t native_audio_tfa_revs')
-    s+='}\n#include "HesFs.h"\n#include "HesPlayback.h"\nnamespace {\n'
+    s+='}\n#include "HesFs.h"\n#include "HesPlayback.h"\n#include "HesAudioRecovery.h"\nnamespace {\n'
     s+=part('constexpr uint64_t kGcc','constexpr uint64_t kMicDmaPa').replace('0xac000000ULL','0xafd00000ULL')
     s+=part('constexpr uint32_t kDmaBytes','constexpr uint32_t kMicPort')
     s+=part('constexpr uint32_t kRate','constexpr uint32_t kMicPeriodFrames')
@@ -151,11 +151,10 @@ static_assert(hes::pcm::warmup<=kInFlight && kInFlight<kSlots,"invalid playback 
 }
 extern "C" bool hes_audio_register(){return registerAudio();}
 extern "C" void hes_audio_start(){
-    static unsigned once;
-    if(!pendingAudio || __atomic_exchange_n(&once,1u,__ATOMIC_ACQ_REL))return;
+    if(!pendingAudio || !speakerLaunch.claim())return;
     thread_t t=nullptr;
     if(kernel_thread_start(audioWorker,pendingAudio,&t)==KERN_SUCCESS)thread_deallocate(t);
-    else soundLog(-1);
+    else {soundLog(-1);speakerLaunch.release();}
 }
 '''
     if capture:

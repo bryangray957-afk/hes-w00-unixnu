@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
+source "$(dirname "$0")/../scripts/hes-toolchain.sh"
 w=$1
-python3 - "$w" <<'PY'
+"$PYTHON" - "$w" <<'PY'
 from pathlib import Path
 import sys
 w=Path(sys.argv[1])
@@ -23,4 +24,4 @@ cmp "$w/ram-input.sh" "$tmp/private/etc/d104-input.sh"
 hdiutil detach "$tmp"
 trap - EXIT
 rmdir "$tmp" || :
-python3.14 hes/scripts/owners-d43.py "$w/root.dmg"
+"$PYTHON" hes/scripts/owners-d43.py "$w/root.dmg"

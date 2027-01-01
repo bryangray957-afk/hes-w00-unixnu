@@ -27,6 +27,26 @@ struct Network {
     }
 };
 static_assert(sizeof(Network)==101,"HES WPA2 profile");
+inline bool sameNetwork(const Network &a,const Network &b){
+    return a.length && a.length<=sizeof a.ssid && a.length==b.length &&
+           !memcmp(a.ssid,b.ssid,a.length);
+}
+template<class Read>
+void mergeSaved(Network (&profiles)[2],unsigned &available,Read read){
+    Network staged{};
+    if(read(reinterpret_cast<uint8_t *>(&staged),sizeof staged) && staged.valid()){
+        // Slot 1 wins ties. If it replaces slot 0, first move the
+        // independent backup out of the way instead of discarding it.
+        if((available&1) && sameNetwork(profiles[0],staged)){
+            if((available&2) && !sameNetwork(profiles[1],staged))profiles[0]=profiles[1];
+            else available&=~1u;
+        }else if(available==2 && !sameNetwork(profiles[1],staged)){
+            profiles[0]=profiles[1];available|=1;
+        }
+        profiles[1]=staged;available|=2;
+    }
+    staged.clear();
+}
 // The network daemon cleans up associations which it did not request.
 // Limit Sheng's keep-join behaviour to one clean-up burst on the first
 // automatic link. The first daemon interaction may be minutes after boot.

@@ -183,6 +183,13 @@ idle,wake=runtime(capture(['MARK DPU IDLERATE 3c 1e f000f','MARK DPU IDLERATE 78
 assert idle.endswith('TE_periods=30 INTF1_ac=15 INTF1_a4=15') and 'idle_ms=765' in wake
 assert not list(runtime(capture(['MARK DPU IDLERATE 3c 1e 1e000f','MARK DPU IDLERATE 78 2fd 80000002'])))
 hint=script['rate_hint']
+for hz in (60,90,120,165,185,240):
+    one,two=(row.replace(' CAD ',f' CAD{hz} ') for row in (a,b))
+    assert hint(1,one)==hz
+    assert f'confirm_ge{2000/hz:.2f}ms=' in next(runtime(capture([one,two])))
+    if hz!=165:assert not list(runtime(capture([hi_a,two])))
+    assert hint(1,f'MARK DPU DFPS 78 {hz:x} 1')==1
+assert hint(120,hi_a.replace('CAD165','CAD200'))==120
 assert hint(165,'MARK DPU DFPS 3c d 0')==165 and hint(165,'MARK DPU DFPSOK a5 3c 1')==60
 assert hint(60,'MARK DPU DFPSBACK 11 d 3c')==60 and hint(60,'MARK DPU DFPSOK 3c a5 2')==165
 assert hint(165,'MARK DPU DFPSOK a5 1 2')==165 and hint(60,'MARK DPU DFPSREST a5 2 1')==165

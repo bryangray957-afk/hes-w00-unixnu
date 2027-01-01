@@ -66,7 +66,15 @@ static NSString *hesConnectorDevices(HesConnectorInfo s){
         NSString *why=@"控制器未能启动";
         if((s.result&0xff00f000u)==0xc0008000u){
             const unsigned step=(s.result>>16)&255,flags=s.result&4095;
-            if(step>=33 && step<=45){
+            if(step>=10 && step<32){
+                if(flags&1)why=@"接管时寄存器无法读取";
+                else if(flags&4)why=@"接管时控制器未停稳";
+                else if(flags==0x808)why=@"接管时控制器仍在切换状态";
+                else if((flags&0x800) && !(flags&0x30))why=@"接管时物理层或时钟未就绪";
+                else if(flags&(8|16|32|64|256|512|1024))why=@"接管时端点或事件队列仍占用";
+                else if(flags&128)why=@"接管时控制器角色不符";
+                else why=@"接管时控制器状态未稳定";
+            }else if(step>=33 && step<=45){
                 if(flags&0x800)why=@"复位后时钟或物理层未就绪";
                 else if(flags&1)why=@"复位后寄存器无法读取";
                 else if(flags&(8|16|32|64|256|512|1024))why=@"复位后端点或事件队列仍占用";

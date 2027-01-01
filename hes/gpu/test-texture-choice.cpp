@@ -121,6 +121,15 @@ int main(){
     invalid=make(70,m,true);
     invalid.noCpuMap=true;
     assert(Choice::group(invalid)==Choice::Short);
+    // With 24 MiB detached, the mapped class only has 24 MiB left.
+    reset(24*m);
+    for(unsigned i=0;i<6;++i)assert(insert(make(201+i,26*m)));
+    for(unsigned i=0;i<4;++i)assert(insert(make(211+i,12*m,true)));
+    for(unsigned i=0;i<13;++i)assert(insert(make(221+i,m,true)));
+    assert(used==241*m);
+    assert(Choice::makeRoom(pool,used,make(250,20*m),159,Choice::capacity,retired,24*m));
+    assert(used==229*m && retired.size()==1 && retired[0].token_id==211);
+    assert(!Choice::makeRoom(pool,used,make(251,20*m),159,Choice::capacity,retired,240*m));
     // Mixed bursts, including packed entries, detached fills and evictions.
     reset(9*m);
     std::mt19937 random(8840);

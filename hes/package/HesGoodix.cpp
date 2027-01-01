@@ -456,7 +456,7 @@ void hes::Goodix::Afe::observe(const uint8_t *p,const uint8_t *matrix,unsigned t
 // Call only after unpack() validates the full packet and block lengths.
 bool hes::Goodix::SelfCap::update(const uint8_t *p,bool haveMatrix){
     const uint8_t *line=nullptr;
-    unsigned bank=0;
+    bank=0;
     local=wide=false;
     for(unsigned i=0,off=16;i<p[10];i++){
         unsigned bytes=le(p+off),id=le(p+off+2);
@@ -466,13 +466,14 @@ bool hes::Goodix::SelfCap::update(const uint8_t *p,bool haveMatrix){
         }
         off+=bytes;
     }
-    if(!line || !haveMatrix){++absent;return false;}
+    if(!line || !haveMatrix){interrupt();++absent;return false;}
     ++paired;
     auto &n=warm[bank];
     auto &base=baseline[bank];
     int delta[cols+rows];
     for(unsigned k=0;k<cols+rows;k++){
         int v=int(le(line+2*k));
+        samples[bank][k]=uint16_t(v);
         if(n<8)base[k]+=(v*256-base[k])/int(n+1);
         delta[k]=v-base[k]/256;
     }
@@ -648,7 +649,7 @@ bool hes::Goodix::parse(const uint8_t *p,unsigned n,HesFinger *out,unsigned *cou
         // Match the decoder's four-connected, same-polarity rule. A
         // single noisy electrode cannot hold the release gate forever.
         bool cluster=false;
-        if(!learn && (wake.waiting || palm || drift)){
+        if(!learn && (wake.waiting || palm || drift || selfCap.local || selfCap.wide)){
             for(unsigned i=0;i<cells && !cluster;i++){
                 if(signal[i]<threshold)continue;
                 auto joins=[&](unsigned j){return signal[j] && negative[i]==negative[j];};
@@ -656,8 +657,9 @@ bool hes::Goodix::parse(const uint8_t *p,unsigned n,HesFinger *out,unsigned *cou
                         (i>=cols && joins(i-cols)) || (i+cols<cells && joins(i+cols));
             }
         }
-        const bool vacant=eligible && !learn && !selfCap.local && !selfCap.wide &&
-                          !cluster && !active && !confirmed && !candidates;
+        const bool mutualQuiet=eligible && !learn && !cluster && !active && !confirmed && !candidates;
+        selfCap.follow(mutualQuiet);
+        const bool vacant=mutualQuiet && !selfCap.local && !selfCap.wide;
         if(!vacant)wake.common[0]=wake.common[1]=0;
         auto &same=wake.common[type-10];
         if(!palm && !drift)same=0;
@@ -683,6 +685,9 @@ bool hes::Goodix::parse(const uint8_t *p,unsigned n,HesFinger *out,unsigned *cou
         if(drift){
             if(++g.abnormal>=FrameGuard::healFrames){
                 ref.warm=ref.noise=ref.limit=0;
+#ifdef HES_AFE_PAIR
+                selfCap.reset();
+#endif
                 quiet.discard(unsigned(type-10));
                 g.reset();clearTracks();active=*count=0;return true;
             }

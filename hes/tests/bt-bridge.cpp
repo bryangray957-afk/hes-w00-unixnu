@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <vector>
 #include "HesBtBridge.h"
+#include "HesBtRecovery.h"
 #include "HesBtHealth.h"
 static hes::BtHealth observedBt{};
 static int hes_bt_epoch_active(unsigned){return 1;}
@@ -38,6 +39,8 @@ enum Fault {None,Stuck,DoneMissing,Reject,Partial,Defer};
 static struct {
     Fault mode;
     unsigned calls,remaining,rx,available,spaceChecks,us,sleeps;
+    unsigned cancel,abort;
+    bool active;
 } hw;
 static unsigned native_bt_stats[16];
 static uint64_t nowMs(){return hw.us/1000;}
@@ -45,6 +48,7 @@ static void IODelay(unsigned n){hw.us+=n;assert(hw.us<=400000);}
 static void IOSleep(unsigned n){++hw.sleeps;IODelay(1000*n);}
 static void uartRxDrainToRing(BtCtx *){++hw.rx;}
 static uint32_t rd32(uintptr_t,unsigned off){
+    if(off==0x40)return 4096u+hw.active;
     if(off==kGeniRxFifoSt)return 1;
     if(off==kGeniMIrqSt){
         if(hw.mode==Partial && hw.spaceChecks)return 1;
@@ -57,8 +61,14 @@ static uint32_t rd32(uintptr_t,unsigned off){
     return 14-hw.available;
 }
 static void wr32(uintptr_t,unsigned off,uint32_t v){
+    if(off==0x604){
+        assert(hw.active);
+        if(v==4){++hw.cancel;if(hw.mode!=DoneMissing)hw.active=false;}
+        else{assert(v==2 && hw.cancel==1);++hw.abort;hw.active=false;}
+        return;
+    }
     if(off==kGeniMIrqClr)return;
-    if(off==kGeniMCmd0){++hw.calls;assert(v==(1u<<27));return;}
+    if(off==kGeniMCmd0){++hw.calls;assert(v==(1u<<27));hw.active=hw.mode==Stuck || hw.mode==DoneMissing;return;}
     if(off==kUartTxTransLen){hw.remaining=v;return;}
     assert(off==kGeniTxFifo && hw.available && hw.remaining);
     --hw.available;--hw.remaining;wire.push_back(uint8_t(v));
@@ -112,9 +122,12 @@ int main(){
         bool ok=btTxSendFramed(&b,data.data(),data.size(),42,sent);
         assert(ok==(f==Defer) && hw.calls==1 && hw.rx);
         if(!ok)assert(!sent && !native_bt_stats[6] && native_bt_stats[12] && observed.empty());
-        if(f==Stuck || f==DoneMissing)assert(hw.sleeps>100 && hw.us<206000);
+        if(f==Stuck || f==DoneMissing)assert(hw.sleeps>100 && hw.us<206000 &&
+            hw.cancel==1 && hw.abort==unsigned(f==DoneMissing) && !hw.active);
         if(f==Defer)assert(hw.sleeps && wire==data && observed==wire && sent==data.size());
     }
+    reset();hw.active=true;
+    assert(!uartTxBytes(0,data.data(),data.size()) && !hw.calls && !hw.cancel && native_bt_stats[12]==5);
     for(unsigned x=0;x<16;++x){
         auto ms=hes::btIdleMs(x&1,x&2,x&4,x&8);
         assert(ms>=1 && ms<=1000);

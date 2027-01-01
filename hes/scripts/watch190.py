@@ -1,6 +1,7 @@
 """Read-only macOS USB port observer. Start before the target reboots."""
 import argparse
 import json
+import os
 import plistlib
 import subprocess
 import time
@@ -445,7 +446,7 @@ def build_reader(folder,boot=False,drain_events=False):
     if drain_events and not boot:
         raise ValueError("event draining requires D9")
     exe=Path(folder)/"ep0"
-    subprocess.run(["xcrun","clang",*(["-DHES_BOOT_LOG"] if boot else []),
+    subprocess.run([os.environ.get("CC","/usr/bin/clang"),*(["-DHES_BOOT_LOG"] if boot else []),
                     *(["-DHES_DRAIN_EVENTS"] if drain_events else []),str(Path(__file__).with_name("ep0-read243.c")),
                     "-framework","IOKit","-framework","CoreFoundation","-o",str(exe)],check=True)
     return str(exe)

@@ -105,7 +105,10 @@ struct Connector {
     uint64_t snapshot(const hesusb::TypeC &cc,Alt &alt){
         using hesusb::Role;
         const bool changed=previous!=cc.state();
-        if(changed && (cc.role==Role::Unknown || cc.role==Role::Detached || cc.role==Role::Device))
+        // The PAN subscription is independent of UCSI. A status lease
+        // expiring must revoke USB host ownership, but it is not HPD-low.
+        // disconnectPort() resets both objects when GLINK goes down.
+        if(changed && (cc.role==Role::Detached || cc.role==Role::Device))
             alt.clear();
         // A failed early subscription must not suppress every later plug.
         // Re-arm only on an actual attach and never retry a PAN_ACK.
@@ -120,8 +123,10 @@ struct Connector {
         if(dp && (role==Role::PowerOnly || videoOnly))role=Role::Display;
         // A pending DP-only attachment becoming PowerOnly on the first
         // UCSI response still describes the same sink and pin assignment.
+        const Role before=hesusb::roleOf(previous);
         const bool caughtUp=role==Role::Display && identity && identity==Alt::route(dp) &&
-            hesusb::roleOf(previous)==Role::Unknown && cc.role==Role::PowerOnly;
+            ((before==Role::Unknown && cc.role==Role::PowerOnly) ||
+             (before==Role::PowerOnly && cc.role==Role::Unknown));
         if((changed && !caughtUp) || identity!=Alt::route(dp))++serial;
         previous=cc.state();
         identity=Alt::route(dp);

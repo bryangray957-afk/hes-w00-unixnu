@@ -41,7 +41,7 @@ def inject(text):
     one('        vsyncArmed=true;vsyncNext=mach_absolute_time()+vsyncInterval;',
         '''        const uint64_t armTime=mach_absolute_time();
         vsyncArmed=true;vsyncNext=armTime+vsyncInterval;
-        if(primary && vsyncHz==165 && !gopHwVblank)hes_dpu_arm_sync(armTime,vsyncInterval);''')
+        if(primary && vsyncHz>=165 && !gopHwVblank)hes_dpu_arm_sync(armTime,vsyncInterval);''')
     a='        const uint64_t now=mach_absolute_time();\n        native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);'
     import os
     sync_head='''        const uint64_t now=mach_absolute_time();
@@ -288,6 +288,7 @@ def inject(text):
 class OSObject;
 extern "C" unsigned hes_dfps_rate();
 extern "C" unsigned hes_dfps_busy();
+extern "C" unsigned hes_dfps_slow();
 extern "C" void hes_dpu_start(unsigned long long,unsigned,unsigned,unsigned);
 extern "C" void hes_dpu_arm_sync(unsigned long long,unsigned long long);
 extern "C" unsigned hes_dpu_sync(unsigned long long,unsigned long long);

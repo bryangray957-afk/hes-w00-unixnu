@@ -3,7 +3,7 @@ from pathlib import Path
 import os, subprocess, struct, hashlib, runpy, sys, tempfile
 root=Path(__file__).resolve().parents[2]
 w=Path(sys.argv[1])
-base=root/'private/d105-work/system-trust.bin'
+base=Path(os.environ.get('HES_SYSTEM_TRUST',root/'private/d105-work/system-trust.bin'))
 assert hashlib.sha256(base.read_bytes()).hexdigest()=='002db2e6ee9000c891bad43247bfa9c55ad6d3b2ee62e6c0b9e1965e78926da6'
 rt=runpy.run_path(str(root/'upstream/scripts/build-boot-runtime.py'))
 with tempfile.TemporaryDirectory(dir=w) as tmp:
@@ -97,10 +97,20 @@ with tempfile.TemporaryDirectory(dir=w) as tmp:
                     assert bt.startswith(b'#!/bin/zsh -f\n') and b'\0' not in bt and len(bt)<8192
                     includes+=('static const unsigned char hes_bluetooth[]={'+
                                ','.join(map(str,bt))+'};\n')
+                    if os.getenv('HES_DFPS')=='1':
+                        refresh=Path(__file__).with_name('guest-refresh.command').read_bytes()
+                        assert refresh==b'#!/bin/zsh -f\nexec /private/var/ngpu/bin/hes-refresh\n'
+                        includes+=('#define HES_GUEST_REFRESH 1\nstatic const unsigned char hes_refresh[]={'+
+                                   ','.join(map(str,refresh))+'};\n')
                     devices=Path(__file__).with_name('guest-devices.command').read_bytes()
                     assert devices==b'#!/bin/zsh -f\nexec /private/var/ngpu/bin/hes-bluetooth\n'
                     includes+=('static const unsigned char hes_devices[]={'+
                                ','.join(map(str,devices))+'};\n')
+                    from hes_large_seed import M6_FB_SIZE,M6_FB_SHA
+                    menu=Path(__file__).with_name('guest-fastboot.command').read_bytes()
+                    assert b'/private/var/ngpu/bin/hes-fbmenu' in menu and b'.hes-fastboot-once' not in menu
+                    includes+=('static const unsigned char hes_menu_entry[]={'+
+                               ','.join(map(str,menu))+'};\n')
                     transfer=Path(__file__).with_name('guest-transfer.command').read_bytes()
                     assert transfer==b'#!/bin/zsh -f\nexec /private/var/ngpu/bin/hes-usb --window\n'
                     includes+=('static const unsigned char hes_transfer[]={'+
@@ -136,6 +146,16 @@ with tempfile.TemporaryDirectory(dir=w) as tmp:
                             '            "蓝牙设备.command",".hes-devices.tmp",hes_devices,sizeof hes_devices,0);\n'
                             '        (void)hes_install_once("/System/Volumes/Data/Users/hes/Desktop",501,\n'
                             '            "USB 文件传输.command",".hes-transfer.tmp",hes_transfer,sizeof hes_transfer,0);\n')
+                    extra+=f'''        int menuDir=open("/System/Volumes/Data/Users/hes/Desktop",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW_ANY);
+        if(menuDir>=0){{
+            (void)hes_checked_install(menuDir,"重启到 Fastboot.command",".hes-fbmenu.tmp",
+                501,20,0700,{M6_FB_SIZE},"{M6_FB_SHA}",hes_menu_entry,sizeof hes_menu_entry);
+            close(menuDir);
+        }}
+'''
+                    if os.getenv('HES_DFPS')=='1':
+                        extra+=('        (void)hes_install_once("/System/Volumes/Data/Users/hes/Desktop",501,\n'
+                                '            "刷新率.command",".hes-refresh.tmp",hes_refresh,sizeof hes_refresh,0);\n')
             import hes_location
             if hes_location.enabled():
                 includes+=hes_location.header()

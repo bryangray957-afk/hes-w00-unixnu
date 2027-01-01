@@ -1,5 +1,5 @@
 """Assemble and verify the HES-W00 daily hardware package for the guest Data volume."""
-import hashlib,json,os,struct,subprocess,plistlib,runpy
+import hashlib,json,os,struct,subprocess,plistlib,runpy,tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 STOCK=ROOT/'private/hes-android/stock-117'
@@ -84,6 +84,11 @@ def tools_count():
     return sum(1 for _ in user_tools()) if bulk_enabled() else 0
 
 def user_tools():
+    yield ('fbmenu','hes-fbmenu',ROOT/'hes/daily/HesBootMenu.m',
+           ['-std=gnu17','-fobjc-arc','-framework','AppKit'],b'kern.hes_menu_destination')
+    if os.getenv('HES_DFPS')=='1':
+        yield ('refresh','hes-refresh',ROOT/'hes/daily/HesRefreshPanel.m',
+               ['-std=gnu17','-fobjc-arc','-Wno-unused-parameter','-framework','AppKit','-framework','IOKit'],b'HesBacklight')
     yield ('usbcli','hes-usb',Path(__file__).with_name('hes-usb.c'),
            ['-std=gnu17','-DHES_USB_GUEST','-DHES_USB_WINDOW','-lz','-fobjc-arc',
             '-Wno-unused-parameter',Path(__file__).with_name('hes-usb-window.m'),'-framework','AppKit','-framework','IOKit'],
@@ -95,6 +100,10 @@ def user_tools():
             '-framework','IOBluetooth','-framework','IOBluetoothUI','-framework','CoreBluetooth',
             '-Wl,-sectcreate,__TEXT,__info_plist,'+str(ROOT/'hes/daily/Bluetooth-Info.plist')],b'HesBacklight')
 
+def compile_tool(src,args,tool):
+    subprocess.run(['xcrun','--sdk','macosx','clang','-target','arm64e-apple-macos27.0',
+                        '-O2','-Wall','-Wextra','-Werror',src,*args,'-o',tool],check=True)
+
 def build_tools(target):
     if not bulk_enabled():return
     import shutil
@@ -102,9 +111,17 @@ def build_tools(target):
         where=work()/sub
         where.mkdir(exist_ok=True)
         tool=where/toolname
-        subprocess.run(['xcrun','--sdk','macosx','clang','-target','arm64e-apple-macos27.0',
-                        '-O2','-Wall','-Wextra','-Werror',src,*args,'-o',tool],check=True)
+        if sub=='usbcli':
+            import hes_usb_pair
+            # Kept in the private, disposable job directory. Never put key
+            # bytes in a compiler argument, log, manifest or public source.
+            with tempfile.TemporaryDirectory(dir=where) as td:
+                header=Path(td)/'pair.h'
+                hes_usb_pair.header(header,create=True)
+                compile_tool(src,[*args,'-include',header],tool)
+        else:compile_tool(src,args,tool)
         subprocess.run(['codesign','--force','--sign','-','--pagesize','4096',
+                        *(['--options','runtime'] if sub=='fbmenu' else []),
                         '--identifier','org.unixnu.'+tool.name,tool],check=True)
         info=subprocess.run(['codesign','-dvvvv',tool],capture_output=True,text=True,check=True)
         h,=[x.removeprefix('CDHash=') for x in info.stderr.splitlines() if x.startswith('CDHash=')]
@@ -121,16 +138,30 @@ def verify_tools(folder,hashes):
             assert not path.exists()
             continue
         assert path.is_file() and not path.is_symlink() and os.access(path,os.X_OK)
+        # addon_hashes restores the on-image mode. XNU creates these files
+        # as root. The reboot gate also validates the live vnode and owner.
+        assert path.stat().st_mode & 0o7777 == 0o755,toolname
         raw=path.read_bytes()
         assert device+b'\0' in raw and b'HES_TEST_FD' not in raw
         imports=subprocess.check_output(['xcrun','nm','-u',path],text=True).splitlines()
         io={line.strip() for line in imports if line.strip().startswith(('_IO','_kIO'))}
-        if sub=='usbcli':
+        if sub=='fbmenu':
+            flags=subprocess.run(['codesign','-dvvvv',path],check=True,capture_output=True,text=True).stderr
+            assert 'runtime' in flags and '_sysctlbyname' in imports and not io
+            assert '_system' not in imports and '_reboot' not in imports
+        elif sub=='usbcli':
+            import hes_usb_pair
+            assert hes_usb_pair.pairing(path=hes_usb_pair.KEY) in raw
+            assert '_CCHmac' in imports and '_timingsafe_bcmp' in imports
             assert b'--window\0' in raw and b'HES_USB_PROGRESS' in raw
             assert b'HesBacklight\0' in raw and b'HESConnectorInfo\0' in raw
             # Read the connector snapshot. No USB host plugins or clients.
             assert io=={'_IOObjectRelease','_IORegistryEntryCreateCFProperty','_IOServiceGetMatchingService',
                         '_IOServiceMatching','_kIOMainPortDefault'},io
+        elif sub=='refresh':
+            assert all(x in raw for x in (b'HESRefreshMode',b'HESRefreshKeep',b'HESRefreshStatus'))
+            assert io=={'_IOObjectRelease','_IORegistryEntryCreateCFProperty','_IORegistryEntrySetCFProperty',
+                        '_IOServiceGetMatchingService','_IOServiceMatching','_kIOMainPortDefault'},io
         elif sub=='btpanel':
             assert all(k in raw for k in (b'NSBluetoothAlwaysUsageDescription',b'org.unixnu.hes-bluetooth',
                 b'IOBluetoothPreferenceSetControllerPowerState',b'IOBluetoothPreferenceGetControllerPowerState',
@@ -178,6 +209,9 @@ def verify_native_ui(folder):
         assert transfer in shim and 'USB 文件传输.command'.encode()+b'\0' in shim
         bluetooth=Path(__file__).with_name('guest-bluetooth.command').read_bytes()
         assert bluetooth in shim and '蓝牙状态.command'.encode()+b'\0' in shim
+        if os.getenv('HES_DFPS')=='1':
+            refresh=Path(__file__).with_name('guest-refresh.command').read_bytes()
+            assert refresh in shim and '刷新率.command'.encode()+b'\0' in shim
         devices=Path(__file__).with_name('guest-devices.command').read_bytes()
         assert devices in shim and '蓝牙设备.command'.encode()+b'\0' in shim
         lighting=Path(__file__).with_name('guest-lighting.command').read_bytes()

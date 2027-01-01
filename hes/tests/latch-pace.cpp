@@ -45,6 +45,11 @@ struct Model {
     }
 };
 int main(){
+    static_assert(hesdpu::timing::active(60) && !hesdpu::timing::high(60));
+    static_assert(hesdpu::timing::latchLimit(60)==66666668ull &&
+                  hesdpu::timing::latchLimit(165)==50000000ull);
+    static_assert(hesdpu::timing::matches(320000,60) &&
+                  !hesdpu::timing::matches(116364,60));
     HesBlankPace blank{};
     assert(!blank.defer(1,100) && !blank.tick(true,101));
     assert(!blank.defer(2,110) && !blank.defer(2,111));
@@ -70,6 +75,7 @@ int main(){
     assert(!p.justAdvanced(~0u-50000,first,first+899999,120));
     assert(!p.justAdvanced(109999,first,first+901000,120));
     assert(!p.justAdvanced(109999-320000u,first,first+901000,120));
+    assert(p.justAdvanced(109999-320000u,first,first+901000,60));
     assert(p.justAdvanced(109999-116364u,first,first+901000,165));
     auto check=[&](uint64_t age,bool known,unsigned credits=6){
         uint64_t now=first+age;

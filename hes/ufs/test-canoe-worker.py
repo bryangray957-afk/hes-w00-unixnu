@@ -1,4 +1,5 @@
 """Run the driver's real sampler against a mock mailbox, temperature and XNU clock."""
+import os
 from pathlib import Path
 import subprocess,sys,tempfile
 here=Path(__file__).resolve().parent
@@ -171,7 +172,7 @@ int main(){
 with tempfile.TemporaryDirectory() as tmp:
     file=Path(tmp)/'worker.cpp'
     file.write_text(mock+prefix+source+main)
-    subprocess.run(['xcrun','clang++','-std=c++17','-Wall','-Wextra','-Werror',
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-Wall','-Wextra','-Werror',
                     '-fsanitize=address,undefined','-I',here,str(file),'-o',tmp+'/test'],check=True)
     subprocess.run([tmp+'/test'],check=True)
 
@@ -226,7 +227,7 @@ int main(){
 with tempfile.TemporaryDirectory() as tmp:
     file=Path(tmp)/'load.cpp'
     file.write_text(mock+prefix+source+load_test)
-    subprocess.run(['xcrun','clang++','-std=c++17','-DHES_CPU_LOAD','-Wall','-Wextra','-Werror',
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-DHES_CPU_LOAD','-Wall','-Wextra','-Werror',
                     '-fsanitize=address,undefined','-I',here,str(file),'-o',tmp+'/test'],check=True)
     subprocess.run([tmp+'/test'],check=True)
 
@@ -302,7 +303,7 @@ int main(int argc,char **){
 with tempfile.TemporaryDirectory() as tmp:
     file=Path(tmp)/'ui.cpp'
     file.write_text(mock+prefix+source+ui_test)
-    subprocess.run(['xcrun','clang++','-std=c++17','-DHES_CPU_LOAD','-DHES_UI_POWER','-Wall','-Wextra','-Werror',
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-DHES_CPU_LOAD','-DHES_UI_POWER','-Wall','-Wextra','-Werror',
                     '-fsanitize=address,undefined','-I',here,str(file),'-o',tmp+'/test'],check=True)
     subprocess.run([tmp+'/test'],check=True)
     subprocess.run([tmp+'/test','stale'],check=True)
@@ -595,7 +596,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if launch==2: flags.append('-DHES_EXEC_VOTE')
         if fc: flags.append('-DHES_PRIME_FC')
         if gpu: flags.extend(['-DHES_UI_POWER','-DHES_PANEL_WAKE'])
-        subprocess.run(['xcrun','clang++','-std=c++17',*flags,'-Wall','-Wextra','-Werror',
+        subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17',*flags,'-Wall','-Wextra','-Werror',
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I',here,
                         str(file),'-o',tmp+'/test'],check=True)
         cases=[*range(14),*range(20,31)] if fc else [0]
@@ -1470,7 +1471,7 @@ static int xferML(void *,uint32_t seq,uint32_t h,const uint32_t *req,uint32_t n,
                   ['-DHES_SYNC_PAIR','-DHES_BALDUR_DESKTOP','-DHES_EDGE_INPUT'],['-DHES_PANEL_WAKE','-DHES_FRAME_VOTE'],
                   ['-DHES_PANEL_WAKE','-DHES_FRAME_VOTE','-DHES_SYNC_PAIR'],
                   [*motion,'-DHES_PERF']]:
-        subprocess.run(['xcrun','clang++','-std=c++17',*flags,*extra,'-Wall','-Wextra','-Werror',
+        subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17',*flags,*extra,'-Wall','-Wextra','-Werror',
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I',here,
                         str(file),'-o',tmp+'/test'],check=True)
         subprocess.run([tmp+'/test'],check=True,timeout=10)

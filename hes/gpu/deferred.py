@@ -112,6 +112,7 @@ def instrument_publish(src):
     anchor='#include <kern/thread_call.h>'
     src=one(src,anchor,anchor+'''
 #ifdef HES_GMU_SINGLE_POLL
+#include <IOKit/IOLocks.h>
 #include <kern/sched_prim.h>
 #endif
 extern "C" int hesGmuProgress(bool);

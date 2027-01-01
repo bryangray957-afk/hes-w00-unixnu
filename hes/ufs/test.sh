@@ -1,24 +1,32 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")/../.."
+source hes/scripts/hes-toolchain.sh
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 for src in hes/ufs/test*.cpp; do
-  xcrun clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined "$src" -o "$out/test"
+  "$CXX" -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined "$src" -o "$out/test"
   "$out/test"
   echo "$src OK"
 done
-xcrun clang++ -std=c++17 -DHES_S1_DIAG=1 -Wall -Wextra -Werror -fsanitize=address,undefined \
+"$CXX" -std=c++17 -DHES_S1_DIAG=1 -Wall -Wextra -Werror -fsanitize=address,undefined \
   hes/ufs/test-canoe-s1.cpp -o "$out/s1-diag"
 "$out/s1-diag"
 echo "S1 diagnostic stage counts and fault paths OK"
-xcrun clang++ -target arm64e-apple-macos15 -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -Os -Wall -Wextra -Werror -c hes/ufs/arm64e.cpp -o "$out/host.o"
-xcrun nm -u "$out/host.o" > "$out/undefined"
+"$CXX" -target arm64e-apple-macos15 -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -Os -Wall -Wextra -Werror -c hes/ufs/arm64e.cpp -o "$out/host.o"
+if [[ -n ${HES_NM:-} ]]; then
+  nm_tool=$HES_NM
+elif [[ $(uname -s) == Darwin ]]; then
+  nm_tool=$(xcrun --find nm)
+else
+  nm_tool=llvm-nm
+fi
+"$nm_tool" -u "$out/host.o" | sed -E 's/^ *U +//' > "$out/undefined"
 if grep -vE '(^_IOMallocAligned$|^_IOFreeAligned$|^_ml_vtophys$|^_armcpu_spi_claim$|^_armcpu_spi_attach$|^_armcpu_spi_mask$|_memset$|_bzero$|_memcpy$)' "$out/undefined"; then exit 1; fi
 echo "arm64e compile and symbol check OK"
 ref="${YLP_UFS_CORE:-private/ylp181cf/drivers/ufs/core}"
 if [[ -f "$ref/ylp181h-dma.h" ]]; then
-  xcrun clang++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$ref" hes/ufs/compare-181cf.cpp -o "$out/compare"
+  "$CXX" -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$ref" hes/ufs/compare-181cf.cpp -o "$out/compare"
   "$out/compare"
 else
   echo "181cf differential test skipped: set YLP_UFS_CORE to the patched drivers/ufs/core directory"
@@ -26,7 +34,7 @@ fi
 if [[ -f private/live.dtb ]]; then
   node=/soc/apps-smmu@15000000
   [[ "$(fdtget -tu private/live.dtb "$node" '#global-interrupts')" == 1 ]]
-  xcrun clang++ -std=c++17 -Wall -Wextra -Werror hes/ufs/check-irq.cpp -o "$out/check-irq"
+  "$CXX" -std=c++17 -Wall -Wextra -Werror hes/ufs/check-irq.cpp -o "$out/check-irq"
   fdtget -tu private/live.dtb "$node" interrupts | "$out/check-irq"
 fi
 if [[ -f private/live.dtb ]]; then
@@ -59,5 +67,5 @@ if [[ -f private/live.dtb ]]; then
   echo "live.dtb: D137 USB and UFS IOVA exclusions verified"
 fi
 if [[ -f private/live.dtb ]]; then
-  python3 hes/ufs/audit152.py private/live.dtb
+  "$PYTHON" hes/ufs/audit152.py private/live.dtb
 fi

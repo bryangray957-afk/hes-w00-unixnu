@@ -42,6 +42,10 @@ struct HesItsBus {
         memset(data,0,its.bytes);
         return true;
     }
+    void releaseTables(){
+        memory->complete();memory->release();
+        memory=nullptr;data=nullptr;pa=0;
+    }
     void clean(){
         for(unsigned i=0;i<its.bytes;i+=diskIO.stride){
             auto a=reinterpret_cast<uintptr_t>(data)+i;

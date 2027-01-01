@@ -198,7 +198,10 @@ struct CaptureRun {
         }
         if(clock && !cmd(AR_OP_PRM_RELEASE,ar_prm_clock(pkt,sizeof pkt,AR_PRM_IID,token(),
                    AR_CLK_TX_CORE_MCLK,0),true))ok=false;
-        if(ok && !lost && !votes.release(vote()))ok=false;
+        // A rejected graph command does not cancel an independent
+        // codec vote. Do not issue further PRM traffic to a lost DSP,
+        // or release the speaker graph's borrowed votes.
+        if(!lost && linkReady(&c) && !votes.release(vote()))ok=false;
         return ok && !lost;
     }
 };

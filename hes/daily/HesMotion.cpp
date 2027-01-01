@@ -6,8 +6,10 @@
 #include <kern/sched_prim.h>
 #include "HesMotion.h"
 #include "HesRgb.h"
+#include "HesSensorRoutes.h"
 extern "C" {
 #include "QcomQrtr.h"
+QcomQrtr *sheng_qrtr_handle(void);
 int sheng_qrtr_register_port(uint32_t,uint32_t,uint32_t,QcomQrtrReceive,void *);
 void sheng_qrtr_set_service_hook(QcomQrtrServiceEvent,void *);
 int sheng_qrtr_send_data(uint32_t,uint32_t,uint32_t,const uint8_t *,uint32_t);
@@ -23,6 +25,8 @@ using namespace hes::motion;
 Group state;
 IOSimpleLock *motionGate;
 unsigned ticket,display,frames[Count],failed[Count],bad,registered;
+unsigned driving;
+bool motionPorts;
 uint64_t millis(){
     uint64_t ns=0;
     absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
@@ -89,7 +93,7 @@ void handle(unsigned k){
 void drive(void *,wait_result_t){
     for(;;){
         unsigned seen=__atomic_load_n(&ticket,__ATOMIC_ACQUIRE);
-        for(unsigned k=0;k<Count;k++)handle(k);
+        if(motionPorts)for(unsigned k=0;k<Count;k++)handle(k);
         handleRgb();
         // Once enumeration and the one-sample probe finish, there is no
         // motion timer. Display transitions and client requests rearm us.
@@ -133,29 +137,41 @@ extern "C" void hes_motion_offline(){
     IOSimpleLockUnlock(motionGate);
     if(changed)wakeMotion();
 }
+static void startMotionWorker(){
+    unsigned off=0;
+    if(!__atomic_compare_exchange_n(&driving,&off,1u,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
+    thread_t t=nullptr;
+    if(kernel_thread_start(drive,nullptr,&t)==KERN_SUCCESS)thread_deallocate(t);
+    else __atomic_store_n(&driving,0u,__ATOMIC_RELEASE);
+}
 extern "C" int hes_motion_attach(){
     if(__atomic_load_n(&registered,__ATOMIC_ACQUIRE))return 1;
-    motionGate=IOSimpleLockAlloc();
+    auto *table=sheng_qrtr_handle();
+    if(!table)return 0;
+    for(unsigned i=0;i<3 && !motionGate;i++)motionGate=IOSimpleLockAlloc();
     if(!motionGate)return 0;
-    for(unsigned i=0;i<hes::motion::Count;i++){
-        if(sheng_qrtr_register_port(0,0,hes::motion::basePort+i,receive,nullptr))return 0;
-    }
     // One locator, two motion ports, three RGB clients and six TFTP listeners.
     static_assert(QCOM_QRTR_MAX_LOCAL>=12,"keep room for sensor registry TFTP");
-    for(unsigned i=0;i<3;i++)
-        if(!sheng_qrtr_register_port(0,0,hes::rgb::port+i,recvRgb,nullptr))lampRoutes|=1u<<i;
-    lampPort=lampRoutes==7;
-    thread_t t=nullptr;
-    if(kernel_thread_start(drive,nullptr,&t)!=KERN_SUCCESS)return 0;
-    thread_deallocate(t);
-    __atomic_store_n(&registered,1u,__ATOMIC_RELEASE);
+    motionPorts=hes::sensor::routes(*table,hes::motion::basePort,hes::motion::Count,
+        [](unsigned p){return !sheng_qrtr_register_port(0,0,p,receive,nullptr);});
+    lampPort=hes::sensor::routes(*table,hes::rgb::port,3,
+        [](unsigned p){return !sheng_qrtr_register_port(0,0,p,recvRgb,nullptr);});
+    lampRoutes=lampPort?7:0;
+    if(!motionPorts && !lampPort){
+        IOSimpleLockFree(motionGate);motionGate=nullptr;
+        hes_record("MARK DAILY SENSORPORT 0 0 0");
+        return 0;
+    }
     sheng_qrtr_set_service_hook(service,nullptr);
+    __atomic_store_n(&registered,1u,__ATOMIC_RELEASE);
+    startMotionWorker();
     return 1;
 }
 // The daily service thread already observes display state. No ALS policy.
 extern "C" void hes_motion_tick(unsigned second){
     if(second<10 || second%30==2)(void)hes_rgb_register();
     if(!__atomic_load_n(&registered,__ATOMIC_ACQUIRE))return;
+    if(!__atomic_load_n(&driving,__ATOMIC_ACQUIRE))startMotionWorker();
     const unsigned dark=__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE);
     unsigned mask=0,rx[2]={},errors=0;
     IOSimpleLockLock(motionGate);
@@ -197,7 +213,13 @@ extern "C" void hes_motion_tick(unsigned second){
     hes_record(line);
 }
 extern "C" void hes_rgb_power_status(int code){
-    __atomic_store_n(&rgbPower,code,__ATOMIC_RELEASE);
+    int old=__atomic_exchange_n(&rgbPower,code,__ATOMIC_ACQ_REL);
+    if(code<=0 || old>0 || !__atomic_load_n(&registered,__ATOMIC_ACQUIRE) || !lampPort)return;
+    IOSimpleLockLock(motionGate);
+    const bool wake=state.online && !lamps.disabled && !hes::motion::valid(lamps.id) && !lamps.pending.txn;
+    if(wake){lamps.attempts=0;lamps.due=0;}
+    IOSimpleLockUnlock(motionGate);
+    if(wake)wakeMotion();
 }
 extern "C" void hes_rgb_blank(){
     __atomic_store_n(&rgbBlank,1u,__ATOMIC_RELEASE);

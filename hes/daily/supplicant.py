@@ -21,7 +21,7 @@ code=code.replace('/private/var/ngpu/','/private/var/hes-wifi/')
 # Use the platform toolchain, without inheriting kernel warning overrides.
 os.environ.pop('CCC_OVERRIDE_OPTIONS',None)
 os.environ.pop('UNIXNU_WIFI_JOIN',None)
-os.environ['PATH']='/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin'
+os.environ['PATH']=os.pathsep.join(['/usr/bin','/bin','/usr/sbin','/sbin',str(Path(sys.executable).parent)])
 exec(compile(code,str(builder),'exec'))
 assert job['ProgramArguments'][:3]==['/private/var/hes-wifi/bin/unixnu-wpa_supplicant','-Dsheng','-ien0']
 assert job['UserName']=='root' and job['KeepAlive'] and job['RunAtLoad']

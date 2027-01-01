@@ -24,7 +24,7 @@ static void checkPrivateGrowth(){
     struct Entry {
         uint64_t handle=0;
         Memory *memory=nullptr;
-        unsigned upper=0,spans=1,mapped_spans=1,alias_flags=0,alias_peers=0,maint_pins=0,jobs=0,gpu_write_jobs=0;
+        unsigned upper=0,spans=1,mapped_spans=1,alias_flags=0,alias_peers=0,maint_pins=0,jobs=0,gpu_write_jobs=0,work=0;
     } a[32];
     for(unsigned i=0;i<32;i++)a[i]={101+i,&mem};
     unsigned visits=0;
@@ -38,9 +38,12 @@ static void checkPrivateGrowth(){
     assert(privateGrowth(101,101,lookup) && !privateGrowth(101,134,lookup) && !visits);
     assert(privateGrowth(101,133,lookup) && visits==32);
     assert(!privateGrowth(101,133,[&](uint64_t h){return h==129?nullptr:lookup(h);}));
+    auto hole=[&](uint64_t h){return h>=133 || h==129?nullptr:lookup(h);};
+    assert(privateGrowth(101,133,hole,true));
+    assert(privateGrowth(101,229,hole,true) && !privateGrowth(101,230,hole,true));
     for(auto flag:{&a[4].upper,&a[4].alias_flags,&a[4].alias_peers,&a[4].maint_pins,
-                   &a[4].jobs,&a[4].gpu_write_jobs}){
-        *flag=1;assert(!privateGrowth(101,133,lookup));*flag=0;
+                   &a[4].jobs,&a[4].gpu_write_jobs,&a[4].work}){
+        *flag=1;assert(!privateGrowth(101,133,lookup) && !privateGrowth(101,133,hole,true));*flag=0;
     }
     for(auto flag:{&mem.owned,&mem.external,&mem.live,&mem.failed}){
         *flag=!*flag;assert(!privateGrowth(101,133,lookup));*flag=!*flag;
@@ -52,7 +55,8 @@ static void checkPrivateGrowth(){
 static void checkPages(){
     struct Memory {
         size_t size=64*4096;
-        bool external=true,live=true,failed=false;
+        bool external=true,live=true,failed=false,owned=false;
+        bool system()const{return owned;}
         bool imported()const{return external;}
         bool backed()const{return live;}
         bool quarantined()const{return failed;}
@@ -61,7 +65,7 @@ static void checkPages(){
     struct Mapping {
         uint64_t handle=1;
         Memory *memory=nullptr;
-        unsigned upper=0,spans=1,mapped_spans=1,maint_pins=0,alias_peers=0,alias_flags=0;
+        unsigned upper=0,spans=1,mapped_spans=1,maint_pins=0,alias_peers=0,alias_flags=0,work=0,gpu_write_jobs=0;
     } map{1,&mem};
     static NativeAdrenoSubmitManifest a{},b{},c{};
     a.has_manifest=a.complete=true;a.count=1;
@@ -105,6 +109,79 @@ static void checkPages(){
         b.entries[count-1].access=2;run(true,true);
         a.entries[count-1].page_count=3;run(false,false);
     }
+    // A live imported/owned BO with no CPU maintenance may use the
+    // actual segments. A change in cache mode or imports closes this path.
+    using namespace HesPipelinePolicy;
+    ImportWindow window{};
+    const auto invalid=UnknownMode;
+    window.record(17,0x10000,3,1,0);
+    assert(window.modeAt(17,0x10000,3,1)==0);
+    for(unsigned q:{0u,13u,16u,21u})assert(window.modeAt(q,0x10000,3,1)==invalid);
+    assert(window.modeAt(17,0x20000,3,1)==invalid);
+    assert(window.modeAt(17,0x10000,4,1)==invalid);
+    assert(window.modeAt(17,0x10000,3,2)==invalid);
+    window.record(21,0x10000,3,1,0);
+    assert(window.modeAt(17,0x10000,3,1)==invalid);
+    window.clear();assert(window.modeAt(21,0x10000,3,1)==invalid);
+    a.count=2;b.count=1;
+    a.entries[0]={1,0,2,2,0};a.entries[1]={1,6,1,1,0};
+    b.entries[0]={1,2,4,2,0};
+    test.cachedMode[0]=0;test.observe(1);run(false,false);
+    test.observe(0);run(true,true);
+    for(unsigned work:{1u,2u,4u,7u}){map.work=work;run(false,false);}
+    map.work=8;run(true,true);
+    map.gpu_write_jobs=1;run(false,false);map.gpu_write_jobs=0;
+    map.alias_peers=1;run(false,false);map.alias_peers=0;
+    b.entries[0].page_count=5;run(false,false); // write intersects read
+    b.entries[0].access=1;run(true,true); // only read/read overlaps
+    mem.external=false;run(false,false);mem.owned=true;run(true,true);
+    map.work=2;run(false,false);map.work=0;
+    b.entries[0].offset_pages=1;run(false,false);
+    b.entries[0].offset_pages=2;
+    c=a;test.prior[1]=&c;test.observe(0);run(false,false);
+    test.cachedMode[1]=0;test.observe(0);run(true,true);
+    test.prior[1]=nullptr;
+    // Distinct handles including bucket collisions. The last one must
+    // be checked even after the old eight-handle threshold.
+    Mapping maps[HesManifestIndex::Capacity];
+    a.count=b.count=HesManifestIndex::Capacity;
+    for(unsigned i=0;i<a.count;++i){
+        maps[i]=map;maps[i].handle=i+1;
+        a.entries[i]={i+1,0,1,2,0};b.entries[i]={i+1,1,1,2,0};
+    }
+    unsigned visits=0;
+    auto lookup=[&](uint64_t h){++visits;assert(h && h<=a.count);return &maps[h-1];};
+    test.compare(b,lookup);assert(test.passed && test.ranged && visits==a.count);
+    b.entries[b.count-1].offset_pages=0;test.compare(b,lookup);assert(!test.passed);
+    // Compare against a direct pairwise page oracle, with duplicate
+    // handles, arbitrary ordering, collisions and either queue depth.
+    uint32_t rand=371;
+    auto random=[&](){rand=rand*1664525u+1013904223u;return rand>>8;};
+    for(unsigned pass=0;pass<12000;++pass){
+        for(auto *list:{&a,&b,&c}){
+            list->count=1+random()%24;
+            for(unsigned i=0;i<list->count;++i){
+                auto &e=list->entries[i];
+                e.vm_handle=1+random()%32;e.access=1+random()%3;
+                e.offset_pages=random()%56;e.page_count=1+random()%8;
+            }
+        }
+        bool valid=true;
+        test.prior[1]=(pass&1)?&c:nullptr;
+        test.observe(0);
+        for(auto *prev:test.prior)if(prev){
+            for(unsigned i=0;i<prev->count;++i)for(unsigned j=0;j<b.count;++j){
+                const auto &x=prev->entries[i],&y=b.entries[j];
+                if(x.vm_handle==y.vm_handle && ((x.access|y.access)&2u) &&
+                   x.offset_pages<y.offset_pages+y.page_count &&
+                   y.offset_pages<x.offset_pages+x.page_count)valid=false;
+            }
+        }
+        test.compare(b,[&](uint64_t h){return &maps[h-1];});
+        assert(test.passed==valid);
+    }
+    puts("Follow admission: import generations, private holes, 160 handles, maintenance and 12000 range oracles OK");
+
 }
 
 static void checkWindowSubmit(){
@@ -410,6 +487,13 @@ static bool waitRetireIdleLockedDeadline(uint64_t end){
     g.retire_in_flight=false;
     return true;
 }
+using IOSimpleLock=bool;
+using IOInterruptState=unsigned;
+static IOSimpleLock hfiLock;
+static IOSimpleLock *IOSimpleLockAlloc(){return &hfiLock;}
+static void IOSimpleLockFree(IOSimpleLock *l){assert(!*l);}
+static IOInterruptState IOSimpleLockLockDisableInterrupt(IOSimpleLock *l){assert(!*l);*l=true;return 1;}
+static void IOSimpleLockUnlockEnableInterrupt(IOSimpleLock *l,IOInterruptState s){assert(*l && s==1);*l=false;}
 #define HES_GMU_SINGLE_POLL 1
 #include "gmu_worker.inc"
 #include "probe.inc"
@@ -430,7 +514,7 @@ extern "C" int armcpu_spi_attach(uint32_t n,bool edge,void (*fn)(void *),void *c
 }
 extern "C" int armcpu_spi_mask(uint32_t n,bool off){assert(n==336 && claimed);masked=off;return 0;}
 extern "C" bool hesGmuMessageIrq(bool on){enabled=on;return true;}
-extern "C" bool hesGmuMessageAsserted(){return asserted;}
+extern "C" int hesGmuMessageState(){return asserted;}
 static void arm(unsigned id){
     pending=true;result=0;IOLockLock(1);hesGmuArm(id);IOLockUnlock(1);
 }

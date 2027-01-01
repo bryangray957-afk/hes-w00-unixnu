@@ -67,6 +67,18 @@ int main(void){
     memory.attached=0x1000d;memory.stream=0;updateOutput();
     assert(!gIoUsers && !gStream && starts==3 && stops==3);
     assert(!StartIO(NULL,kDevice,8) && starts==4);
+    Float64 frame=0;
+    UInt64 host=0,seed=0;
+    assert(!GetZeroTimeStamp(NULL,kDevice,8,&frame,&host,&seed) && !(seed&1) && host);
+    ++gSeed;
+    assert(GetZeroTimeStamp(NULL,kDevice,8,&frame,&host,&seed)==kAudioHardwareNotRunningError);
+    ++gSeed;
+    memory.stream=0;updateOutput();
+    assert(starts==5 && gIoUsers==1 && gStream==5);
+    updateOutput();assert(starts==5);
+    memory.stream=0;updateOutput(); // persistent failure must not loop
+    assert(starts==5 && !gIoUsers && !gStream);
+    assert(!StartIO(NULL,kDevice,9) && starts==6);
     memory.attached=0;updateOutput();
     assert(!prop(kPlugIn,list,glob,&len,out) && !len);
     assert(!prop(kDevice,kAudioDevicePropertyDeviceIsAlive,glob,&len,out) && !out[0]);

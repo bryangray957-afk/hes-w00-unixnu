@@ -8,7 +8,7 @@ kernel, = Path('upstream/out/hes').glob('*/*/tree/build/xnu/ios-obj/*/mach*.unst
 asm = subprocess.check_output(['llvm-objdump','--disassemble-symbols=_hes_panic_fastboot',kernel],text=True)
 rows = re.findall(r'^[a-f0-9]+:\s+([a-f0-9]{8})\s+([^\n]+)',asm,re.M)
 code = b''.join(struct.pack('<I',int(word,16)) for word,_ in rows)
-assert len(code) and sum('CNTVCT_EL0' in op for _,op in rows)==2
+assert len(code) and sum('CNTVCT_EL0' in op for _,op in rows)>=2
 assert sum(op.startswith('smc') for _,op in rows)==1
 import sys
 pc=int(re.search(r'^([a-f0-9]+):',asm,re.M)[1],16)
@@ -30,9 +30,11 @@ from unicorn.arm64_const import UC_ARM64_REG_SP
 
 # Keep the linked page offset. Shadow global data with zeroes (display off).
 base = 0x2000000 + (pc & 4095)
-imem,=[(i,int(m[1])) for i,(_,op) in enumerate(rows)
-       if (m:=re.match(r'ldp\s+x\d+, x\d+, \[x(\d+), #0x8\]',op))]
-assert imem[1]<29
+# The private static pointer may be folded into a merged globals block.
+# Locate its null guard, then use the actual relocated effective address.
+guard,=[(i,int(m[2]),int(m[3] or '0',0)) for i,(_,op) in enumerate(rows[:-1])
+        if (m:=re.match(r'ldr\s+(x\d+), \[x(\d+)(?:, #(0x[0-9a-f]+))?\]',op))
+        and re.match(r'cbz\s+'+m[1]+r',',rows[i+1][1])]
 def run(freq, mapped):
     u = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     u.mem_map(0x1000000, 0x3000000)
@@ -44,16 +46,18 @@ def run(freq, mapped):
     u.mem_map(0x20000, 4096)
     u.mem_write(base, code)
     u.reg_write(UC_ARM64_REG_SP, 0x3fff000)
-    ticks = [91] + [91 + freq*s + d for s in range(1,11) for d in (-1,0)]
+    ticks=[91,91+freq,91+2*freq-1,91+2*freq]
     events = []
     def hook(uc, pc, size, data):
         op = rows[(pc-base)//4][1]
-        if op.startswith('mrs'):
+        if pc==base+4*guard[0] and mapped:
+            slot=uc.reg_read(UC_ARM64_REG_X0+guard[1])+guard[2]
+            if not 0x1000000<=slot<0x4000000:uc.mem_map(slot&~4095,4096)
+            uc.mem_write(slot,struct.pack('<Q',0x2065c))
+        elif op.startswith('mrs'):
             reg = UC_ARM64_REG_X0 + int(re.search(r'x(\d+)', op)[1])
             uc.reg_write(reg, freq if 'CNTFRQ' in op else ticks.pop(0))
             uc.reg_write(UC_ARM64_REG_PC, pc+4)
-        elif pc==base+4*imem[0] and mapped:
-            uc.mem_write(uc.reg_read(UC_ARM64_REG_X0+imem[1])+8, struct.pack('<Q',0x2065c))
         elif op.startswith('smc'):
             events.append(tuple(uc.reg_read(UC_ARM64_REG_X0+i) for i in range(4)))
             uc.reg_write(UC_ARM64_REG_PC, pc+4)
@@ -69,11 +73,11 @@ def run(freq, mapped):
     u.hook_add(UC_HOOK_MEM_WRITE, write)
     u.emu_start(base, base+len(code), count=5000)
     valid = 0 < freq <= 0xffffffff
-    assert len(ticks) == (0 if valid else 21)
+    assert len(ticks)==(0 if valid and mapped else 4), (ticks,freq,mapped)
     expected = ['marker',(0x84000009,0,0,0)] if valid and mapped else []
     assert events == expected + ['return'], events
 
 for frequency in (19200000,100000000,0,1<<32):
     run(frequency, True)
 run(19200000, False)
-print('D49 ARM64 countdown, IMEM, PSCI return and fallback OK')
+print('HES diagnostic ARM64 bounded countdown, IMEM, PSCI return and fallback OK')

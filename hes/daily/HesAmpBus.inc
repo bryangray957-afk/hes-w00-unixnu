@@ -1,14 +1,21 @@
 // Port 24 as enumerated by .117: QUPv3 I2C hub SE4. FS19v4 uses
 // a one-byte address and big-endian 16-bit data, like Iceland's TFA.
+extern "C" bool hes_gcc_update(uintptr_t,unsigned,unsigned,unsigned,unsigned *);
 struct AmpBus {
     AudioCtx *a;
     Region hub{},se{},sda{},scl{},sdz{},lpi{};
-    bool canReset=false;
+    bool canReset=false,deferred=false;
     unsigned lastOp=0,lastResult=0;
+    // Each Region below is bound to one fixed register window. The
+    // generated OSSharedPtr owns its mapping. Revalidate pins and bus
+    // state on every open, but don't replace a live mapping on retry.
+    static bool mapOnce(uint64_t base,unsigned bytes,Region &r){
+        return r.va || mapRegion(base,bytes,r);
+    }
     bool audioPins(){
         // Access LPASS only after *both* PRM resource votes and the VA
         // bit clock have succeeded. The only enabled node is quin-mi2s.
-        if(!mapRegion(0x07766000,4*4096,lpi))return false;
+        if(!mapOnce(0x07766000,4*4096,lpi))return false;
         for(unsigned pin=0;pin<4;pin++){
             uintptr_t p=lpi.va+4096*pin;
             uint32_t old=rd32(p,0);
@@ -30,9 +37,7 @@ struct AmpBus {
     static constexpr uint32_t nack=1u<<10;
     unsigned khz=0,txCount=~0u;
     bool clock(){
-        auto vote=rd32(a->gccVote.va,8);
-        if(vote==~0u)return false;
-        if((vote&votes)!=votes)wr32(a->gccVote.va,8,vote|votes);
+        if(!hes_gcc_update(a->gccVote.va,8,votes,votes,nullptr))return false;
         for(unsigned i=0;i<100;i++){
             if(!((rd32(hub.va,0)|rd32(hub.va,4)|rd32(se.va,0x74))>>31))return true;
             IODelay(10);
@@ -78,12 +83,19 @@ struct AmpBus {
         hes_record(msg);
     }
     bool open(){
+        deferred=false;
         a->busReady[0]=canReset=false;
-        if(!mapRegion(kGcc+0x52000,4096,a->gccVote) ||
-           !mapRegion(kGcc+0x23000,4096,hub) || !mapRegion(kGcc+0x17000,4096,se) ||
-           !clock() || !mapRegion(0x990000,0x4000,a->se[0]) || !idle())return false;
-        if(!mapRegion(kTlmm+72*4096,4096,sda) || !mapRegion(kTlmm+73*4096,4096,scl) ||
-           !mapRegion(kTlmm+173*4096,4096,sdz))return false;
+        if(!mapOnce(kGcc+0x52000,4096,a->gccVote) ||
+           !mapOnce(kGcc+0x23000,4096,hub) || !mapOnce(kGcc+0x17000,4096,se))return false;
+        if(!clock() || !mapOnce(0x990000,0x4000,a->se[0])){deferred=true;return false;}
+        if(!idle()){
+            const auto base=a->se[0].va;
+            deferred=((rd32(base,GENI_FW_REVISION)>>8)&255)==GENI_PROTO_I2C &&
+                (rd32(base,GENI_STATUS)&GENI_M_CMD_ACTIVE);
+            return false;
+        }
+        if(!mapOnce(kTlmm+72*4096,4096,sda) || !mapOnce(kTlmm+73*4096,4096,scl) ||
+           !mapOnce(kTlmm+173*4096,4096,sdz))return false;
         const uintptr_t wire[]={sda.va,scl.va};
         const uint32_t ctl=rd32(sdz.va,0);
         if(ctl==~0u || (ctl&0x3c))return false;
@@ -180,7 +192,11 @@ struct AmpBus {
                 lastResult=!writing && reg==3?value:0;
                 return true;
             }
-            if(error()!=3 || writing || reg!=3 || attempt || khz!=400 || !idle())break;
+            if(error()!=3 || writing || reg!=3 || !idle())break;
+            if(attempt || khz!=400){
+                deferred=(pins()&11u)==11u;
+                break;
+            }
             IOSleep(10);
             if((pins()&11u)!=11u || !timing(true))break;
             report(8);
@@ -198,5 +214,20 @@ struct AmpBus {
     }
     bool write(uint8_t chip,uint8_t reg,uint16_t value){
         return access(chip,reg,true,value);
+    }
+    template<class Pair,class Live,class Log> bool coldStart(Pair &pair,Live online,Log failed){
+        constexpr unsigned waitMs[]={80,320,1000};
+        for(unsigned n=0;online();++n){
+            const bool opened=open();
+            if(opened && pair.init())return true;
+            failed(opened,lastOp,lastResult);
+            if(!deferred || n>=3 || pair.present || pair.playing)return false;
+            // Only retry a busy controller before touching reset, or a
+            // completed address NACK during identity reads. Pair::abort
+            // must have latched SDZ low. Never replay a register write.
+            if(opened && (!canReset || (rd32(sdz.va,4)&2u) || !idle()))return false;
+            delay(waitMs[n]);
+        }
+        return false;
     }
 };

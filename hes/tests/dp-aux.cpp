@@ -70,6 +70,10 @@ static unsigned run(bool rev,unsigned failure=0,bool reached=false){
 int main(){
     unsigned tests=0;
     for(bool reverse:{false,true}){
+        Codec all;WcdAux mux;
+        all.data[0x080]=0x1f;
+        assert(mux.apply(all,true,reverse) && all.data[0x080]==0xff);
+        assert(mux.apply(all,false,reverse) && all.data[0x080]==0x1f);
         unsigned n=run(reverse);
         for(unsigned i=1;i<=n;i++)for(bool pushed:{false,true}){
             run(reverse,i,pushed);tests++;

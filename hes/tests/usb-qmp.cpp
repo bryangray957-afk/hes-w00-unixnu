@@ -20,9 +20,16 @@ struct Sim {
     // of snapshots. Exercise changes during the *next* ownership check.
     unsigned disturbed=0,afterAddress=0;
     unsigned udeviceResets=0,gateWaits=0,bulkWait=0;
+    bool deviceOnly=false;
     static inline Sim *hw;
     static void step(){
         auto &s=*hw;
+        // A cold PHY with an unchanged peripheral role must not get a
+        // second global or PHY reset. Check every write, not only delays.
+        if(s.deviceOnly){
+            assert(!(s.d[68]&(1u<<11)));
+            assert(!((s.d[128]|s.d[176])&(1u<<31)));
+        }
         if(s.traceSignals){
             assert(s.q[0x810/4]&(1u<<28));
             const unsigned v=((s.q[0x810/4]>>20)&1)|((s.q[Qmp::ssPresent]>>23)&2);
@@ -145,16 +152,43 @@ struct Sim {
 int main(int argc,char **){
     for(bool firmwareSS:{false,true})for(bool wantSS:{false,true})for(bool flip:{false,true}){
         Sim s(true,firmwareSS);RoleCore core{s.board,s.qmp,s.host};
+        if(firmwareSS)s.gcc[29]=0;
         s.pin[1]=flip;
         assert(s.board.parked && s.board.deviceSession(false));
         s.d[128]|=0x140;s.d[176]|=1u<<17;
         s.d[523]=s.d[527]=0x400;s.bulkWait=3;
         assert(s.qmp.selectSpeed(s.board,wantSS) && s.board.ss==wantSS);
         assert(!s.bulkWait && !(s.d[128]&0x140) && !(s.d[176]&(1u<<17)));
-        assert(core.resetDevice());
+        const bool cold=s.board.comboOwned;
+        s.deviceOnly=true;
+        const unsigned before=s.udeviceResets;
+        assert(core.resetPeripheral() && !s.qmp.trained);
+        assert(!s.roleWait && s.udeviceResets==before+1);
+        assert(core.resetPeripheral() && !s.roleWait && s.udeviceResets==before+2);
+        s.deviceOnly=false;
         for(unsigned i=0;i<s.signalCount;i++)assert(!(s.signal[i]&1));
         assert(!s.signal[s.signalCount-1]);
         assert(core.startPeripheral() && s.signal[s.signalCount-1]==(wantSS?3u:1u));
+        if(cold){
+            assert(s.board.deviceSession(false) && s.qmp.selectSpeed(s.board,false));
+            assert(!(s.gcc[28]&1) && (s.gcc[29]&3)==2 && s.board.phySuspended);
+        }
+    }
+    for(unsigned fault=0;fault<7;++fault){
+        Sim s(true);RoleCore core{s.board,s.qmp,s.host};
+        assert(s.qmp.selectSpeed(s.board,true) && s.qmp.trained);
+        s.deviceOnly=true;
+        if(fault==0)s.d[451]&=~(1u<<22);
+        if(fault==1)s.d[523]=0x400;
+        if(fault==2)s.q[Qmp::ssPresent]|=1u<<24;
+        if(fault==3)s.d[256]=0x4000;
+        if(fault==4)s.d[68]^=0x3000;
+        if(fault==5)s.mode=Sim::Hung;
+        if(fault==6)s.mode=Sim::StuckDevice;
+        assert(!core.resetPeripheral() && s.qmp.trained && !s.roleWait);
+        assert(core.failure==(fault==6?2u:22u));
+        assert((s.udeviceResets!=0)==(fault==6));
+        assert(s.board.parked && !(s.q[0x810/4]&(1u<<20)));
     }
     for(unsigned fault=0;fault<9;++fault){
         Sim s(true);
@@ -238,8 +272,10 @@ int main(int argc,char **){
             assert(s.qmp.selectSpeed(s.board,high) && s.board.ss==high);
             assert(core.resetDevice() && s.link[9]==(high?0x801020u:ctl));
             s.link[9]=ctl; // independent, pre-capped host handoff
+            s.q[Qmp::select]|=2;
             uint32_t ctrl=s.d[68],guctl=s.d[71],usb2=s.d[128],pipe=s.d[176],mux=s.q[0x810/4];
             assert(core.enter() && core.isHost() && !core.resetHost);
+            assert(!(s.q[Qmp::select]&2));
             assert(s.hostWait==i+1 && s.roleWait==i*4+2);
             assert((s.d[71]&0x30500)==0x30500 && (s.d[71]&0xe00000)==
                    (i==1 || i==2 ? 0x200000u : guctl&0xe00000));
@@ -250,6 +286,7 @@ int main(int argc,char **){
             assert(!core.halted() && !core.leave());
             core.failure=0;
             assert(core.halt() && core.halted() && core.leave() && !core.isHost());
+            assert(s.q[Qmp::select]&2);
             assert(s.roleWait==i*4+4 && s.d[0x12c/4]==0x1891 && s.link[9]==ctl);
             assert(ctrl==s.d[68] && guctl==s.d[71] && usb2==s.d[128] && pipe==s.d[176] && mux==s.q[0x810/4]);
             assert(core.resetDevice() && (s.d[448]&7)==(high?5:0));

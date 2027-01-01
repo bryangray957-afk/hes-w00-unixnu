@@ -10,7 +10,7 @@ import subprocess
 from textwrap import indent
 from hes_baldur import OBJC, ROOT, replace
 
-STAMP='a840-ws-private-lifetime-v12'
+STAMP='a840-ws-private-lifetime-v13'
 SWITCH='HES_DISABLE_DESKTOP_POOL'
 PRIVATE='HES_DISABLE_GPU_TEXTURES'
 
@@ -986,9 +986,13 @@ def keep_targets(s):
         victim='                    const NMV2PooledOwnedBo victim = '+name+'.front();'
         assert s.count(victim)==1
         pos=s.rindex('                while (!'+name+'.empty() &&',0,s.index(victim))
-        s=s[:pos]+f'''                if({enabled}){{
-                    HesTextureChoice::makeRoom({name},{args});
+        s=s[:pos]+f'''                bool hsFits=true;
+                if({enabled}){{
+                    hsFits=HesTextureChoice::makeRoom({name},{args},_hsReady.reserved);
                 }}else '''+s[pos:].lstrip()
+        check='                if ('+name+'.size()'
+        where=s.index(check,s.index(victim))
+        s=s[:where]+s[where:].replace(check,'                if (hsFits && '+name+'.size()',1)
     a=s.index('        for (auto it = _idleOwnedTexBos.begin(); it != _idleOwnedTexBos.end(); ) {')
     b=s.index('        for (auto it = _idleOwnedBos.begin();',a)
     trim=s[a:b]

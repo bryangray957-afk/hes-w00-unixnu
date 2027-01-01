@@ -9,7 +9,7 @@ source=r'''
 using C=hesstore::DataCommand;
 ''' + (here/'test-canoe-controller.inc').read_text() + r'''
 int main(){
-    for(unsigned fault=0;fault<9;++fault){
+    for(unsigned fault=0;fault<16;++fault){
         DataController io;
         CanoeMcq e;
         unsigned phase=C::Mounted;
@@ -28,12 +28,18 @@ int main(){
             if(fault>=4 && fault<=6)io.bad=fault;
             if(fault==7)phase=C::Inspect;
             if(fault==8)io.timeout=true;
-            if(fault>=4){assert(!e.stream(io,f) && e.failed);break;}
+            if(fault>=9){
+                io.residualMode=fault;
+                io.status=fault==9?0x28:fault==10?2:fault==11?0:8;
+            }
+            if((fault>=4 && fault<=8) || (fault>=11 && fault<=14)){
+                assert(!e.stream(io,f) && e.failed);break;
+            }
             assert(e.stream(io,f) && !io.active && !e.failed);
-            if(fault==1 || fault==2){
+            if(fault==1 || fault==2 || fault==9 || fault==15){
                 assert(f.retries==3 && !f.finished);break;
             }
-            assert(f.finished==3*(i+1) && f.errors==(fault==3?f.finished:0));
+            assert(f.finished==3*(i+1) && f.errors==((fault==3 || fault==10)?f.finished:0));
             assert(io.reads==i+1 && io.writes==i+1 && io.syncs==i+1);
         }
     }

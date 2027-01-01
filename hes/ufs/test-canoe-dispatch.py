@@ -1,4 +1,5 @@
 """Drive the actual two-request dispatcher from four contending reader threads."""
+import os
 from pathlib import Path
 import subprocess,tempfile
 here=Path(__file__).resolve().parent
@@ -335,5 +336,5 @@ with tempfile.TemporaryDirectory() as tmp:
                   ['-DHES_STAGE_MEDIUM','-DHES_LOGIN_DIRECT','-DTEST_EXPIRE'],
                   ['-DHES_STAGE_MEDIUM','-DHES_LOGIN_DIRECT','-DHES_STAGE_TOUCH'],
                   ['-DHES_STAGE_MEDIUM','-DHES_LOGIN_DIRECT','-DHES_STAGE_TOUCH','-DHES_STAGE_STREAM']):
-        subprocess.run(['clang++',*flags,'-std=c++17','-fsanitize=address,undefined','-pthread','-I',str(here),'-x','c++','-','-o',tmp+'/test'],input=code,text=True,check=True)
+        subprocess.run([os.environ.get('CXX','clang++'),*flags,'-std=c++17','-fsanitize=address,undefined','-pthread','-I',str(here),'-x','c++','-','-o',tmp+'/test'],input=code,text=True,check=True)
         subprocess.run([tmp+'/test'],timeout=10,check=True)

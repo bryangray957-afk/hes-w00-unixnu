@@ -1,0 +1,478 @@
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index 3a374811deaa13f194ec196a754fe73b22e94167..97cd01eb2463b4afdfa003fa61660215aa9b9608 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -593,6 +593,23 @@ hes_watchdog_sample(char *out, unsigned size, const char *label)
+ static void
+ hes_draw(unsigned scan, const char *text, unsigned ink)
+ {
++	/* Stop routine trace writes once the presenter owns the framebuffer.
++	 * Retain frozen fault output and the panic/reset rows. */
++	extern unsigned hes_gui_events;
++    /* Late mapping covers [0xa00000,0xca8000) of the 5760-byte pitch framebuffer. */
++    if (hes_trace_active == 2 && (scan < 1821 || scan > 2284)) return;
++
++#ifdef HES_QUIET_BOOT
++    // Still execute watchdog sampling, suppress only framebuffer output.
++    if (scan == 2044 && text && !strncmp(text, "D87 ", 4)) {
++        char ignored[79];
++        hes_watchdog_sample(ignored, sizeof(ignored), text);
++    }
++    if (scan != 2260 && !__atomic_load_n(&hes_frozen, __ATOMIC_RELAXED)) return;
++#endif
++	if (scan < 2190 && !__atomic_load_n(&hes_frozen, __ATOMIC_RELAXED) &&
++	    (__atomic_load_n(&hes_gui_events, __ATOMIC_ACQUIRE) & (1u << 10)))
++		return;
+ 	char sample[79];
+ 	if (scan == 2044 && text && !strncmp(text, "D87 ", 4)) {
+ 		hes_watchdog_sample(sample, sizeof(sample), text);
+@@ -725,6 +742,49 @@ hes_panic_rows(const char *text)
+ 		hes_draw(first + 24 * i, line, 0xffff9040U);
+ 	}
+ }
++/* The EP0 thread may have stopped before a late userspace panic.
++ * Keep the first formatted message readable even after a black swap.
++ * No locks, allocations, storage or controller access on this path. */
++unsigned hes_panic_sent;
++void hes_late_panic_hold(void);
++void
++hes_late_panic_hold(void)
++{
++	extern unsigned hes_gui_events, hes_message_ready;
++	extern char hes_first_message[391];
++	uint64_t freq, start, now;
++	if (hes_trace_active != 2 || !hes_trace_base ||
++	    !(__atomic_load_n(&hes_gui_events, __ATOMIC_ACQUIRE) & 3u) ||
++	    !__atomic_load_n(&hes_message_ready, __ATOMIC_ACQUIRE) ||
++	    !hes_first_message[0]) {
++		return;
++	}
++	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
++	if (!freq || freq > 0xffffffffULL) {
++		return;
++	}
++	__asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(start) :: "memory");
++	for (unsigned sec = 0; sec < 30; ++sec) {
++		if (__atomic_load_n(&hes_panic_sent, __ATOMIC_ACQUIRE)) {
++			return;
++		}
++		hes_draw(1948, "HES LATE PANIC", 0xffff9040U);
++		const char *p = hes_first_message;
++		for (unsigned row = 0; row < 5; ++row) {
++			char line[79];
++			unsigned n = 0;
++			while (n < 78 && *p) {
++				unsigned char ch = *p++;
++				line[n++] = ch >= 32 && ch < 127 ? ch : ' ';
++			}
++			line[n] = 0;
++			hes_draw(1972 + 24 * row, line, 0xffff9040U);
++		}
++		do {
++			__asm__ volatile("yield\n\tisb\n\tmrs %0, cntvct_el0" : "=r"(now));
++		} while (now - start < freq * (sec + 1));
++	}
++}
+ void arm_static_if_init(boot_args *args);
+ MARK_AS_FIXUP_TEXT void
+ arm_static_if_init(boot_args *args)
+@@ -781,7 +841,11 @@ arm_init(
+ 	for (unsigned int y = 0; y < 24; y++) {
+ 		volatile uint32_t *row = (volatile uint32_t *)(0xfd465940UL + 5760UL*y);
+ 		for (unsigned int x = 0; x < 24; x++) {
++#ifdef HES_QUIET_BOOT
++			(void)row;
++#else
+ 			row[x] = 0xffff8000U;
++#endif
+ 		}
+ 	}
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+@@ -792,7 +856,11 @@ arm_init(
+ 	for (unsigned int y = 0; y < 24; y++) {
+ 		volatile uint32_t *row = (volatile uint32_t *)(0xfd4658b0UL + 5760UL*y);
+ 		for (unsigned int x = 0; x < 24; x++) {
++#ifdef HES_QUIET_BOOT
++			(void)row;
++#else
+ 			row[x] = 0xff80ff00U;
++#endif
+ 		}
+ 	}
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+@@ -802,7 +870,11 @@ arm_init(
+ 	for (unsigned int y = 0; y < 24; y++) {
+ 		volatile uint32_t *row = (volatile uint32_t *)(0xfd465700UL + 5760UL*y);
+ 		for (unsigned int x = 0; x < 24; x++) {
++#ifdef HES_QUIET_BOOT
++			(void)row;
++#else
+ 			row[x] = 0xff00ffffU;
++#endif
+ 		}
+ 	}
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+@@ -815,7 +887,11 @@ arm_init(
+ 	for (unsigned int y = 0; y < 24; y++) {
+ 		volatile uint32_t *row = (volatile uint32_t *)(0xfd465670UL + 5760UL*y);
+ 		for (unsigned int x = 0; x < 24; x++) {
++#ifdef HES_QUIET_BOOT
++			(void)row;
++#else
+ 			row[x] = 0xffffffffU;
++#endif
+ 		}
+ 	}
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+@@ -830,7 +906,11 @@ arm_init(
+ 	for (unsigned int y = 0; y < 24; y++) {
+ 		volatile uint32_t *row = (volatile uint32_t *)(0xfd4655e0UL + 5760UL*y);
+ 		for (unsigned int x = 0; x < 24; x++) {
++#ifdef HES_QUIET_BOOT
++			(void)row;
++#else
+ 			row[x] = 0xff00ff00U;
++#endif
+ 		}
+ 	}
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+@@ -845,7 +925,11 @@ arm_init(
+ 	for (unsigned int y = 0; y < 24; y++) {
+ 		volatile uint32_t *row = (volatile uint32_t *)(0xfd465820UL + 5760UL*y);
+ 		for (unsigned int x = 0; x < 24; x++) {
++#ifdef HES_QUIET_BOOT
++			(void)row;
++#else
+ 			row[x] = 0xff8888ffU;
++#endif
+ 		}
+ 	}
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+@@ -855,7 +939,11 @@ arm_init(
+ 	for (unsigned int y = 0; y < 24; y++) {
+ 		volatile uint32_t *row = (volatile uint32_t *)(0xfd465790UL + 5760UL*y);
+ 		for (unsigned int x = 0; x < 24; x++) {
++#ifdef HES_QUIET_BOOT
++			(void)row;
++#else
+ 			row[x] = 0xffff8080U;
++#endif
+ 		}
+ 	}
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+diff --git a/osfmk/arm/rtclock.c b/osfmk/arm/rtclock.c
+index aa9741a9d1c6fc244133fea1607fb86237e5fe97..3cb6ec4a8ba70e1a036f52f46cc0d83dac47af8e 100644
+--- a/osfmk/arm/rtclock.c
++++ b/osfmk/arm/rtclock.c
+@@ -475,7 +475,10 @@ absolutetime_to_microtime(uint64_t       abstime,
+ 	*secs = t64 = abstime / rtclock_sec_divisor;
+ 	abstime -= (t64 * rtclock_sec_divisor);
+ 
+-	*microsecs = (uint32_t)(abstime / rtclock_usec_divisor);
++	/* HES normally scales to 24 MHz. Retain exact subsecond conversion
++	 * on native 19.2 MHz diagnostic boots as well. The remainder is
++	 * bounded by the 32-bit clock divisor above. */
++	*microsecs = (uint32_t)((abstime * USEC_PER_SEC) / rtclock_sec_divisor);
+ }
+ 
+ void
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+index 53f9ce51946f62cc84ae5b25f325978041a6df96..987b965fd6550401820cf5062d2ed671da0769ba 100644
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -115,6 +115,11 @@ extern void arm64_retention_wfi(void);
+ //  1 : normal
+ //  2 : overhead simulation (delay & flags)
+ TUNABLE(unsigned int, wfi, "wfi", 1);
++#if defined(BCM2837) && !defined(APPLE_ARM64_ARCH_FAMILY) && !HAS_RETENTION_STATE
++/* HES SM8850P, ordinary coherent WFI only. No change to retention,
++ * shutdown, platform sleep or cache maintenance for noncoherent DMA. */
++static TUNABLE_DT(unsigned int, hes_idle_smp, "/defaults", "hes-idle-smp", "hes-idle-smp", 0, TUNABLE_DT_NONE);
++#endif
+ #if DEVELOPMENT || DEBUG
+ 
+ // wfi_flags
+@@ -587,7 +592,12 @@ cpu_idle(void)
+ 
+ 	if (wfi) {
+ #if !defined(APPLE_ARM64_ARCH_FAMILY)
+-		platform_cache_idle_enter();
++#if defined(BCM2837) && !HAS_RETENTION_STATE
++		if (hes_idle_smp != 1 || wfi != 1 || real_ncpus < 2)
++#endif
++		{
++			platform_cache_idle_enter();
++		}
+ #endif
+ 
+ #if HAS_MTE
+@@ -934,6 +944,11 @@ cpu_start(int cpu)
+ 
+ 		flush_dcache((vm_offset_t)&CpuDataEntries[cpu], sizeof(cpu_data_entry_t), FALSE);
+ 		flush_dcache((vm_offset_t)cpu_data_ptr, sizeof(cpu_data_t), FALSE);
++#if defined(BCM2837) && !CONFIG_SPTM
++		/* The reset vector consumes cpu_ttep with the secondary MMU off. */
++		extern pmap_paddr_t cpu_ttep;
++		flush_dcache((vm_offset_t)&cpu_ttep, sizeof(cpu_ttep), FALSE);
++#endif
+ #if CONFIG_SPTM
+ 		/**
+ 		 * On SPTM devices, CTRR is configured entirely by the SPTM. Due to this, this logic
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index f4b0fd515a30516b8c0fb5f15c68bc09ef9d7a5a..e6beb4975641adb4d9794f95ebca62b3179243cd 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -3400,6 +3400,9 @@ ml_get_vm_reserved_regions(bool vm_is64bit, const struct vm_reserved_region **re
+  * false cacheline sharing isn't expected to be material
+  */
+ static uint64_t arm64_cluster_wfe_recs[MAX_CPU_CLUSTERS];
++/* Both HES CPU groups have the same UFS vote. Keep the controller's
++ * recommendation independent so a concurrent update survives release. */
++uint64_t hes_ufs_wfe_interval;
+ 
+ uint32_t
+ ml_update_cluster_wfe_recommendation(uint32_t wfe_cluster_id, uint64_t wfe_timeout_abstime_interval, __unused uint64_t wfe_hint_flags)
+@@ -3424,6 +3427,8 @@ ml_cluster_wfe_timeout(uint32_t wfe_cluster_id)
+ 	 * of the recommendation; races are acceptable.
+ 	 */
+ 	uint64_t wfet = os_atomic_load(&arm64_cluster_wfe_recs[wfe_cluster_id], relaxed);
++	uint64_t ufs = os_atomic_load(&hes_ufs_wfe_interval, relaxed);
++	wfet = MAX(wfet, MIN(ufs, ml_wfe_hint_max_interval));
+ #if DEVELOPMENT || DEBUG
+ 	if (wfe_rec_clamp) {
+ 		wfet = MIN(wfe_rec_clamp, wfet);
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+index 29067825306027b2b6606c3cd78bbc053fef1068..5fa7216faef1a22529c14b68e8d940184bebef14 100644
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -482,6 +482,7 @@ start_cpu:
+ 	.globl EXT(start_first_cpu)
+ LEXT(start_first_cpu)
+ 
++#if defined(HES_EARLY_PIXEL_TRACE) && !defined(HES_QUIET_BOOT)
+ 	// HES D5, MMU off. D4 confirmed 1440x2304 BGRA at 0xfc800000.
+ 	movz x16, #23568
+ 	movk x16, #64838, lsl #16
+@@ -497,6 +498,7 @@ LEXT(start_first_cpu)
+ 	sub x8, x8, #1
+ 	cbnz x8, 91b
+ 	dsb sy
++#endif
+ 
+ 	// Unlock the core for debugging
+ 	msr		OSLAR_EL1, xzr
+@@ -654,6 +656,7 @@ Lkernelcache_base_found:
+ 	b Lbootstrap_tables_ready
+ Lbootstrap_tables_exhausted:
+ 
++#if defined(HES_EARLY_PIXEL_TRACE) && !defined(HES_QUIET_BOOT)
+ 	// HES D5, MMU off. D4 confirmed 1440x2304 BGRA at 0xfc800000.
+ 	movz x16, #23424
+ 	movk x16, #64838, lsl #16
+@@ -669,12 +672,14 @@ Lbootstrap_tables_exhausted:
+ 	sub x8, x8, #1
+ 	cbnz x8, 91b
+ 	dsb sy
++#endif
+ 93: b 93b
+ 	// MMU is still off. Stop with the offending cursor/end preserved for
+ 	// the early debugger rather than corrupting memory or forging a map.
+ 	b Lbootstrap_tables_exhausted
+ Lbootstrap_tables_ready:
+ 
++#if defined(HES_EARLY_PIXEL_TRACE) && !defined(HES_QUIET_BOOT)
+ 	// HES D5, MMU off. D4 confirmed 1440x2304 BGRA at 0xfc800000.
+ 	movz x16, #23424
+ 	movk x16, #64838, lsl #16
+@@ -690,6 +695,7 @@ Lbootstrap_tables_ready:
+ 	sub x8, x8, #1
+ 	cbnz x8, 91b
+ 	dsb sy
++#endif
+ #if defined(XNU_ARM64_16K_PAGES) && XNU_ARM64_16K_PAGES
+ 	// TTBR0 L1[0] already points at the identity L2. Use the final free
+ 	// bootstrap page for L3, mapping only the diagnostic 2 MiB as device.
+@@ -877,6 +883,7 @@ common_start:
+ 
+ 	cbnz x21, 94f
+ 
++#if defined(HES_EARLY_PIXEL_TRACE) && !defined(HES_QUIET_BOOT)
+ 	// HES D5, MMU off. D4 confirmed 1440x2304 BGRA at 0xfc800000.
+ 	movz x16, #23280
+ 	movk x16, #64838, lsl #16
+@@ -892,6 +899,7 @@ common_start:
+ 	sub x8, x8, #1
+ 	cbnz x8, 91b
+ 	dsb sy
++#endif
+ 94:
+ 	// Enable caches, MMU, ROP and JOP
+ 	MOV64   x0, SCTLR_EL1_DEFAULT
+@@ -899,6 +907,7 @@ common_start:
+ 	isb		sy
+ 	cbnz x21, 95f
+ 
++#if defined(HES_EARLY_PIXEL_TRACE) && !defined(HES_QUIET_BOOT)
+ 	movz x16, #23136
+ 	movk x16, #64838, lsl #16
+ 	movz w17, #65535
+@@ -913,6 +922,7 @@ common_start:
+ 	sub x8, x8, #1
+ 	cbnz x8, 91b
+ 	dsb sy
++#endif
+ 95:
+ 
+ #if !VMAPPLE
+@@ -981,6 +991,7 @@ common_start:
+ 
+ 	// HES D6: cold path only
+ 
++#if defined(HES_EARLY_PIXEL_TRACE) && !defined(HES_QUIET_BOOT)
+ 	movz x16, #22992
+ 	movk x16, #64838, lsl #16
+ 	movz w17, #65535
+@@ -995,6 +1006,7 @@ common_start:
+ 	sub x8, x8, #1
+ 	cbnz x8, 91b
+ 	dsb sy
++#endif
+ 	// Return to arm_init()
+ 	ret
+ 
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+index b89595b566777f486efaf1bad76705b4c0fbd785..55216524e805e014769783634af23ade4cf2d87c 100644
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1277,7 +1277,22 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+ 			  extern void hes_panic_rows(const char *);
+ 			  extern char hes_abort_detail[256];
+ 			  extern unsigned hes_abort_state;
+-			  if (__atomic_load_n(&hes_abort_state, __ATOMIC_ACQUIRE) == 2) {
++			  /* USB reads a separate buffer. Publish context before the ready flag,
++			   * without sending the framebuffer backtrace or entitlement contents. */
++			  const bool hesAmfiCopy = !strncmp(first_message + (first_message[0] == '"'), "AMFI: failed to create OSDictionary copy", sizeof("AMFI: failed to create OSDictionary copy") - 1);
++			  extern char *proc_name_address(void *);
++			  struct proc *bp = NULL;
++			  char comm[sizeof(command_t)] = { 0 };
++			  if (hesAmfiCopy && panic_get_thread_proc_task(current_thread(), NULL, &bp) && bp) {
++				  (void)ml_nofault_copy((vm_offset_t)proc_name_address(bp),
++				      (vm_offset_t)comm, sizeof(comm) - 1);
++			  }
++			  if (hesAmfiCopy) {
++				  extern const char *hes_copy_label(void);
++				  snprintf(hes_first_message, sizeof(hes_first_message),
++				      "%.150s | AMFI-COPY proc=%.32s %.63s", first_message,
++				      comm[0] ? comm : "UNKNOWN", hes_copy_label());
++			  } else if (__atomic_load_n(&hes_abort_state, __ATOMIC_ACQUIRE) == 2) {
+ 				  snprintf(hes_first_message, sizeof(first_message), "%.125s | %.255s", first_message, hes_abort_detail);
+ 			  } else {
+ 				  memcpy(hes_first_message, first_message, sizeof(first_message));
+@@ -1285,14 +1300,7 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+ 			  __atomic_store_n(&hes_message_ready, 1, __ATOMIC_RELEASE);
+ 			  hes_panic_rows(first_message);
+ 			  /* D53: collect context only for the late dictionary panic. */
+-			  if (!strncmp(first_message + (first_message[0] == '"'), "AMFI: failed to create OSDictionary copy", sizeof("AMFI: failed to create OSDictionary copy") - 1)) {
+-				  extern char *proc_name_address(void *);
+-				  struct proc *bp = NULL;
+-				  char comm[sizeof(command_t)] = { 0 };
+-				  if (panic_get_thread_proc_task(current_thread(), NULL, &bp) && bp) {
+-					  (void)ml_nofault_copy((vm_offset_t)proc_name_address(bp),
+-					      (vm_offset_t)comm, sizeof(comm) - 1);
+-				  }
++			  if (hesAmfiCopy) {
+ 				  static uintptr_t pcs[16];
+ 				  unsigned count = backtrace(pcs, 16, NULL, NULL);
+ 				  static char report[313];
+@@ -1315,6 +1323,8 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+ 				  hes_panic_rows(report);
+ 			  }
+ 		  }
++		  extern void hes_late_panic_hold(void);
++		  hes_late_panic_hold();
+ 		  extern void hes_panic_fastboot(void);
+ 		  hes_panic_fastboot();
+ 	  }
+diff --git a/osfmk/kern/kalloc.c b/osfmk/kern/kalloc.c
+index 74b028f038fdf5916b178e9d98e364b0d45aea30..feb619bcc03cc33718f2d91c52d2b6c5d6742d65 100644
+--- a/osfmk/kern/kalloc.c
++++ b/osfmk/kern/kalloc.c
+@@ -2509,6 +2509,29 @@ kalloc_use_early_heap(
+ 
+ #undef kalloc_ext
+ 
++/* HES: sample only the 4K variable zone when it reaches a new 64 MiB
++ * high-water band. Count is approximate, including CPU caches. Record
++ * the type requesting this allocation, never object pointers or contents. */
++extern void hes_record(const char *);
++static __attribute__((noinline)) void
++hes_zone_growth(zone_t z, kalloc_type_var_view_t view, vm_size_t bytes)
++{
++	static unsigned band[MAX_ZONES];
++	unsigned int zid = zone_index(z);
++	unsigned int count = zone_count_allocated(z);
++	if (count > z->z_elems_avail || zid >= MAX_ZONES) {
++		return;
++	}
++	unsigned int old = __atomic_load_n(&band[zid], __ATOMIC_RELAXED);
++	if ((count >> 14) > old && __atomic_compare_exchange_n(&band[zid], &old,
++	    count >> 14, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
++		char line[96];
++		snprintf(line, sizeof(line), "MARK Z4K z=%u n=%u size=%u %.38s",
++		    zid, count, (unsigned)bytes, view->kt_name ?: "unknown");
++		hes_record(line);
++	}
++}
++
+ __mockable struct kalloc_result
+ kalloc_ext(
+ 	void                   *kheap_or_kt_view,
+@@ -2549,6 +2572,10 @@ kalloc_ext(
+ 	zstart = kalloc_use_early_heap(kheap, zstats, zstart, &flags);
+ 	z = kalloc_zone_for_size_with_flags(zstart, size, flags);
+ 	if (z) {
++		if (kt_view && kheap == KHEAP_KT_VAR && zone_elem_inner_size(z) == 4096 &&
++		    z->z_elems_avail >= 16384) {
++			hes_zone_growth(z, kt_view, size);
++		}
+ 		return kalloc_zone(z, zstats, flags, size);
+ 	} else {
+ 		return kalloc_large(kheap, size, flags, kt_hash, owner);
+diff --git a/osfmk/kern/stack.c b/osfmk/kern/stack.c
+index 1111ccf74ca20ac159de1c6958414aa12765892e..8d498f78950b2a6c916ea333f05b5be603fe6bbe 100644
+--- a/osfmk/kern/stack.c
++++ b/osfmk/kern/stack.c
+@@ -154,6 +154,13 @@ roundup_pow2(vm_offset_t size)
+ static vm_offset_t stack_alloc_internal(void);
+ static void stack_free_stack(vm_offset_t);
+ 
++/*
++ * log2 of the stack allocation alignment (stack_addr_mask + 1). Original components measure the stack room left as
++ * sp & ((1 << shift) - 1) and read PAGE_SHIFT_CONST for the shift, which is right only where the lower guard pages
++ * keep the stack base aligned (16 KiB pages). XnuPrelink binds those reads here (reviewed sites in its fixtures).
++ */
++__attribute__((used)) SECURITY_READ_ONLY_LATE(uint32_t) unixnu_kernel_stack_shift;
++
+ static void
+ stack_init(void)
+ {
+@@ -173,8 +180,18 @@ stack_init(void)
+ 		    (void *) kernel_stack_size, PAGE_SIZE);
+ 	}
+ 
+-	stack_addr_mask = roundup_pow2(kernel_stack_size) - 1;
++	if (PAGE_SIZE == 4096) {
++		/* Sheng 2b4662b, adapted to runtime page size. Align the stack
++		 * and its three guards together. A 4K page between the aligned
++		 * first guard boundary and the usable stack keeps the entire
++		 * stack inside one alignment interval.
++		 */
++		stack_addr_mask = roundup_pow2(kernel_stack_size + ptoa(3)) - 1;
++	} else {
++		stack_addr_mask = roundup_pow2(kernel_stack_size) - 1;
++	}
+ 	kernel_stack_mask = ~stack_addr_mask;
++	unixnu_kernel_stack_shift = (uint32_t)__builtin_ctzl(stack_addr_mask + 1);
+ }
+ STARTUP(TUNABLES, STARTUP_RANK_MIDDLE, stack_init);
+ 

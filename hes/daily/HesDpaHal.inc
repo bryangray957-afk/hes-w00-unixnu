@@ -6,6 +6,7 @@
 #include "HesDpaAbi.h"
 static const UInt32 gZeroPeriod=HesDpaPeriod;
 static _Atomic(uint64_t) gOrigin,gSeed;
+static unsigned gRestarts; // protected by gLock, one clean restart per session
 static _Atomic(UInt32) gIoUsers,gActive=1,gPlug,gStream;
 static _Atomic(Float32) gOutVolume=0.5f;
 static Float64 gHostTicksPerFrame;
@@ -24,7 +25,10 @@ static int command(uint32_t op){
 }
 static int disarm(void){
     ++gSeed;
-    return atomic_exchange(&gStream,0)?command(ShengAudioStopOutput):0;
+    const UInt32 prior=atomic_exchange(&gStream,0);
+    atomic_store(&gOrigin,0);
+    ++gSeed;
+    return prior?command(ShengAudioStopOutput):0;
 }
 static int arm(void){
     if(!gRing || !gPlug || gPlug!=__atomic_load_n(&gRing->attached,__ATOMIC_ACQUIRE))return -1;
@@ -35,16 +39,25 @@ static int arm(void){
         (void)command(ShengAudioStopOutput);
         return -1;
     }
-    atomic_store(&gOrigin,mach_absolute_time());
     ++gSeed;
+    atomic_store(&gOrigin,mach_absolute_time());
     atomic_store(&gStream,id);
+    ++gSeed;
     return 0;
 }
 static void updateOutput(void){
     pthread_mutex_lock(&gLock);
     UInt32 now=gRing?__atomic_load_n(&gRing->attached,__ATOMIC_ACQUIRE):0;
     UInt32 was=atomic_exchange(&gPlug,now);
-    if(now!=was){
+    const bool revoked=now && now==was && gStream &&
+        !__atomic_load_n(&gRing->stream,__ATOMIC_ACQUIRE);
+    if(revoked){
+        // A confirmed clean graph close can leave the same monitor
+        // attached. Re-arm once for active clients, never after unplug.
+        (void)disarm();
+        if(gIoUsers && gActive && (gRestarts++ || arm()))gIoUsers=0;
+    }else if(now!=was){
+        gRestarts=0;
         (void)disarm();
         // A mode change can assign another ticket while the same client
         // is playing. A physical unplug ends all references to that device.
@@ -55,7 +68,7 @@ static void updateOutput(void){
     }
     AudioServerPlugInHostRef host=gHost;
     pthread_mutex_unlock(&gLock);
-    if(!host || was==now)return;
+    if(!host || (was==now && !revoked))return;
     const AudioObjectPropertyAddress props[]={
         {kAudioPlugInPropertyDeviceList,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain},
         {kAudioObjectPropertyOwnedObjects,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain}
@@ -122,6 +135,7 @@ static OSStatus StartIO(AudioServerPlugInDriverRef driver,AudioObjectID obj,UInt
     (void)driver;(void)client;
     if(obj!=kDevice)return kAudioHardwareBadObjectError;
     pthread_mutex_lock(&gLock);
+    if(!gIoUsers)gRestarts=0;
     int rc=!gPlug || gIoUsers==UINT32_MAX || (!gIoUsers && arm());
     if(!rc)++gIoUsers;
     pthread_mutex_unlock(&gLock);
@@ -139,8 +153,9 @@ static OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef driver,AudioObjectID
                                 Float64 *frame,UInt64 *host,UInt64 *seed){
     (void)driver;(void)client;
     if(obj!=kDevice || !frame || !host || !seed)return kAudioHardwareBadObjectError;
-    uint64_t generation=gSeed,origin=gOrigin,now=mach_absolute_time();
-    if(!origin || !gIoUsers || !gPlug || !(gHostTicksPerFrame>0))return kAudioHardwareNotRunningError;
+    const uint64_t generation=atomic_load(&gSeed),origin=atomic_load(&gOrigin),now=mach_absolute_time();
+    if((generation&1) || !origin || !gIoUsers || !gPlug || !gStream ||
+       !(gHostTicksPerFrame>0) || generation!=atomic_load(&gSeed))return kAudioHardwareNotRunningError;
     uint64_t n=now>origin?(uint64_t)((now-origin)/(gZeroPeriod*gHostTicksPerFrame)):0;
     *frame=(double)(n*gZeroPeriod);
     *host=origin+(uint64_t)(*frame*gHostTicksPerFrame);

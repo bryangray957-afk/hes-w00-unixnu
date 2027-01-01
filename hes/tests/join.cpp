@@ -16,13 +16,20 @@ static Scenario scenario;
 static hes::Network fixture;
 static unsigned seconds,attempts,scans,finished,closed;
 static unsigned hes_join_state;
+static bool joinLocked,gPower=true,*gLock=&joinLocked,injectManual;
+struct ScanGuard {
+    ScanGuard(){assert(!joinLocked);joinLocked=true;if(injectManual)takeover();}
+    ~ScanGuard(){assert(joinLocked);joinLocked=false;}
+    void takeover();
+};
 static bool gUserJoin,gKeyed,gAssocModern,gJoinPending,gLinkSuppressed,hesJoinArmed,hesJoinRunning;
+void ScanGuard::takeover(){gUserJoin=true;}
 enum {kAssocPending=0,kAssocFailed=2};
 static int gAssocResult;
 static void *current_thread(){return &finished;}
 static void thread_terminate(void *t){assert(t==&finished);++finished;}
 static void IOSleep(unsigned ms){
-    assert(ms==1000);++seconds;
+    assert(ms==1000 && !joinLocked);++seconds;
     if(scenario==Manual && seconds==1)gUserJoin=true;
 }
 static void sheng_wifi_wake(){}
@@ -54,7 +61,7 @@ void nw_wifi_status_get(struct nw_wifi_status *s){
     else if(scenario==TimedOut)s->result=NW_RES_TIMEOUT;
     else s->state=NW_STA_UP;
 }
-int nw_wifi_scan(const uint8_t *s,size_t n){assert(!s && !n);++scans;return 0;}
+int nw_wifi_scan(const uint8_t *s,size_t n){assert(joinLocked && !s && !n);++scans;return 0;}
 int nw_wifi_bss_count(){return !scans || scenario==NoBSS?0:3;}
 int nw_wifi_bss_get(int i,struct nw_bss_info *b){
     if(scenario==DuringScan)gUserJoin=true;
@@ -69,7 +76,7 @@ int nw_wifi_bss_get(int i,struct nw_bss_info *b){
 int nw_wifi_connect(const uint8_t *s,size_t n,const uint8_t *b,const char *p,size_t len){
     assert(s && n==fixture.length && !memcmp(s,fixture.ssid,n) && b && b[5]==3);
     assert(p && len==64 && !memcmp(p,fixture.key,64));
-    assert(!gUserJoin && gKeyed && gJoinPending && !gLinkSuppressed && gAssocModern && gAssocResult==kAssocPending);
+    assert(joinLocked && !gUserJoin && gKeyed && gJoinPending && !gLinkSuppressed && gAssocModern && gAssocResult==kAssocPending);
     ++attempts;return 0;
 }
 #include "../daily/HesJoin.inc"
@@ -150,6 +157,16 @@ static void check(Scenario input,unsigned count,unsigned state){
 int main(){
     memcpy(fixture.magic,"HES1",4);memcpy(fixture.ssid,"TEST",4);fixture.length=4;
     memset(fixture.key,'e',sizeof fixture.key);
+    hes::Network nets[2]={fixture,fixture};
+    nets[1].ssid[0]='B';
+    unsigned available=3;
+    for(bool read:{false,true}){
+        hes::mergeSaved(nets,available,[&](uint8_t *p,unsigned n){memset(p,1,n);return read;});
+        assert(available==3 && nets[1].valid() && nets[1].ssid[0]=='B');
+    }
+    hes::mergeSaved(nets,available,[](uint8_t *p,unsigned n){memcpy(p,&fixture,n);return true;});
+    assert(available==3 && nets[0].ssid[0]=='B' && nets[1].ssid[0]=='T');
+    injectManual=true;check(Cold,0,HesJoinIdle);injectManual=false;assert(!joinLocked);
     for(auto s:{Cold,Delayed,Busy})check(s,1,HesJoinIdle);
     for(auto s:{NoSession,OnlyOpen,NoBSS,Other,Off})check(s,0,HesJoinTimeout);
     for(auto s:{Manual,DuringScan,AlreadyUp})check(s,0,HesJoinIdle);

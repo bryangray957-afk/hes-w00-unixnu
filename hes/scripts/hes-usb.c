@@ -41,9 +41,18 @@ static int exact(int fd,int writing,uint8_t *p,size_t n){
     return n==0;
 }
 #ifdef HES_USB_REPLAY
-static int replay;
-static int connect_link(void){replay=atoi(getenv("HES_TEST_FD"));return replay>2;}
-static void disconnect_link(void){close(replay);}
+static int replay=-1;
+static int connect_link(void){
+    const char *fd=getenv("HES_TEST_FD");
+    if(!fd || !*fd)return 0;
+    char *end=NULL;
+    errno=0;
+    const long value=strtol(fd,&end,10);
+    if(errno || *end || value<=2 || value>INT_MAX)return 0;
+    replay=(int)value;
+    return 1;
+}
+static void disconnect_link(void){if(replay>=0)close(replay);}
 static int exchange_block(int send,void *p){return exact(replay,send,p,HES_BULK_BLOCK);}
 #elif defined(HES_USB_GUEST)
 static int pipe_fd=-1;
@@ -71,26 +80,71 @@ static int exchange_block(int send,void *block){
 #include "hes-usb-host.h"
 #endif
 
-// Version 1, little endian on both machines. Each data record has the
-// offset and total size so missing/reordered records cannot be concatenated.
-enum { HELLO=1, READY, DATA, COMMIT, RECEIPT };
+// HSB2 is a paired, authenticated channel. File contents remain plaintext.
+// Use an independent pairing, never the credential that selects a boot mode.
+// The receiver proves possession before learning the file size. HELLO proves
+// the sender knows the fresh session key before a draft may be created.
+#include <CommonCrypto/CommonHMAC.h>
+#ifndef HES_USB_PAIR_BYTES
+#error A private USB file-transfer pairing header is required
+#endif
+enum { HELLO=1, READY, DATA, COMMIT, RECEIPT, CHALLENGE=256, PROOF, TAG=32 };
 typedef struct {
     uint32_t magic,type;
     uint64_t total,offset;
     uint32_t length,crc;
-    uint8_t payload[HES_BULK_BLOCK-32];
+    uint8_t payload[HES_BULK_BLOCK-32-TAG],tag[TAG];
 } Record;
 _Static_assert(sizeof(Record)==HES_BULK_BLOCK,"wire size");
 static Record block;
-static const uint32_t magic=0x31425348;
+static const uint32_t magic=0x32425348;
+static uint8_t session[TAG];
+static void sign_record(uint8_t out[TAG]){
+    CCHmac(kCCHmacAlgSHA256,session,sizeof session,&block,sizeof block-TAG,out);
+}
+static int verified(void){
+    uint8_t mac[TAG];
+    sign_record(mac);
+    return !timingsafe_bcmp(mac,block.tag,TAG);
+}
+static void derive(const uint8_t a[TAG],const uint8_t b[TAG]){
+    static const uint8_t key[]=HES_USB_PAIR_BYTES;
+    _Static_assert(sizeof key==TAG,"pairing size");
+    uint8_t context[8+TAG+TAG]="HESUSBv2";
+    memcpy(context+8,a,TAG);memcpy(context+8+TAG,b,TAG);
+    CCHmac(kCCHmacAlgSHA256,key,sizeof key,context,sizeof context,session);
+}
+static int authenticate(int sending){
+    uint8_t a[TAG],b[TAG];
+    if(sending){
+        arc4random_buf(a,TAG);
+        memset(&block,0,sizeof block);
+        block.magic=magic;block.type=CHALLENGE;
+        memcpy(block.payload,a,TAG);
+        if(!exchange_block(1,&block) || !exchange_block(0,&block) ||
+           block.magic!=magic || block.type!=PROOF)return 0;
+        derive(a,block.payload);
+        return verified();
+    }
+    if(!exchange_block(0,&block) || block.magic!=magic || block.type!=CHALLENGE)return 0;
+    memcpy(a,block.payload,TAG);
+    arc4random_buf(b,TAG);
+    derive(a,b);
+    memset(&block,0,sizeof block);
+    block.magic=magic;block.type=PROOF;
+    memcpy(block.payload,b,TAG);
+    sign_record(block.tag);
+    return exchange_block(1,&block);
+}
 static int send_frame(unsigned type,uint64_t total,uint64_t offset,uint32_t length,uint32_t crc){
     block.magic=magic;block.type=type;block.total=total;block.offset=offset;
     block.length=length;block.crc=crc;
     if(length<sizeof block.payload)memset(block.payload+length,0,sizeof block.payload-length);
+    sign_record(block.tag);
     return !cancelled && exchange_block(1,&block);
 }
 static int receive_frame(unsigned type,uint64_t total,uint64_t offset,uint32_t length,uint32_t crc){
-    return !cancelled && exchange_block(0,&block) && block.magic==magic &&
+    return !cancelled && exchange_block(0,&block) && verified() && block.magic==magic &&
         block.type==type && (type==HELLO || block.total==total) && block.offset==offset &&
         block.length==length && (type==DATA || block.crc==crc);
 }
@@ -175,10 +229,12 @@ int main(int argc,char **argv){
     }
     fprintf(stderr,"请在另一台设备执行对应的%s命令。\n",sending?"接收":"发送");
     int ok=connect_link();
+    if(ok && !(ok=authenticate(sending)))fprintf(stderr,"USB 文件传输配对验证失败，请确认两端来自同一套构建。\n");
     if(ok)ok=sending?send_file(fd,total):receive_file(argv[2],&total);
+    memset_s(session,sizeof session,0,sizeof session);
     disconnect_link();
     if(fd>=0)close(fd);
     if(!ok){fprintf(stderr,"传输未确认，请检查数据线及两端命令。\n");return 1;}
-    if(!progress)printf("%s完成，%" PRIu64 " 字节，CRC32 校验通过。\n",sending?"发送":"接收",total);
+    if(!progress)printf("%s完成，%" PRIu64 " 字节，设备认证和 CRC32 校验通过。\n",sending?"发送":"接收",total);
     return 0;
 }

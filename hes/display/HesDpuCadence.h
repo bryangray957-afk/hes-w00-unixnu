@@ -97,7 +97,7 @@ struct Cadence {
     // observation between both edges to be less than 6 ms apart. Include
     // the MMIO read and any intervening preemption in that bound.
     void observe(unsigned current, uint64_t startNs, uint64_t endNs,unsigned hz=120) {
-        const unsigned gap=hz==165?4500000u:6000000u;
+        const unsigned gap=hz>165?unsigned(timing::period(hz)*3/4):hz==165?4500000u:6000000u;
         if (current == ~0u || endNs < startNs || endNs - startNs >= gap) {
             observing = fresh = false;
             return;

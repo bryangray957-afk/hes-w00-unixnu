@@ -14,8 +14,10 @@ struct HesManifestIndex {
         const uint32_t v=uint32_t(h)^uint32_t(h>>32);
         return (v*2654435761u)>>26;
     }
-    explicit HesManifestIndex(const NativeAdrenoSubmitManifest &m,size_t mappings)
-        : indexed(m.count>=4 && m.count<=Capacity && mappings>=4) {
+    HesManifestIndex():indexed(false){}
+    explicit HesManifestIndex(const NativeAdrenoSubmitManifest &m,size_t mappings) {reset(m,mappings);}
+    void reset(const NativeAdrenoSubmitManifest &m,size_t mappings){
+        indexed=m.count>=4 && m.count<=Capacity && mappings>=4;
         if(!indexed)return;
         __builtin_memset(heads,255,sizeof heads);
         for(unsigned i=m.count;i;){

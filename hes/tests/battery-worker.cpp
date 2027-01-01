@@ -16,9 +16,9 @@ static uint64_t now;
 static unsigned hes_panel_dark;
 static uint64_t nowMs(){return now;}
 static void IOSleep(unsigned ms){now+=ms;assert(now<400000);}
-enum class Flow { Reject, Early, Late, Missing, WrongRole, Timeout, Reset, Dock, Stamp, NoStampAck, BadStamp };
+enum class Flow { Reject, Early, Late, Missing, WrongRole, Timeout, Reset, Dock, LateHello, Partial, Stamp, NoStampAck, BadStamp };
 static Flow flow;
-static bool realGauge(){return flow==Flow::Early || flow==Flow::Late || flow==Flow::Stamp || flow==Flow::BadStamp;}
+static bool realGauge(){return flow==Flow::Early || flow==Flow::LateHello || flow==Flow::Partial || flow==Flow::Late || flow==Flow::Stamp || flow==Flow::BadStamp;}
 static unsigned stamps;
 static unsigned hes_rtc_status(){return flow>=Flow::Stamp?1:5;}
 static uint64_t hes_rtc_gauge_utc(){return hes_rtc_status()==1?1800000022ull:0ull;}
@@ -135,7 +135,13 @@ static int qcom_glink_send(QcomGlink *,QcomGlinkChannel *,const void *data,unsig
     if(n==sizeof(LinkUp)){
         const LinkUp presence{};
         assert(!memcmp(data,&presence,n) && now>=c.opened+250 && !c.announced);
-        ++hello;return 0;
+        ++hello;
+        if(flow==Flow::LateHello){
+            assert(hello<14);
+            if(now-c.opened<3200)return QcomGlinkAgain;
+            assert(scans && diagnostics && !acceptedSends);
+        }
+        return 0;
     }
     if(n==sizeof(hesQbgProfile)){
         assert(realGauge() && acceptedSends==1 && models==1 && !profiles &&
@@ -166,7 +172,7 @@ static int qcom_glink_send(QcomGlink *,QcomGlinkChannel *,const void *data,unsig
         return QcomGlinkOk;
     }
     Packet p{};
-    assert(c.announced && !c.waiting && query(c.cursor,p)==n && !memcmp(data,&p,n));
+    assert((c.announced || flow==Flow::LateHello) && !c.waiting && query(c.cursor,p)==n && !memcmp(data,&p,n));
     if(c.cursor==0){
         assert(!scans || expected>=FgState || reopened ||
                (flow==Flow::Dock && scans==2 && expected==UsbVoltage+1));
@@ -225,7 +231,7 @@ static unsigned qcom_glink_poll(QcomGlink *){
         if(c.startup.stage==GaugeStartup::Base){
             if(flow==Flow::Timeout)return 0;
             if(flow==Flow::Reset){onSoccpState(&c,nullptr,0);return 0;}
-            if(flow==Flow::Early || flow>=Flow::Stamp){detect();detect();}
+            if(flow==Flow::Early || flow==Flow::LateHello || flow==Flow::Partial || flow>=Flow::Stamp){detect();detect();}
             if(flow==Flow::WrongRole)detect(1);
         }
         const bool stamp=c.startup.stage==GaugeStartup::Clock;
@@ -266,6 +272,7 @@ static unsigned qcom_glink_poll(QcomGlink *){
                                 -468,4727000,541000,scans<9};
         Packet p{32778,1,reads[f].op,reads[f].id,uint32_t(values[f]),
                  unsigned(scans==8 && (f==Temp || f==Cycles || f==Voltage))};
+        if(flow==Flow::Partial && scans==1 && f==Voltage)p.c=1;
         if(flow==Flow::Dock && scans>=3){
             if(f==Usb || f==UsbEnd)p.b=0;
             if(f==Status)p.b=2;
@@ -287,6 +294,8 @@ int main(int argc,char **argv){
     if(argc==2){
         if(!strcmp(argv[1],"early"))flow=Flow::Early;
         else if(!strcmp(argv[1],"late"))flow=Flow::Late;
+        else if(!strcmp(argv[1],"late-hello"))flow=Flow::LateHello;
+        else if(!strcmp(argv[1],"partial"))flow=Flow::Partial;
         else if(!strcmp(argv[1],"missing"))flow=Flow::Missing;
         else if(!strcmp(argv[1],"wrongrole"))flow=Flow::WrongRole;
         else if(!strcmp(argv[1],"timeout"))flow=Flow::Timeout;
@@ -311,6 +320,10 @@ int main(int argc,char **argv){
     }
     if(flow!=Flow::Reject){
         assert(scans==4 && acceptedSends==1);
+        if(flow==Flow::LateHello || flow==Flow::Partial){
+            assert(diagnostics>=2 && now<30000 && registrations==1);
+            assert(flow==Flow::LateHello?hello>=4:hello==1);
+        }
         assert(models==unsigned(realGauge() || flow==Flow::Missing));
         assert(profiles==unsigned(realGauge()) && registrations==unsigned(realGauge()));
         if(realGauge()){

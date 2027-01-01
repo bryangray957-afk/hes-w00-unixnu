@@ -16,6 +16,9 @@ extern "C" unsigned hes_panel_dark;
 extern "C" { unsigned hes_touch_live[7]; }
 #endif
 #include "QcomRpmh.h"
+#if defined(HES_DAILY)
+extern "C" bool hes_rsc_vote(volatile uint32_t *,const unsigned *,const unsigned *,unsigned);
+#endif
 // FB v1. Zero is reserved for builds without Goodix. These are milestones,
 // not a liveness counter. Bit 7 marks worker creation failure or return.
 #include "HesTouchStage.h"
@@ -263,6 +266,12 @@ static bool clocks(){
     return false;
 }
 static bool rail(unsigned addr,unsigned mv){
+#if defined(HES_DAILY)
+    const unsigned a[]={addr,addr+4},v[]={mv,1};
+    if(!addr)return false;
+    return hes::retryGoodixRail([&](){return hes_rsc_vote(rsc.base,a,v,2);},
+                                [](unsigned ms){IOSleep(ms);});
+#else
     // Only active TCS0. Do not take over a live transaction or pending completion.
     constexpr unsigned t=0xd00;
     auto l=qcom_rsc_layout(rsc.read(0));
@@ -286,6 +295,7 @@ static bool rail(unsigned addr,unsigned mv){
     }
     rsc.write(t,saved);
     return ok;
+#endif
 }
 static bool supplies(){
     constexpr unsigned bytes=0x20000;
@@ -457,6 +467,16 @@ static void run(){
     for(;;){
         __atomic_store_n(&hes_diag_touch[0],panel.decoded,__ATOMIC_RELAXED);
         IOSleep(2);
+#if defined(HES_DAILY) && defined(HES_AFE_PAIR) && defined(HES_TOUCH_QUIET_START)
+        const auto dark=__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE)!=0;
+        if(panel.wake.dark!=dark){
+            panel.panelDark(dark);
+            if(dark)hes_touch_cancel();
+            markTransport("GATE",dark,panel.wake.blocked,panel.wake.rebases,frames);
+        }
+        const auto waiting=panel.wake.waiting;
+        const auto rebases=panel.wake.rebases;
+#endif
 #ifdef HES_TOUCH_DIAG
         hes::countLive(hes::TouchLive::Loops);
 #endif
@@ -528,16 +548,6 @@ static void run(){
             }
         }
         idle=polls=0;
-#if defined(HES_DAILY) && defined(HES_AFE_PAIR) && defined(HES_TOUCH_QUIET_START)
-        const auto dark=__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE)!=0;
-        if(panel.wake.dark!=dark){
-            panel.panelDark(dark);
-            if(dark)hes_touch_cancel();
-            markTransport("GATE",dark,panel.wake.blocked,panel.wake.rebases,frames);
-        }
-        const auto waiting=panel.wake.waiting;
-        const auto rebases=panel.wake.rebases;
-#endif
         unsigned requested=panel.bus.frameBytes;
 #ifdef HES_TOUCH_QUIET_START
         // A silent or malfunctioning controller must not start training on

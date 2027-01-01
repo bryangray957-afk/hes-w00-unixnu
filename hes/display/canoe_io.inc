@@ -157,6 +157,17 @@ struct CanoeIO {
     static void notifyLane(thread_call_param_t,thread_call_param_t);
     uint64_t esiAddress=0;
     void prepareEsi(){
+        if(esiReady || esiActive || laneWake[0] || laneWake[1])return;
+        tryEsi();
+        if(esiReady)return;
+        // ESI is enabled only by arm() after successful preparation.
+        // The ITS self-test ISR observes enabled=0 and never queues a call.
+        for(auto &call:laneWake)if(call){
+            thread_call_free(call);
+            call=0;
+        }
+    }
+    void tryEsi(){
         if(!signal || !interrupts || !held() ||
            rd(0x300)!=1 || rd(0x384) || rd(0x388) || (rd(0xe4)>>28)<6)return;
         bool translated=diskIO.load(hesBatchMode)&1;
@@ -262,11 +273,20 @@ struct CanoeIO {
            && !s.esiActive
 #endif
         ){
-            if(s.rd(0x20)&s.engine.event)s.wr(0x20,s.engine.event);
-            for(unsigned q=0;q<2;q++){
-                unsigned a=s.engine.op(q)+192;
-                if(!(s.rd(a)&1))continue;
-                s.wr(a,1);
+            // Clear the two leaf causes before the W1C summary. Rescan
+            // once for a completion racing the summary acknowledgement.
+            // Leave later arrivals pending for the level IRQ on unmask.
+            unsigned observed=0;
+            for(unsigned pass=0;pass<2;pass++){
+                for(unsigned q=0;q<2;q++){
+                    unsigned a=s.engine.op(q)+192;
+                    if(!(s.rd(a)&1))continue;
+                    s.wr(a,1);
+                    observed|=1u<<q;
+                }
+                if(!pass && (s.rd(0x20)&s.engine.event))s.wr(0x20,s.engine.event);
+            }
+            for(unsigned q=0;q<2;q++)if(observed&(1u<<q)){
                 __atomic_add_fetch(&s.queueIrqs[q],1u,__ATOMIC_RELAXED);
                 if(s.queueSleeping[q])IOLockWakeup(s.signal,&s.queueIrqs[q],true);
             }

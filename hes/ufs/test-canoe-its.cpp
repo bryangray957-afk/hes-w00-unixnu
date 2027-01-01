@@ -9,6 +9,13 @@ struct ItsMock {
     unsigned fault=0,writes=0,pauses=0;
     unsigned typer=(15u<<19)|(1u<<17),blocked=0,uncached=0;
     bool cleaned=false,noShare=false,ignoreNC=false;
+    unsigned releases=0,ptzWrites=0;
+    bool forceReserved=false,forceItsNC=false,stuckValid=false;
+    void releaseTables(){
+        assert(!releases && !(regs[0][0]&1) && !(regs[1][0]&9) && !(regs[2][0]&9));
+        for(unsigned off:{16,32,33})assert(!(regs[0][off]&CanoeIts::valid));
+        ++releases;
+    }
     unsigned distributorType(){return typer;}
     ItsMock(unsigned f,bool pta):fault(f){
         regs[0][0]=0x80000000u|(f==1);
@@ -32,6 +39,14 @@ struct ItsMock {
     void put32(unsigned r,unsigned a,unsigned v){put(r,a,v);}
     void put(unsigned r,unsigned a,uint64_t v){
         assert(cleaned);++writes;
+        if(!r && (a==0x100 || a==0x108 || a==0x80)){
+            if(stuckValid && (regs[0][a/8]&CanoeIts::valid))return;
+            if(v&CanoeIts::valid){
+                assert((v&0xc00)==0x400 || (forceItsNC && !(v&0xc00)));
+                if(forceItsNC)v&=~0xc00ull;
+                if(forceReserved)v|=0xc00;
+            }
+        }
         if(fault==8 && a==0x100)return;
         if(fault==9 && r && a==0x78)return;
         if(r && !a){
@@ -39,7 +54,8 @@ struct ItsMock {
             if(blocked==3*r)return;
         }
         if(r && (a==0x70 || a==0x78)){
-            if(blocked==3*(r-1)+1+(a==0x78))v^=1ull<<50;
+            if(v && a==0x78){assert(v&CanoeIts::ptz);++ptzWrites;}
+            if(v && blocked==3*(r-1)+1+(a==0x78))v^=1ull<<50;
             if(noShare){
                 if(!(v&0xc00)){
                     if(ignoreNC)return;
@@ -112,7 +128,12 @@ int main(){
         if(f && f<8)assert(!b.writes);
         if(f>=11)assert(b.pauses==2000);
         if(f>=10)assert(its.stage==6 && its.detail==f-8);
-        if(!f)assert(its.stage==7);
+        if(!f){
+            assert(its.stage==7 && b.ptzWrites==2 && its.committed && !b.releases);
+            for(unsigned r=1;r<=2;r++)for(unsigned off:{14,15})assert((b.regs[r][off]&0xf80)==0x780);
+            for(unsigned off:{16,32,33})assert((b.regs[0][off]&0xc00)==0x400);
+        }
+        assert(b.releases==unsigned(f==5 || f==8 || f==9));
     }
     for(unsigned f=13;f<=15;f++){
         ItsMock b(f,true);CanoeIts its;
@@ -124,7 +145,8 @@ int main(){
         ItsMock b(0,true);CanoeIts its;
         b.blocked=i;
         assert(!its.setup(b) && its.stage==5 && its.detail==i && !b.regs[0][17]);
-        if(i%3)assert(!b.regs[1][0] && !b.regs[2][0]);
+        if(i%3)assert(!b.regs[1][0] && !b.regs[2][0] && b.releases==1);
+        else assert(!b.releases && its.committed);
     }
     for(unsigned bad:{~0u,15u<<19,(12u<<19)|(1u<<17)}){
         ItsMock b(0,true);CanoeIts its;
@@ -141,6 +163,13 @@ int main(){
         ItsMock b(0,true);CanoeIts its;
         b.noShare=b.ignoreNC=true;
         assert(!its.setup(b) && its.stage==5 && its.detail==1 && !b.regs[1][0]);
+    }
+    for(unsigned mode=0;mode<3;++mode){
+        ItsMock b(0,true);CanoeIts its;
+        b.forceItsNC=mode==0;b.forceReserved=mode>0;b.stuckValid=mode==2;
+        assert(its.setup(b)==(mode==0));
+        if(!mode)for(unsigned i:{16,32,33})assert((b.regs[0][i]&(0xc00|(7ull<<59)))==(1ull<<59));
+        else assert(its.stage==4 && b.releases==unsigned(mode==1));
     }
     puts("ITS target formats, LPI width, non-shareable tables, both redistributors and IRQ timeout OK");
 }

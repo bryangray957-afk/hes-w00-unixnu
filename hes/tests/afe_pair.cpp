@@ -104,6 +104,16 @@ int main(){
     assert(!g.wake.waiting && g.wake.rebases==1);
     for(int i=0;i<4;i++)scan(5,6);
     assert(reported==1);
+    scan(-1);scan(-1);g.panelDark(true);scan(-1);g.panelDark(false);
+    shift=3000;
+    const auto before=g.selfCap.relearned;
+    for(int i=0;i<100;i++){scan(6,6);assert(!reported && g.selfCap.relearned==before);}
+    for(int i=0;i<96;i++){scan(-1,6);assert(!reported);}
+    assert(!g.wake.waiting && g.wake.rebases==2 && g.selfCap.relearned>before);
+    for(int i=0;i<5;i++)scan(8,12);
+    assert(reported==1);
+    scan(-1);scan(-1);g.selfCap.reset();
+    assert(!g.selfCap.warm[0] && !g.selfCap.warm[1] && !g.selfCap.stable[0]);
     puts("Goodix lit reference, wake offset, missing pair, held finger, real palm, isolated noise and resume OK");
     puts("Paired AFE: unsigned crossover, self only, flat, strict noise, loss, 44 moving frames and lift OK");
 }

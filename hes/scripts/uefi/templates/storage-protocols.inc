@@ -1,0 +1,5 @@
+[Protocols]
+  gEfiDevicePathProtocolGuid
+  gEdkiiUfsHostControllerProtocolGuid
+  gEfiUfsDeviceConfigProtocolGuid
+  gEfiExtScsiPassThruProtocolGuid

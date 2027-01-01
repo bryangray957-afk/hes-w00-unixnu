@@ -10,43 +10,71 @@ namespace hesusb {
 // USB devices can request transfers only through the xHCI host controller.
 // Table storage is wired until HCHalted, stream removal and ASID invalidation.
 template<class Memory> struct HostPages {
-    static constexpr unsigned limit=256;
     static constexpr uint64_t page=4096,block=1ULL<<21,ceiling=1ULL<<36;
     static constexpr uint64_t addrMask=ceiling-page,leaf=0x0060000000000f47ULL;
-    struct Table {uint64_t *va;uint64_t pa;};
-    Table tables[limit]{};
-    uint8_t *batches[limit/4]{};
+    // The architectural bound is one L3 per 2 MiB, one L2 per
+    // GiB and two upper levels. Only allocate populated chunks. A sparse
+    // 16 GiB machine can require thousands of L3s even with 16 KiB VM.
+    static constexpr unsigned limit=unsigned(ceiling/block+ceiling/(1ull<<30)+2);
+    static constexpr unsigned slots=512,buckets=1024;
+    struct Table {uint64_t *va;uint64_t pa;unsigned next;};
+    struct Chunk {Table tables[slots];uint8_t *batches[slots/4];};
+    static_assert(sizeof(Chunk)<=4*page,"table metadata overflow");
+    Chunk firstChunk{};
+    Chunk *extra[(limit-1)/slots]{};
+    unsigned heads[buckets]{};
     unsigned used=0;
+    Chunk *chunk(unsigned i)const{
+        return i<slots?const_cast<Chunk *>(&firstChunk):extra[i/slots-1];
+    }
+    const Table &entryAt(unsigned i)const{return chunk(i)->tables[i%slots];}
+    static unsigned bucket(uint64_t pa){return unsigned((pa>>12)^(pa>>22))&(buckets-1);}
     uint64_t mapped=0;
     bool published=false;
     HostPages()=default;
     HostPages(const HostPages &)=delete;
     HostPages &operator=(const HostPages &)=delete;
-    uint64_t root() const {return used?tables[0].pa:0;}
+    uint64_t root() const {return used?entryAt(0).pa:0;}
     uint64_t *lookup(uint64_t addr) const {
-        for(unsigned i=0;i<used;i++)if(tables[i].pa==addr)return tables[i].va;
+        for(unsigned n=heads[bucket(addr)];n;){
+            const auto &t=entryAt(n-1);
+            if(t.pa==addr)return t.va;
+            n=t.next;
+        }
         return nullptr;
     }
     uint64_t *create(uint64_t &entry){
         if(entry || used>=limit || published)return nullptr;
-        const unsigned group=used/4;
+        auto *c=chunk(used);
+        if(!c){
+            auto *raw=Memory::alloc(4*page);
+            if(!raw)return nullptr;
+            __builtin_memset(raw,0,4*page);
+            c=reinterpret_cast<Chunk *>(raw);
+            extra[used/slots-1]=c;
+        }
+        const unsigned group=(used%slots)/4;
         if(!(used&3)){
+            if(c->batches[group])return nullptr;
             auto *p=Memory::alloc(4*page);
             if(!p)return nullptr;
-            batches[group]=p;
+            c->batches[group]=p;
         }
-        uint8_t *ptr=batches[group]+(used&3)*page;
+        uint8_t *ptr=c->batches[group]+(used&3)*page;
         const uint64_t pa=Memory::translate(ptr);
         if((uintptr_t(ptr)&4095) || (pa&4095) || pa<0x80000000ULL || pa>=ceiling ||
            Memory::translate(ptr+page-1)!=pa+page-1 || lookup(pa))return nullptr;
         __builtin_memset(ptr,0,page);
-        tables[used++]={reinterpret_cast<uint64_t *>(ptr),pa};
+        auto &head=heads[bucket(pa)];
+        auto &t=c->tables[used%slots];
+        t={reinterpret_cast<uint64_t *>(ptr),pa,head};
+        head=++used;
         entry=pa|3;
-        return tables[used-1].va;
+        return t.va;
     }
     uint64_t *findL2(uint64_t pa) const {
         if(pa>=ceiling || used<2)return nullptr;
-        const uint64_t link=tables[1].va[pa>>30];
+        const uint64_t link=entryAt(1).va[pa>>30];
         return (link&3)==3?lookup(link&addrMask):nullptr;
     }
     uint64_t descriptor(uint64_t pa) const {
@@ -78,7 +106,7 @@ template<class Memory> struct HostPages {
         return true;
     }
     template<class Managed> bool prepare(uint64_t first,uint64_t end,unsigned shift,Managed managed){
-        if(used || batches[0] || published || (shift!=12 && shift!=14) ||
+        if(used || firstChunk.batches[0] || published || (shift!=12 && shift!=14) ||
            first<0x80000000ULL || first>=end || end>ceiling ||
            ((first|end)&((1ULL<<shift)-1)))return false;
         uint64_t rootDesc=0;
@@ -111,12 +139,25 @@ template<class Memory> struct HostPages {
         // A split can allocate a new table in a different block. Walk to
         // the final high-water mark, including partial backing allocations.
         for(unsigned i=0;i<((used+3)&~3u);i++){
-            auto *addr=batches[i/4]+(i&3)*page;
-            if(!exclude(Memory::translate(addr)))return false;
+            auto *c=chunk(i);
+            if(i>=slots && i%slots==0){
+                // Metadata is also private. Exclusion can itself cause
+                // another split or a new metadata chunk.
+                for(unsigned j=0;j<4;j++){
+                    auto *ptr=reinterpret_cast<uint8_t *>(c)+j*page;
+                    const auto pa=Memory::translate(ptr);
+                    if(!pa || (pa&(page-1)) || pa>=ceiling || lookup(pa) ||
+                       Memory::translate(ptr+page-1)!=pa+page-1 || !exclude(pa))return false;
+                }
+            }
+            auto *addr=c->batches[(i%slots)/4]+(i&3)*page;
+            const auto pa=Memory::translate(addr);
+            if(!pa || (pa&(page-1)) || pa>=ceiling ||
+               Memory::translate(addr+page-1)!=pa+page-1 || !exclude(pa))return false;
         }
         if(!mapped)return false;
         for(unsigned i=0;i<used;++i){
-            auto &t=tables[i];
+            const auto &t=entryAt(i);
             if(descriptor(t.pa) || Memory::translate(reinterpret_cast<uint8_t *>(t.va))!=t.pa)
                 return false;
             Memory::clean(t.va,page);
@@ -127,7 +168,14 @@ template<class Memory> struct HostPages {
     }
     // The caller is the sole SMMU lease owner. Never called on quarantine.
     void release(){
-        for(auto &p:batches)if(p){Memory::release(p,4*page);p=nullptr;}
+        auto freeChunk=[](Chunk *c){
+            for(auto &p:c->batches)if(p){Memory::release(p,4*page);p=nullptr;}
+        };
+        freeChunk(&firstChunk);
+        for(auto &c:extra)if(c){
+            freeChunk(c);Memory::release(reinterpret_cast<uint8_t *>(c),4*page);c=nullptr;
+        }
+        __builtin_memset(heads,0,sizeof heads);
         used=0;mapped=0;published=false;
     }
 };

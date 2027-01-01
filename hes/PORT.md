@@ -61,10 +61,10 @@ HES 与 OPD2513 共用 SM8850P 和 Adreno 840。Iceland 的[验证记录](https:
 
 ## Offline tests
 
-Use an Apple Silicon Mac with Xcode, the macOS SDK and Python 3.11 or later. Run from the repository root. The first command needs no extra checkout, proprietary input or connected device.
+Run from the repository root with Python 3.11 or later, Bash, Clang with ASan and UBSan, and a tool that can read Mach-O symbols. On macOS the IOKit reader also needs Xcode and the macOS SDK. Other hosts use `llvm-nm` and skip the reader build. The USB protocol tests still run. The first command needs no extra checkout, proprietary input or connected device.
 
 ```sh
-PYTHON=python3.14 bash hes/test-offline.sh
+PYTHON=python3 bash hes/test-offline.sh
 ```
 
 The base suite runs USB log parsing, DPU simulation, touch and HID pairing, asynchronous UFS, SMMU and storage tests. The UFS runner reports an optional external comparison separately. Assertions must be enabled.
@@ -73,12 +73,25 @@ For the extended suite, use a fresh checkout. The setup command downloads pinned
 
 ```sh
 bash hes/prepare-test-sources.sh
-PYTHON=python3.14 bash hes/test-offline.sh --sources
+PYTHON=python3 bash hes/test-offline.sh --sources
 ```
 
 This adds Goodix GPI and SPI tests, HID publication and late attachment, framebuffer queries, Gen8 clear, shader policy and ring submission. The host fixture exercises both the Iceland and HES packet builders. It also tests firmware submission failures and fence retirement with a mock GMU.
 
 ## Source layout and private build inputs
+
+[Host tool selection](scripts/hes-toolchain.sh) accepts executable names or absolute paths in `PYTHON`, `CC`, `CXX` and `HES_NM`. Use an absolute directory for `HES_LLVM_BIN`. The offline tests can run without a Homebrew installation. A full boot image still requires macOS, Xcode, the matching SDK and private inputs.
+
+Built-in defaults preserve the local workspace layout. To move private inputs, set the variables below to absolute paths. File checksums and seed checks still apply.
+
+| Variable | Input |
+| --- | --- |
+| `HES_M6_SEED` | Deployed M6 external Data image |
+| `HES_APP_SEED` | Original boot jobs image used when the local baseline is absent |
+| `HES_KERNELCACHE` | Original mac17j kernel collection |
+| `HES_SYSTEM_TRUST` | System trust cache |
+| `HES_D104_INPUT` | Directory containing the D104 build inputs |
+| `HES_SHIM_PYTHON` | Interpreter with the firmware replay dependencies |
 
 The repository root retains the UniXNU fork. The HES build scripts resolve a separately pinned `upstream/` next to `hes/`. The test setup checks out only the modules used by host tests. A full development workspace also needs the other pinned submodules, the SoC feed, matching OS files, UEFI trees, host tools and board-specific staging files.
 

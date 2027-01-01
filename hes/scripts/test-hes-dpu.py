@@ -1,4 +1,5 @@
 """Exercise the actual HES driver with a fake IOKit, MMIO and panel clock."""
+import os
 from pathlib import Path
 import subprocess, tempfile
 display=Path(__file__).resolve().parents[1]/'display'
@@ -508,20 +509,20 @@ code=pre+src[src.index('#include "HesDpuPolicy.h"'):src.index('bool mapMmio')]+m
 cases='heart busycopy half mutate short lastpage halfstall halfrecover legacy compressed weird unpack flip height probe stride unknown shared overlap secure stage1 va32 noedge fault range flush tlb lost stall recover'.split()
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'sim'
-    subprocess.run(['clang++','-std=c++17','-I',display,'-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-I',display,'-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)
     cases.extend(['onegap','onethenstuck','alternate','sparse','reuse','wrapper','runs','hole'])
     for case in cases:subprocess.run([exe,case],check=True)
-    subprocess.run(['clang++','-DHES_PANEL','-std=c++17','-I',display,'-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)
+    subprocess.run([os.environ.get('CXX','clang++'),'-DHES_PANEL','-std=c++17','-I',display,'-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)
     subprocess.run([exe,'heart'],check=True)
     cases.append('panel')
-    subprocess.run(['clang++','-DHES_CPU_SCANOUT','-std=c++17','-I',display,'-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)
+    subprocess.run([os.environ.get('CXX','clang++'),'-DHES_CPU_SCANOUT','-std=c++17','-I',display,'-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)
     subprocess.run([exe,'cpuonly'],check=True)
     cases.append('cpuonly')
-    subprocess.run(['clang++','-DHES_PANEL_CADENCE','-std=c++17','-I',display,'-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)
+    subprocess.run([os.environ.get('CXX','clang++'),'-DHES_PANEL_CADENCE','-std=c++17','-I',display,'-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)
     for scenario in ('cadence','lost','stall','recover','flip','noedge'):
         subprocess.run([exe,scenario],check=True)
         cases.append('cadence-'+scenario)
-    subprocess.run(['clang++','-DHES_CPU_SCANOUT','-DHES_PANEL_CADENCE','-DHES_FAST_PRESENT',
+    subprocess.run([os.environ.get('CXX','clang++'),'-DHES_CPU_SCANOUT','-DHES_PANEL_CADENCE','-DHES_FAST_PRESENT',
                     '-std=c++17','-I',display,'-I',display.parent/'tests','-Wall','-Wextra','-Werror',
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all','-x','c++','-','-o',exe],
                    input=code,text=True,check=True)
@@ -529,7 +530,7 @@ with tempfile.TemporaryDirectory() as tmp:
                      'shortboot','generation','invalidate','replace','lostpipe'):
         subprocess.run([exe,scenario],check=True)
         cases.append('timer-'+scenario)
-    subprocess.run(['clang++','-DHES_CPU_SCANOUT','-DHES_PANEL_CADENCE','-DHES_FAST_PRESENT',
+    subprocess.run([os.environ.get('CXX','clang++'),'-DHES_CPU_SCANOUT','-DHES_PANEL_CADENCE','-DHES_FAST_PRESENT',
                     '-DHES_EDGE_PRESENT','-std=c++17','-I',display,'-I',display.parent/'tests',
                     '-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)
@@ -540,7 +541,7 @@ with tempfile.TemporaryDirectory() as tmp:
                      'owner','cancel','generation','boot','stall'):
         subprocess.run([exe,'pipe-'+scenario],check=True)
         cases.append('pipe-'+scenario)
-    subprocess.run(['clang++','-DHES_CPU_SCANOUT','-DHES_PANEL_CADENCE','-DHES_FAST_PRESENT',
+    subprocess.run([os.environ.get('CXX','clang++'),'-DHES_CPU_SCANOUT','-DHES_PANEL_CADENCE','-DHES_FAST_PRESENT',
                     '-DHES_EDGE_PRESENT','-DHES_GUARDED_SCANOUT','-DHES_GPU_PRESENT','-DHES_QUEUED_SCANOUT','-std=c++17','-I',display,'-I',display.parent/'tests',
                     '-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)

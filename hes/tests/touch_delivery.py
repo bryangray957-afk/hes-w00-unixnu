@@ -1,4 +1,5 @@
 """Exercise the HES producer and the generated Sheng digitizer in one process."""
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -12,6 +13,11 @@ else:
     make = runpy.run_path(str(root/'hes/package/build_goodix.py'))['hid_source']
     src = make((root/'ShengHidInput/NativeHidInput.cpp').read_text())
 board = (root/'hes/package/HesInput.cpp').read_text()
+keys=board.split('extern "C" bool hes_start_input() {',1)[1].split('auto s=native_hid_input_allocate()',1)[0]
+assert 'auto s=native_hid_power_key_allocate()' in keys
+assert 'auto s=native_hid_touch_allocate()' in board
+assert 'withBytes(powerKeyDescriptor,sizeof powerKeyDescriptor' in src
+assert 'native_buttons_set_sink(&NativeHidInput::buttonsNotify,this)' in src
 producer = board[board.index('extern "C" bool hes_touch_frame('):board.index('extern "C" bool hes_start_input() {')]
 publish = src[src.index('    static bool touchPublished('):src.index('    bool powerKeyOnly=')]
 contact = src[src.index('    uint32_t lastSeq='):src.index('    // The button driver')]
@@ -73,7 +79,8 @@ volatile int native_touch_ids[12],native_touch_xs[12],native_touch_ys[12];
 uint64_t clockNs=0;
 uint64_t mach_absolute_time(){return clockNs;}
 void absolutetime_to_nanoseconds(uint64_t ns,uint64_t *out){*out=ns;}
-unsigned paired,acceptedSeq;
+unsigned paired,acceptedSeq,idleLiftSeq;
+void hes_hid_idle_lift(unsigned seq){idleLiftSeq=seq;}
 bool input=true;
 void native_hid_live_checkpoint(IOService *){paired=1;}
 unsigned hes_hid_was_paired(){return paired;}
@@ -92,7 +99,7 @@ struct NativeHidInput : IOService {
     IOTimerEventSource timerObject;
     IOTimerEventSource *timer=&timerObject;
     bool touchOnly=true,ready=false,fail=false;
-    unsigned calls=0;
+    unsigned calls=0,replays=0,lastNotify=0;
     unsigned char last[62]{};
     bool hasEventDriverCached(){return ready;}
     int submitReport(IOBufferMemoryDescriptor *p){
@@ -108,6 +115,8 @@ struct NativeHidInput : IOService {
 #ifdef HES_TOUCH_DIAG
         assert(hes_touch_live[5]==hes_touch_live[6]+1);
 #endif
+        if(lastNotify==native_touch_seq)++replays;
+        lastNotify=native_touch_seq;
         touchNotify(this);
         return true;
     }
@@ -133,7 +142,7 @@ int main(){
         assert(hes_touch_frame(f,n));
 #ifdef HES_TOUCH_DIAG
         assert(hes_touch_live[5]==hes_touch_live[6]);
-        assert(hes_touch_live[6]==native_touch_seq/2);
+        assert(hes_touch_live[6]==native_touch_seq/2+touch.replays);
 #endif
     };
     // A short pre-attach tap has already ended. Never replay its down.
@@ -171,7 +180,7 @@ int main(){
     touch.fail=true;push(1);touch.fail=false;push(0);touch.expire();
     assert(touch.calls==4 && !touch.touchRetry && touch.prevIds[0]==-1);
     push(2);assert(touch.calls==5 && touch.last[61]==2);
-    assert(hes_touch_path[5]==4 && hes_touch_path[6]==3); // one failed down, one synchronous ACK
+    assert(hes_touch_path[5]==4 && hes_touch_path[6]==4); // one failed down, one synchronous ACK
     push(1);assert(touch.calls==6 && touch.last[61]==2);
     assert(touch.last[1]==2 && touch.last[2]==1+wireBase && touch.last[7]==3 && touch.last[8]==wireBase);
     push(0);assert(touch.calls==7 && touch.last[1]==2);
@@ -190,6 +199,16 @@ int main(){
     for(unsigned i=0;i<5;i++)assert(!hes_touch_live[i]);
 #endif
 #ifdef HES_DAILY
+    // Fail a lift, then re-use the same ID before the HID retry timer.
+    // The old up must be delivered before the following down, without
+    // changing the sequence number to retrigger a completed timer.
+    push(1);touch.fail=true;push(0);
+    const auto lift=native_touch_seq,failed=touch.calls;
+    assert(native_touch_count==0 && acceptedSeq!=lift);
+    push(1);assert(native_touch_seq==lift && !native_touch_count && touch.calls==failed+1);
+    touch.fail=false;clockNs+=20000000;push(1);
+    assert(touch.calls==failed+3 && native_touch_seq==lift+2 && touch.last[1]==3);
+    push(0);assert(!touch.touchRetry && acceptedSeq==native_touch_seq);
     const auto sent=touch.calls;
     hes_panel_dark=1;
     push(1);assert(touch.calls==sent);
@@ -212,7 +231,7 @@ if 'unsigned retryRound=' not in src:
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp)/'delivery'
     for flags in ([],['-DHES_TOUCH_DIAG=1'],['-DHES_TOUCH_DIAG=1','-DHES_DAILY=1']):
-        subprocess.run(['clang++','-std=c++17','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+        subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-fsanitize=address,undefined','-fno-sanitize-recover=all',
                         '-Ihes/package','-Isheng/package','-Iiceland/package/touch','-DHES_GOODIX=1',
                         *flags,'-x','c++','-','-o',exe],input=test,text=True,cwd=root,check=True)
         subprocess.run([exe],check=True)
@@ -286,7 +305,7 @@ with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'burst'
     for flags in ([], ['-DHES_TOUCH_STABILITY=1'],
                   ['-DHES_TOUCH_STABILITY=1','-DHES_TOUCH_QUIET_START=1','-DHES_DRAG_GUARD=1','-DHES_TOUCH_TRACK=1']):
-        subprocess.run(['clang++','-std=c++17','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+        subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-fsanitize=address,undefined','-fno-sanitize-recover=all',
                         '-Ihes/package','-Isheng/package','-Iiceland/package/touch','-DHES_GOODIX=1',
                         '-DHES_TOUCH_DIAG=1',*flags,'-x','c++','-','-o',exe],
                        input=burst,text=True,cwd=root,check=True)
@@ -325,7 +344,7 @@ int main(){
 """
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'multi'
-    subprocess.run(['clang++','-std=c++17','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-fsanitize=address,undefined','-fno-sanitize-recover=all',
         '-Ihes/package','-Isheng/package','-Iiceland/package/touch','-DHES_GOODIX=1',
         '-x','c++','-','-o',exe],input=multi,text=True,cwd=root,check=True)
     subprocess.run([exe],check=True)
@@ -396,7 +415,7 @@ int main(){
 """
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'padding'
-    subprocess.run(['clang++','-std=c++17','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-fsanitize=address,undefined','-fno-sanitize-recover=all',
         '-Ihes/package','-Isheng/package','-Iiceland/package/touch','-DHES_GOODIX=1',
         '-x','c++','-','-o',exe],input=padding,text=True,cwd=root,check=True)
     subprocess.run([exe],check=True)

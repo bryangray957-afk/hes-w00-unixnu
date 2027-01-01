@@ -1,4 +1,5 @@
 """Replay the real S1 lock wrappers, F6/E0/D8 slots and contested returns."""
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import subprocess
@@ -352,7 +353,7 @@ int main(){
 join_flags=['-DHES_S1_DIAG=1','-DHES_S1_PAIR_RELEASE=1']
 for flags in ([],join_flags[:1],join_flags,join_flags+['-DHES_S1_FOUR_READS=1']):
     with TemporaryDirectory() as tmp:
-        subprocess.run(['xcrun','clang++','-std=c++17','-Wall','-Wextra','-Werror',
+        subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-Wall','-Wextra','-Werror',
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                         *flags,'-I',str(here),'-x','c++','-','-o',tmp+'/t'],
                        input=paired if len(flags)>=2 else code,text=True,check=True)

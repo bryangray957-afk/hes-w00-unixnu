@@ -149,7 +149,11 @@ extern "C" void hes_bulk_finish(unsigned i,unsigned t,const uint8_t *p,int ok){
     token[i]=0;
 }
 struct IO {
-    struct Port {unsigned calls=0;bool waitUs(unsigned n){assert(n==1000);++calls;return true;}} port;
+    struct Port {
+        unsigned calls=0,events=0,failAt=0;
+        unsigned pending(){return events;}
+        bool waitUs(unsigned n){assert(n==1000);return ++calls!=failAt;}
+    } port;
     uint32_t d[530]{};
     Trb162::Page transfer{};
     unsigned packet=0,issued=0,fail=0,cfg=0,alloc=0,init=0,clear[2]{};
@@ -214,6 +218,21 @@ static void use(unsigned s,unsigned fault){
             assert(bulk.shutdown() && io.port.calls==2);
             return;
         }
+        if(fault==14){
+            token[0]=token[1]=0;
+            assert(bulk.poll() && io.port.calls==2);
+            io.port.events=8;
+            assert(bulk.poll() && bulk.event(0x44) && bulk.event(0x46));
+            io.port.events=0;
+            assert(bulk.poll() && !bulk.event(0x44) && !bulk.event(0x46));
+            return;
+        }
+        if(fault==15){
+            io.port.failAt=1;
+            assert(!bulk.shutdown() && !online && bad==1 && io.port.calls==2);
+            assert(!bulk.shutdown() && io.port.calls==2);
+            return;
+        }
         if(j==1){
             for(unsigned i=0;i<13;i++)bulk.pause();
             assert(sleeps[0]==2 && sleeps[1]==12);
@@ -250,10 +269,15 @@ static void use(unsigned s,unsigned fault){
     assert(ctrl(0x10b,0,0) && !online);
 }
 int main(){
+    ConfigTime clock;
+    assert(clock.elapsed(51,100)==51);
+    for(unsigned i=0;i<12500;++i)assert(clock.elapsed(51+i,100+i/13)==51+i/13);
+    assert(clock.elapsed(1,2400100)==2400051);
+    assert(clock.elapsed(1,99)==~0u);
     pages();
     for(unsigned s:{0u,1u,4u,5u}){
         descriptors(s);
-        for(unsigned f=0;f<=13;f++){use(s,f);assert(!online);}
+        for(unsigned f=0;f<=15;f++){use(s,f);assert(!online);}
     }
     puts("HES USB FS/HS/SS/SSP bulk, 16 mapped data pages, guards, 160 blocks, 192 interface reopens and cancellation OK");
 }

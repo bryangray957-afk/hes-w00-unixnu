@@ -23,6 +23,7 @@ extern "C" {
 int hes_bulk_register(void);
 void hes_bulk_online(int online);
 void hes_bulk_wait(unsigned fast);
+uint64_t hes_bulk_now_ms(void);
 unsigned hes_bulk_claim(unsigned direction, uint8_t *bytes);
 int hes_bulk_current(unsigned direction, unsigned token);
 void hes_bulk_finish(unsigned direction, unsigned token, const uint8_t *bytes, int ok);

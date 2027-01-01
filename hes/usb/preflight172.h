@@ -3,6 +3,13 @@
 namespace hesusb {
 // Read-only, relative to DWC3 + 0xc000. Never follow inherited bus pointers.
 struct Preflight172 {
+    // During the stopped clock handoff only. DSTS[23] (COREIDLE) can
+    // assert when the last bootloader command retires. It never replaces
+    // DEVCTRLHLT. Keep DCNRD, save/restore and failed reads visible.
+    static constexpr uint32_t clockStatus(uint32_t status){
+        return status!=~0u && (status&(1u<<22)) ?
+            status&~(0x003fffffu|(1u<<23)) : status;
+    }
     // DWC3 DSTS.SOFFN is a 14-bit frame counter. It can move between
     // reads of a halted controller. Never normalize a running controller
     // or a failed read. Speed, FIFO, link, HALT and upper bits still match.

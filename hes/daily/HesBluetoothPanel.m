@@ -75,6 +75,65 @@ static int effectivePower(int pref,CBManagerState state) {
     return state==CBManagerStatePoweredOn?1:state==CBManagerStatePoweredOff?0:-1;
 }
 
+static BOOL retryInquiry(IOReturn result,BOOL aborted,unsigned tries,unsigned found){
+    // IOBluetooth throttles consecutive requests. One delayed retry on
+    // a shared inquiry, never retry denial, manual cancellation or a hit.
+    return tries==1 && !found && (result==kIOReturnBusy || result==kIOReturnNotReady ||
+           result==kIOReturnExclusiveAccess || (aborted && result==kIOReturnSuccess));
+}
+
+// IOPlatformExpert carries transport counters for *all* clients. A
+// shared inquiry can finish without a start callback for this process.
+// Never use a broadcast, a previous scan or a counter reset as a hit.
+typedef struct {
+    unsigned query,done,cancel,results;
+    BOOL ok;
+} HESClassic;
+static HESClassic readClassic(id raw){
+    HESClassic none={0};
+    if (![raw isKindOfClass:NSString.class] || [raw length]>142) return none;
+    NSArray<NSString *> *fields=[raw componentsSeparatedByString:@" "];
+    if (fields.count!=13) return none;
+    unsigned v[13];
+    for (NSUInteger i=0;i<fields.count;++i) {
+        NSString *part=fields[i];
+        if (!part.length || part.length>10) return none;
+        uint64_t value=0;
+        for (NSUInteger j=0;j<part.length;++j) {
+            unichar c=[part characterAtIndex:j];
+            if (c<'0' || c>'9') return none;
+            value=value*10+(c-'0');
+        }
+        if (value>UINT32_MAX) return none;
+        v[i]=(unsigned)value;
+    }
+    return (HESClassic){v[0],v[1],v[2],v[3],YES};
+}
+static HESClassic controllerClassic(void) {
+    io_service_t service=IOServiceGetMatchingService(kIOMainPortDefault,IOServiceMatching("IOPlatformExpert"));
+    if (!service) return (HESClassic){0};
+    HESClassic result=readClassic(property(service,CFSTR("HESBtClassic")));
+    IOObjectRelease(service);
+    return result;
+}
+static BOOL consistent(HESClassic a,HESClassic b){
+    return a.ok && b.ok && b.query>=a.query && b.done>=a.done &&
+        b.cancel>=a.cancel && b.results>=a.results;
+}
+static NSString *inquirySummary(HESClassic a,HESClassic b,BOOL started,BOOL timedOut){
+    if (consistent(a,b)) {
+        if (b.results>a.results) return @"    控制器收到报告，系统未列出配件";
+        if (b.query>a.query) {
+            if (b.done>a.done) return @"    经典查询完成，无报告";
+            if (b.cancel>a.cancel) return @"    经典查询被取消";
+            return @"    控制器已收到查询请求";
+        }
+        if (timedOut && !started) return @"    未见新增经典查询";
+    }
+    if (timedOut) return started?@"    经典查询超时":@"    未收到系统查询回调";
+    return @"    查询结束，未发现配件";
+}
+
 static NSString *displayName(NSString *input) {
     NSString *s=[[input componentsSeparatedByCharactersInSet:NSCharacterSet.controlCharacterSet]
                     componentsJoinedByString:@" "];
@@ -122,7 +181,10 @@ static NSString *displayName(NSString *input) {
 @property(nonatomic,strong) IOBluetoothDeviceInquiry *inquiry;
 @property(nonatomic,strong) NSTimer *finish,*transition;
 @property(nonatomic,strong) Nearby *nearby;
-@property(nonatomic) BOOL first,discovering,requestedOn,classicFailed;
+@property(nonatomic) BOOL first,discovering,requestedOn,classicStarted,waiting;
+@property(nonatomic) unsigned classicTries;
+@property(nonatomic) HESClassic beforeInquiry;
+@property(nonatomic,copy) NSString *classicStatus;
 @property(nonatomic) NSTimeInterval changeUntil;
 @end
 
@@ -195,11 +257,12 @@ static NSString *displayName(NSString *input) {
 - (void)refresh {
     [self.table reloadData];
     self.countLabel.stringValue=[NSString stringWithFormat:@"%@    经典蓝牙 %u    低功耗 %u%@",
-        self.discovering?(self.inquiry?@"搜索配件…":@"搜索低功耗…"):@"本次搜索",self.nearby.classic,self.nearby.le,
-        self.classicFailed?@"    经典查询未完成":@""];
+        self.discovering?(self.waiting?@"等待系统…":self.inquiry?@"搜索配件…":@"搜索低功耗…"):@"本次搜索",
+        self.nearby.classic,self.nearby.le,self.classicStatus?:@""];
 }
 - (void)stop {
     self.discovering=NO;
+    self.waiting=NO;
     [self.finish invalidate];self.finish=nil;
     if (self.central.isScanning) [self.central stopScan];
     if (self.inquiry) {
@@ -237,13 +300,14 @@ static NSString *displayName(NSString *input) {
     int power=effectivePower(controllerPower(),self.central.state);
     BOOL on=power==1 && self.central.state==CBManagerStatePoweredOn;
     if (self.transition) {
-        BOOL changed=power==(int)self.requestedOn;
+        BOOL changed=power==(int)self.requestedOn &&
+            (!self.requestedOn || self.central.state==CBManagerStatePoweredOn);
         if (changed || NSProcessInfo.processInfo.systemUptime>=self.changeUntil) {
             [self.transition invalidate];self.transition=nil;
             self.note.stringValue=changed?@"系统已确认新的开关状态。":@"系统未切换蓝牙开关，当前状态已保留。";
         }
     }
-    if (!on) {self.nearby=nil;[self stop];}
+    if (!on) {self.nearby=nil;self.classicStatus=nil;[self stop];}
     [self updateState];
     if (on && self.first && !self.transition) {self.first=NO;[self find:nil];}
 }
@@ -275,9 +339,57 @@ static NSString *displayName(NSString *input) {
 - (void)find:(id)sender {
     if (self.discovering) {[self stop];return;}
     if (!self.scan.enabled) return;
-    self.nearby=[Nearby new];self.discovering=YES;self.classicFailed=NO;
+    self.nearby=[Nearby new];self.discovering=YES;self.classicStatus=nil;self.classicTries=0;
+    self.beforeInquiry=controllerClassic();
     self.note.stringValue=@"配件需进入配对模式。低功耗广播不一定支持系统配对。";
     self.scan.title=@"停止搜索";
+    [self searchClassic];
+}
+- (void)finishClassic:(IOReturn)error aborted:(BOOL)aborted {
+    [self.finish invalidate];self.finish=nil;
+    if (!self.discovering) return;
+    if (retryInquiry(error,aborted,self.classicTries,self.nearby.classic)) {
+        self.waiting=YES;
+        [self refresh];
+        __weak BluetoothPanel *weakSelf=self;
+        self.finish=[NSTimer scheduledTimerWithTimeInterval:4 repeats:NO block:^(NSTimer *t){
+            BluetoothPanel *p=weakSelf;
+            if(t==p.finish && p.waiting && p.discovering)[p searchClassic];
+        }];
+        return;
+    }
+    if (self.nearby.classic) self.classicStatus=nil;
+    else if (error==kIOReturnTimeout)
+        self.classicStatus=inquirySummary(self.beforeInquiry,controllerClassic(),self.classicStarted,YES);
+    else if (error!=kIOReturnSuccess)
+        self.classicStatus=[NSString stringWithFormat:@"    查询错误 %08X",(unsigned)error];
+    else if (aborted) self.classicStatus=@"    系统中止查询";
+    else self.classicStatus=inquirySummary(self.beforeInquiry,controllerClassic(),self.classicStarted,NO);
+    [self startPeripheralScan];
+}
+- (void)armInquiryTimeout:(NSTimeInterval)seconds {
+    [self.finish invalidate];
+    __weak BluetoothPanel *weakSelf=self;
+    self.finish=[NSTimer scheduledTimerWithTimeInterval:seconds repeats:NO block:^(NSTimer *t){
+        BluetoothPanel *p=weakSelf;
+        if(t!=p.finish || !p.inquiry || !p.discovering)return;
+        [p collectClassic];
+        p.inquiry.delegate=nil;[p.inquiry stop];p.inquiry=nil;
+        [p finishClassic:kIOReturnTimeout aborted:NO];
+    }];
+}
+- (void)deviceInquiryStarted:(IOBluetoothDeviceInquiry *)sender {
+    if(sender!=self.inquiry || !self.discovering)return;
+    self.classicStarted=YES;
+    [self armInquiryTimeout:24];
+}
+- (void)searchClassic {
+    [self.finish invalidate];self.finish=nil;
+    self.waiting=NO;self.classicStarted=NO;
+    if (!self.discovering || self.transition || self.central.state!=CBManagerStatePoweredOn){
+        [self stop];return;
+    }
+    ++self.classicTries;
     // Give classic inquiry a complete window before this process adds
     // its own LE scan. Only bluetoothd controls other clients' activity.
     self.inquiry=[IOBluetoothDeviceInquiry inquiryWithDelegate:self];
@@ -287,23 +399,16 @@ static NSString *displayName(NSString *input) {
     // a remote name request from a delegate callback or take over the UART.
     self.inquiry.updateNewDeviceNames=YES;
     [self refresh];
-    if (!self.inquiry || [self.inquiry start]!=kIOReturnSuccess) {
-        self.classicFailed=YES;
+    IOBluetoothDeviceInquiry *pending=self.inquiry;
+    IOReturn result=pending?[pending start]:kIOReturnNoMemory;
+    if(pending!=self.inquiry || !self.discovering)return;
+    if(result!=kIOReturnSuccess) {
         self.inquiry.delegate=nil;self.inquiry=nil;
-        [self startPeripheralScan];return;
+        [self finishClassic:result aborted:NO];return;
     }
-    if (!self.inquiry || !self.discovering) return;
-    __weak BluetoothPanel *weakSelf=self;
-    // Name lookup and system throttling can outlast the actual inquiry.
-    // A stuck inquiry must not prevent LE discovery indefinitely.
-    self.finish=[NSTimer scheduledTimerWithTimeInterval:24 repeats:NO block:^(NSTimer *t){
-        BluetoothPanel *p=weakSelf;
-        if (t!=p.finish || !p.inquiry) return;
-        [p collectClassic];
-        p.classicFailed=YES;
-        p.inquiry.delegate=nil;[p.inquiry stop];p.inquiry=nil;
-        [p startPeripheralScan];
-    }];
+    // IOBluetooth can defer the start behind other clients. Do not tear
+    // down a queued inquiry on the same deadline used for an active one.
+    if (!self.classicStarted) [self armInquiryTimeout:48];
 }
 - (void)centralManager:(CBCentralManager *)central didDiscoverPeripheral:(CBPeripheral *)p
      advertisementData:(NSDictionary *)data RSSI:(NSNumber *)rssi {
@@ -326,10 +431,9 @@ static NSString *displayName(NSString *input) {
 }
 - (void)deviceInquiryComplete:(IOBluetoothDeviceInquiry *)sender error:(IOReturn)error aborted:(BOOL)aborted {
     if (sender!=self.inquiry || !self.discovering) return;
-    self.classicFailed=error!=kIOReturnSuccess || aborted;
     [self collectClassic];
     sender.delegate=nil;self.inquiry=nil;
-    [self startPeripheralScan];
+    [self finishClassic:error aborted:aborted];
 }
 - (void)settings:(id)sender {
     [self stop];

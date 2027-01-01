@@ -1,0 +1,293 @@
+--- a/kernel/VtHost.cpp
++++ b/kernel/VtHost.cpp
+@@ -48,6 +48,7 @@
+ #include <kern/thread.h>
+ #include <stdarg.h>
+ #include "VtWire.h"
++#include "HesIrisRecovery.h"
+ #include "IrisMedia.h"
+ #include <pexpert/pexpert.h>
+ 
+@@ -64,6 +65,9 @@
+ volatile uint32_t vt_host_frames_dropped;   // handed over as dropped (frame thinning), no pixels
+ volatile uint32_t vt_host_frames_skipped;   // of those, never given to the device (a temporal layer above the kept ones)
+ volatile uint32_t vt_host_error_stage;
++// Failures, skipped inputs, clean restarts, first good outputs, last failing
++// codec, width, height and consecutive faults. No identifiers or payload.
++uint32_t hes_iris_recovery[8];
+ volatile int32_t vt_host_error_value;
+ volatile uint32_t vt_host_replies, vt_host_unknown, vt_host_last_unknown;
+ // The host's last diagnostic lines, a ring of 64 (the kernel's message buffer turns over too fast to keep them).
+@@ -380,6 +384,7 @@
+ };
+ 
+ struct Session {
++    HesIrisRecovery recovery{};
+     Session *next = nullptr;
+     Client *client = nullptr;
+     uint8_t uuid[16] = {};
+@@ -1409,7 +1414,7 @@
+ void answerFinish(Session *s) {
+     if (!s->finishWanted) return;
+     // Every given frame fed and some still inside the codec: drain it (once per dfin).
+-    if (s->pendingFrames && !s->draining && s->inputHead == s->inputTail && mach_absolute_time() < s->finishDeadline) {
++    if (s->pendingFrames && s->captureStreaming && !s->draining && s->inputHead == s->inputTail && mach_absolute_time() < s->finishDeadline) {
+         s->draining = true;
+         IOLockUnlock(s->lock);
+         const int r = decoderCommand(s, DecCmdStop);
+@@ -1498,6 +1503,7 @@
+ // frames out, for EvictDrainMs at most. In decode order (decodeOrder) nothing is kept back: at once.
+ bool evictNow(Session *s) {
+     if (!s->evict) return false;
++    if (s->recovery.retiring) return true; // never drain a failed firmware session
+     if (s->decodeOrder) return true;
+     if (!s->pendingFrames || s->inputHead != s->inputTail || !s->captureStreaming) return true;
+     if (!s->evictDrainUntil) {
+@@ -1515,6 +1521,7 @@
+     return mach_absolute_time() >= s->evictDrainUntil;
+ }
+ 
++void clearReplay(Session *s);
+ void workerMain(void *argument, wait_result_t) {
+     Session *s = static_cast<Session *>(argument);
+     bool idle = false;
+@@ -1601,6 +1608,10 @@
+                 handedOver = emitFrame(s, e.index, e.sec, e.bytesused);
+                 forgetFrame(s, e.sec);
+                 IOLockLock(s->lock);
++                if (s->recovery.faults) {
++                    s->recovery = {};
++                    __atomic_fetch_add(hes_iris_recovery + 3, 1u, __ATOMIC_RELAXED);
++                }
+                 if (s->pendingFrames) --s->pendingFrames;
+                 IOLockUnlock(s->lock);
+             } else if ((e.flags & BufFlagError) && isOutstanding(s, e.sec)) {
+@@ -1629,13 +1640,25 @@
+             // The device session is gone (the firmware failed it): let it go as when evicted, a new one at the next sync.
+             failed(70, 0);
+             IOLockLock(s->lock);
++            // Eviction may replay a saved GOP. A fatal codec error must
++            // never feed the same failed sample back to a new session.
++            uint64_t eighthSecond;
++            nanoseconds_to_absolutetime(125000000ULL, &eighthSecond);
++            s->recovery.failed(mach_absolute_time(), eighthSecond);
++            clearReplay(s);
++            __atomic_store_n(hes_iris_recovery + 4, s->codec, __ATOMIC_RELAXED);
++            __atomic_store_n(hes_iris_recovery + 5, s->width, __ATOMIC_RELAXED);
++            __atomic_store_n(hes_iris_recovery + 6, s->height, __ATOMIC_RELAXED);
++            __atomic_store_n(hes_iris_recovery + 7, s->recovery.faults, __ATOMIC_RELAXED);
++            __atomic_fetch_add(hes_iris_recovery, 1u, __ATOMIC_RELEASE);
+             s->evict = true;
+             IOLockUnlock(s->lock);
+         }
+     }
++    s->recovery.retiring = false;
+     s->workerRunning = false;
++    IOLockWakeup(s->lock, &s->workerRunning, false);
+     IOLockUnlock(s->lock);
+-    IOLockWakeup(s->lock, &s->workerRunning, false);
+     thread_terminate(current_thread());
+ }
+ 
+@@ -2388,8 +2411,8 @@
+         }
+     }
+     s->workerRunning = false;
++    IOLockWakeup(s->lock, &s->workerRunning, false);
+     IOLockUnlock(s->lock);
+-    IOLockWakeup(s->lock, &s->workerRunning, false);
+     thread_terminate(current_thread());
+ }
+ 
+@@ -2688,15 +2711,15 @@
+ }
+ 
+ void teardown(Session *s) {
++    IOLockLock(s->lock);
+     if (s->workerRunning) {
+-        IOLockLock(s->lock);
+         s->stopping = true;
+         IOLockWakeup(s->lock, &s->events, false);
+         IOLockWakeup(s->lock, &s->replied, false);
+         while (s->workerRunning) IOLockSleep(s->lock, &s->workerRunning, THREAD_UNINT);
+-        IOLockUnlock(s->lock);
+         s->stopping = false;
+     }
++    IOLockUnlock(s->lock);
+     closeDevice(s);
+     s->decodeOrder = false;
+     s->sentDemtCount = 0;
+@@ -2983,7 +3006,9 @@
+ 
+ void keepStartMessage(Session *s, const uint8_t *m, uint32_t n) {
+     if (s->startMessage == m) return;
++    IOLockLock(s->lock);
+     forgetStartMessage(s);
++    IOLockUnlock(s->lock);
+     if (!(s->startMessage = static_cast<uint8_t *>(IOMalloc(n)))) return;
+     memcpy(s->startMessage, m, n);
+     s->startSize = n;
+@@ -3088,6 +3113,7 @@
+     trace("vt configuration: codec %08x NAL bytes %u length %u temporal layers %u delivery limit %u",
+           d.codec, s->parameterSetsSize, s->nalLength, s->temporalLayers, s->deliveryLimitFps);
+     teardown(s);
++    if (fresh) { s->recovery = {}; s->resumeAfter = 0; }
+     s->lastInputAt = mach_absolute_time();
+     s->width = d.width;
+     s->height = d.height;
+@@ -3292,19 +3318,34 @@
+     Atom sbuf, sdat;
+     if (!param(m, n, cc(",sbf"), sbf) || !find(sbf.value, sbf.size, cc("sbuf"), sbuf) || !find(sbuf.body, sbuf.size, cc("sdat"), sdat))
+         return -12902;
+-    const bool sync = syncSample(s, sdat.body, sdat.body + sdat.size);
++    IOLockLock(s->lock);
++    const bool resync = s->resync, closed = s->idleClosed;
++    const bool recovering = resync && s->recovery.faults;
++    const bool canReplay = closed && s->replayable && s->replayCount;
++    const bool blocked = s->recovery.blocked(s->lastInputAt, resync);
++    IOLockUnlock(s->lock);
++    const bool sync = recovering && s->codec == cc("av01") ?
++        HesIrisRecovery::av1Key(sdat.body, sdat.size) : syncSample(s, sdat.body, sdat.body + sdat.size);
++    if (blocked || (recovering && !sync)) {
++        __atomic_fetch_add(hes_iris_recovery + 1, 1u, __ATOMIC_RELAXED);
++        handOverDropped(s, frame, false);
++        vt_host_frames_in = vt_host_frames_in + 1;
++        return 0;
++    }
+     // Its device session let go, or behind: nothing till a sync sample, which (re)starts the device session as the dsta did.
+     // A session let go with every frame since its last sync sample kept starts again at any frame, from those.
+-    if (s->resync) {
+-        if (!sync && !(s->idleClosed && s->replayable && s->replayCount)) {
++    if (resync) {
++        if (!sync && !canReplay) {
+             handOverDropped(s, frame, false);
+             vt_host_frames_in = vt_host_frames_in + 1;
+             return 0;
+         }
+-        if (s->idleClosed) {
++        if (closed) {
+             if (s->lastInputAt >= s->resumeAfter) resumeSession(s);
+-            if (!s->outputStreaming) {   // the device would not: a sync sample a second later tries again
++            IOLockLock(s->lock);
++            if (s->idleClosed || !s->outputStreaming || s->recovery.retiring) {
+                 s->idleClosed = s->resync = true;
++                IOLockUnlock(s->lock);
+                 if (s->lastInputAt >= s->resumeAfter) {
+                     uint64_t second;
+                     nanoseconds_to_absolutetime(1000000000ULL, &second);
+@@ -3314,17 +3355,24 @@
+                 vt_host_frames_in = vt_host_frames_in + 1;
+                 return 0;
+             }
+-            if (!sync) {
+-                IOLockLock(s->lock);
+-                replayInputs(s);
+-                IOLockUnlock(s->lock);
+-            }
+-            IOLog("vt %u again at %lld (%u replayed)\n", s->v4l2, frame,
+-                  sync ? 0 : s->replayCount);
+-        }
+-        s->resync = false;
+-    }
+-    if (!s->outputStreaming) return -12902;
++            if (recovering) __atomic_fetch_add(hes_iris_recovery + 2, 1u, __ATOMIC_RELAXED);
++            if (!sync) replayInputs(s);
++            const unsigned replayed = sync ? 0 : s->replayCount;
++            s->resync = false;
++            IOLockUnlock(s->lock);
++            IOLog("vt %u again at %lld (%u replayed)\n", s->v4l2, frame, replayed);
++        }
++    }
++    IOLockLock(s->lock);
++    const bool retired = s->idleClosed || s->recovery.retiring;
++    const bool streaming = !retired && s->outputStreaming;
++    IOLockUnlock(s->lock);
++    if (retired) {
++        handOverDropped(s, frame, false);
++        vt_host_frames_in = vt_host_frames_in + 1;
++        return 0;
++    }
++    if (!streaming) return -12902;
+     const uint32_t capacity = sdat.size + (s->nalLength < 4 ? sdat.size : 0) + (s->parametersSent ? 0 : s->parameterSetsSize) + 64;
+     uint8_t *bytes = static_cast<uint8_t *>(IOMalloc(capacity));
+     if (!bytes) return -12904;
+@@ -3372,6 +3420,16 @@
+         p += length;
+     }
+     IOLockLock(s->lock);
++    // A worker may have failed during conversion. Do not leave an input
++    // stranded after discardInputs, or repopulate the rejected GOP.
++    if (s->recovery.retiring || s->idleClosed || s->evict) {
++        IOLockUnlock(s->lock);
++        IOFree(bytes, capacity);
++        __atomic_fetch_add(hes_iris_recovery + 1, 1u, __ATOMIC_RELAXED);
++        handOverDropped(s, frame, false);
++        vt_host_frames_in = vt_host_frames_in + 1;
++        return 0;
++    }
+     const int64_t ptsUs = presentationUs(sbuf);
+     if (ptsUs >= 0 && s->lastInputUs != INT64_MIN) {
+         const int64_t step = ptsUs > s->lastInputUs ? ptsUs - s->lastInputUs : s->lastInputUs - ptsUs;
+@@ -3396,10 +3454,7 @@
+         uint64_t wait;
+         nanoseconds_to_absolutetime(uint64_t(ShedMs) * 1000000, &wait);
+         s->shedAfter = s->lastInputAt + wait;
+-        const unsigned kept = keptLayer(s), waiting = s->inputHead - s->inputTail;
+-        IOLockUnlock(s->lock);
+-        IOLog("vt %u behind (%u): keeps layers 0-%u\n", s->v4l2, waiting, kept);
+-        IOLockLock(s->lock);
++        // Enqueue under the same lock as the exit check above.
+     }
+     if (s->inputHead - s->inputTail >= MaxInputs) {
+         IOLockUnlock(s->lock);
+--- a/include/QcomIrisSession.h
++++ b/include/QcomIrisSession.h
+@@ -141,6 +141,7 @@
+     struct qcom_iris_internal internal[QcomIrisInternalMax];
+     struct {uint32_t picture_type; bool data_corrupt, overflow, no_output;} frame_info;
+     bool responded;                  /* a waited-for response arrived */
++    uint32_t waiting_command, waiting_port;
+     uint32_t last_error;
+     uint8_t packet[4096];            /* the session's command buffer (inst_hfi_gen2->packet) */
+ };
+--- a/src/IrisSession.c
++++ b/src/IrisSession.c
+@@ -838,6 +838,8 @@
+     int r = 0;
+     if (s->state != QcomIrisDeinit) {
+         s->responded = false;
++        s->waiting_command = HFI_CMD_CLOSE;
++        s->waiting_port = HFI_PORT_NONE;
+         r = command(s, HFI_CMD_CLOSE, HFI_HOST_FLAGS_RESPONSE_REQUIRED | HFI_HOST_FLAGS_INTR_REQUIRED | HFI_HOST_FLAGS_NON_DISCARDABLE,
+                     HFI_PORT_NONE, HFI_PAYLOAD_NONE, NULL, 0);
+         if (!r && !s->ops->wait(s->ops->context, s, HW_RESPONSE_TIMEOUT_MS)) r = -ETIMEDOUT_;
+@@ -1056,10 +1058,13 @@
+ {
+     if (input ? !input_streaming(s) : !output_streaming(s)) return -EINVAL_;
+     s->responded = false;
++    s->waiting_command = HFI_CMD_STOP;
++    s->waiting_port = port_of(s, input);
+     int r = command(s, HFI_CMD_STOP, HFI_HOST_FLAGS_RESPONSE_REQUIRED | HFI_HOST_FLAGS_INTR_REQUIRED | HFI_HOST_FLAGS_NON_DISCARDABLE,
+                     port_of(s, input), HFI_PAYLOAD_NONE, NULL, 0);
+     if (!r && !s->ops->wait(s->ops->context, s, HW_RESPONSE_TIMEOUT_MS)) r = -ETIMEDOUT_;
+     if (r) {
++        s->waiting_command = 0;
+         /* iris_kill_session */
+         command(s, HFI_CMD_CLOSE, HFI_HOST_FLAGS_RESPONSE_REQUIRED | HFI_HOST_FLAGS_INTR_REQUIRED | HFI_HOST_FLAGS_NON_DISCARDABLE,
+                 HFI_PORT_NONE, HFI_PAYLOAD_NONE, NULL, 0);
+@@ -1245,11 +1250,15 @@
+ {
+     switch (p->type) {
+     case HFI_CMD_CLOSE:
++        if (p->type != s->waiting_command || p->port != s->waiting_port) break;
++        s->waiting_command = 0;
+         if (!(p->flags & HFI_FW_FLAGS_SUCCESS)) s->state = QcomIrisError;
+         s->responded = true;
+         if (s->ops->signal) s->ops->signal(s->ops->context, s);
+         break;
+     case HFI_CMD_STOP:
++        if (p->type != s->waiting_command || p->port != s->waiting_port) break;
++        s->waiting_command = 0;
+         /* iris_hfi_gen2_handle_session_stop: the raw port pauses the CAPTURE side, the bitstream port the OUTPUT side */
+ #ifdef QCOM_IRIS_ENABLE_ENCODER
+         if (p->port == port_of(s, false)) change_sub_state(s, 0, QcomIrisSubOutputPause);

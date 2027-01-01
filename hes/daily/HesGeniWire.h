@@ -7,6 +7,7 @@
 #include <string.h>
 extern "C" {
 #include "GeniI2c.h"
+bool hes_gcc_update(uintptr_t,unsigned,unsigned,unsigned,unsigned *);
 }
 namespace hes {
 // Keep the entire MMIO descriptor on logical page boundaries in both VM
@@ -55,11 +56,11 @@ struct GeniWire {
             !GENI_TX_FIFO_WORDS(regs.read(GENI_TX_FIFO_STATUS)) &&
             !GENI_RX_FIFO_WORDS(regs.read(GENI_RX_FIFO_STATUS));
     }
-    bool prepare(uint8_t address,unsigned khz){
+    bool prepare(uint8_t address,unsigned khz,unsigned localDiv=0){
         ready=false;
-        if(!idle() || (khz!=400 && khz!=1000))return false;
+        if(!idle() || (khz!=400 && khz!=1000) || (localDiv && (khz!=400 || localDiv>11)))return false;
         // Non-hub GENI, 19.2 MHz XO. .117 geni_i2c_clk_map.
-        uint32_t div=khz==1000?0x11u:0x21u;
+        uint32_t div=localDiv?((localDiv<<4)|1u):(khz==1000?0x11u:0x21u);
         uint32_t counters=khz==1000?((2u<<20)|(8u<<10)|18u):((5u<<20)|(11u<<10)|22u);
         regs.write(GENI_CLK_CFG,div);
         regs.write(GENI_SCL_COUNTERS,counters);

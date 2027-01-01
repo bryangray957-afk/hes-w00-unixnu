@@ -18,7 +18,9 @@ static inline bool hes_dp_mode_safe(uint32_t w,uint32_t h,uint32_t ht,uint32_t v
         ht<=w || vt<=h || hfp>=ht-w || vfp>=vt-h ||
         hsw>ht-w-hfp || vsw>vt-h-vfp || !pclk || pclk>675000 ||
         mhz<23000 || mhz>241000) return false;
-    if (hes_dp_wide(w,pclk) && ((w|ht|hsw|pclk)&1u)) return false;
+    // Width counters are halved in the wide interface. The clock
+    // divider uses a rational M/N, so odd kHz is representable too.
+    if (hes_dp_wide(w,pclk) && ((w|ht|hsw)&1u)) return false;
     const uint64_t pixels=(uint64_t)ht*vt;
     return (uint64_t)pclk*1000000u/pixels==mhz;
 }

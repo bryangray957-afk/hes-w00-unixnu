@@ -3,6 +3,18 @@
 #include "HesBulkPages.h"
 #include "trb162.h"
 namespace hesusb {
+// Control setup has its own bounded microsecond poll count. Once the
+// configuration is live neither USB events nor short sleeps are clocks.
+struct ConfigTime {
+    uint64_t started=0;
+    unsigned base=0;
+    bool armed=false;
+    unsigned elapsed(unsigned tick,uint64_t now){
+        if(!armed){started=now;base=tick;armed=true;}
+        const uint64_t delta=now-started;
+        return delta>~0u-base?~0u:base+unsigned(delta);
+    }
+};
 // USB31 endpoint pair. Only the Type-C worker writes MMIO. A blocked
 // devfs caller owns no MMIO, wired pointer or stream lease.
 template<class IO> class BulkEngine {
@@ -10,7 +22,8 @@ template<class IO> class BulkEngine {
     uint8_t *payload;
     struct Direction {unsigned resource=0,token=0;} active[2]{};
     unsigned revision=0,stalls=0,checks=0;
-    bool allocated=false,enabled=false,online=false,drain=false;
+    bool allocated=false,enabled=false,online=false;
+    unsigned drain=0,ending=0;
     static constexpr unsigned flags=0xc12; // NORMAL | LST | IOC | ISP
     static constexpr unsigned buffer(unsigned i){return BulkPages::bus+i*HES_BULK_BLOCK;}
     static constexpr unsigned trb(unsigned i){
@@ -33,12 +46,14 @@ template<class IO> class BulkEngine {
         unsigned ep=i+2,cmd;
         // USB31 requires the no-IOC delay, even if CMDACT clears early.
         // Do not release DMA or submit again until all prior events drain.
-        if(!a.resource || !io.readCmd(ep,cmd) || (cmd&0x400) ||
-           !io.writeParam(ep,0,0) || !io.writeParam(ep,1,0) || !io.writeParam(ep,2,0) ||
-           !io.writeCmd(ep,0xc08|(a.resource<<16)) || !io.port.waitUs(1000) ||
+        const unsigned bit=1u<<i;
+        if((ending&bit) || !a.resource || !io.readCmd(ep,cmd) || (cmd&0x400) ||
+           !io.writeParam(ep,0,0) || !io.writeParam(ep,1,0) || !io.writeParam(ep,2,0))return false;
+        ending|=bit; // no replay of an ambiguous ENDTRANSFER on scope exit
+        if(!io.writeCmd(ep,0xc08|(a.resource<<16)) || !io.port.waitUs(1000) ||
            !io.readCmd(ep,cmd) || (cmd&0xf40f)!=8)return false;
         hes_bulk_finish(i,a.token,nullptr,0);
-        a={};drain=true;
+        a={};drain|=bit;ending&=~bit;
         return true;
     }
     bool start(unsigned i,unsigned token){
@@ -114,14 +129,23 @@ public:
     // Called only at an empty ring. A just-ended request may still have a
     // completion in this batch, but may never complete a later user call.
     bool poll(){
-        drain=false;
         if(!online)return true;
+        // Recheck the ring after the no-IOC delay. A completion can arrive
+        // between the caller's empty sample and acquiring the next token.
+        if(drain){
+            io.sync();
+            if(!io.current())return false;
+            if(io.port.pending())return true;
+            drain=0;
+        }
+        bool ok=true;
         for(unsigned i=0;i<2;i++){
             auto &d=active[i];
-            if(d.token){
-                if(!hes_bulk_current(i,d.token))return end(i);
-                continue;
-            }
+            if(d.token && !hes_bulk_current(i,d.token) && !end(i))ok=false;
+        }
+        if(!ok || drain)return ok;
+        for(unsigned i=0;i<2;i++){
+            if(active[i].token)continue;
             unsigned token=hes_bulk_claim(i,payload+i*HES_BULK_BLOCK);
             if(token && !start(i,token))return false;
         }
@@ -132,7 +156,7 @@ public:
         if((w&1) || ep<2 || ep>3 || ((w>>6)&15)!=1 || (w&0x1000))return false;
         unsigned i=ep-2;
         auto &d=active[i];
-        if(!d.token)return drain;
+        if(!d.token)return (drain&(1u<<i))!=0;
         auto &t=io.transfer.bulk[i];
         if(!enabled || !online || !io.current() || __atomic_load_n(&t.ctrl,__ATOMIC_ACQUIRE)!=flags ||
            t.lo!=buffer(i) || t.hi)return false;

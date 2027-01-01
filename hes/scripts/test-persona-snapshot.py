@@ -5,7 +5,7 @@ root=Path(__file__).resolve().parents[2]
 bsd=root/'upstream/out/hes/macos-27.3-26C5035r/hes_macos/tree/.cache/xnu-work/bsd'
 source=(bsd/'dev/arm/systemcalls.c').read_text()
 start=source.index('struct hes_events {')
-queue=source[start:source.index('extern void hes_early_line',start)]
+queue=source[start:source.index('\n}',source.index('\nhes_take(char *',start))+2]+'\n'
 source=(bsd/'kern/kern_sysctl.c').read_text()
 start=source.index('static uint64_t osvariant_status =')
 handler=source[start:source.index('SYSCTL_PROC(_kern, OID_AUTO, osvariant_status',start)]
@@ -16,6 +16,7 @@ mock=r'''
 #include <errno.h>
 #include <string.h>
 #define STATIC static
+static bool ml_set_interrupts_enabled(bool on){return !on;}
 #define proc_getpid(p) ((p)->pid)
 #define reset_debug_syscall_rejection_mode() ((void)0)
 struct proc { int pid; const char *p_comm; };

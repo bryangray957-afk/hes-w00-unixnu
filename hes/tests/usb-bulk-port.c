@@ -28,6 +28,10 @@ int main(void){
     assert(pipe_open(0,0,0,NULL)==EPERM);caller=501;
     assert(pipe_open(0,0,0,NULL)==0);
     assert(pipe_open(0,0,0,NULL)==EBUSY);
+    fakeMs=1;
+    struct task test={0};
+    transaction(&test);assert(test.rc==ETIMEDOUT && fakeMs==31109);
+    fakeMs=0;
     struct uio u={blocks[0],500,1,0};
     assert(pipe_write(0,&u,0)==EINVAL);u.length=HES_BULK_BLOCK;
     assert(pipe_write(0,&u,IO_NDELAY)==EWOULDBLOCK);
@@ -69,6 +73,17 @@ int main(void){
             assert(!pipe_close(0,0,0,NULL) && !pipe_open(0,0,0,NULL));
         }
     }
+    assert(!pipe_open(0,0,0,NULL));
+    struct task closing={0};
+    pthread_t worker;
+    assert(!pthread_create(&worker,NULL,transaction,&closing));
+    const unsigned oldToken=claim(0,blocks[0]);
+    assert(!pipe_close(0,0,0,NULL));
+    assert(!pthread_join(worker,NULL) && closing.rc==ENXIO);
+    assert(pipe_open(0,0,0,NULL)==EBUSY && !hes_bulk_current(0,oldToken));
+    hes_bulk_finish(0,oldToken+1,NULL,0);assert(pipe_open(0,0,0,NULL)==EBUSY);
+    hes_bulk_finish(0,oldToken,NULL,0);assert(!pipe_open(0,0,0,NULL));
+    assert(!pipe_close(0,0,0,NULL));
     hes_bulk_online(0);assert(logs==4);
     puts("HES USB devfs full duplex, permission, removal, stale handle, interrupted user I/O and zeroing OK");
 }

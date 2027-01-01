@@ -126,7 +126,8 @@ struct BattWorkerCtx {
     QcomGlinkChannel *ch;
     uint8_t *storage;
     bool up,waiting,announced,restarted;
-    uint64_t opened;
+    uint64_t opened,helloAt;
+    unsigned helloDelay;
     int presenceRc,queryRc;
     unsigned cursor;
     hes::battery::Sample sample;
@@ -178,8 +179,11 @@ struct BattWorkerCtx {
         if(alt.bytes && qcom_glink_send(&glink,ch,alt.packet,alt.bytes)==QcomGlinkOk)
             alt.sent(now);
         port.tick(now,hesdp::Alt::connected(alt.mode));
-        if(port.bytes && qcom_glink_send(&glink,ch,port.packet,port.bytes)==QcomGlinkOk)
-            port.sent();
+        if(port.bytes){
+            const int rc=qcom_glink_send(&glink,ch,port.packet,port.bytes);
+            if(rc==QcomGlinkOk)port.sent();
+            else port.queueRc=unsigned(rc);
+        }
         reportPort();
     }
 #endif
@@ -206,6 +210,8 @@ void onSoccpState(void *ctx,QcomGlinkChannel *,int up){
 #endif
     c->restarted=true;
     c->opened=nowMs();
+    c->helloAt=c->opened+250;
+    c->helloDelay=25;
     c->presenceRc=c->queryRc=-1;
     c->cursor=hes::battery::Queries;
     c->sample={};
@@ -379,16 +385,21 @@ void monitor(BattWorkerCtx *c){
             IOSleep(now-start<5000?20:250);
             continue;
         }
-        if(!c->announced && now-c->opened<1500){
-            // Let both endpoints publish their receive buffers. A successful
-            // link presence announcement must never repeat on this session.
-            if(now-c->opened>=250){
+        if(!c->announced){
+            // GLINK Again means the presence packet was never queued. A
+            // late remote intent must not strand QBG for this whole boot.
+            // After the initial grace period UCSI and GET keep progressing.
+            if(now>=c->helloAt && !c->waiting){
                 const LinkUp hello{};
                 c->presenceRc=qcom_glink_send(&c->glink,c->ch,&hello,sizeof hello);
                 c->announced=c->presenceRc==QcomGlinkOk;
+                if(c->presenceRc==QcomGlinkAgain){
+                    c->helloAt=now+c->helloDelay;
+                    c->helloDelay=c->helloDelay<1000?c->helloDelay*2:2000;
+                }else c->helloAt=UINT64_MAX;
+                if(c->announced && !scanning && !svc)due=now;
             }
-            IOSleep(25);
-            continue;
+            if(now-c->opened<1500){IOSleep(25);continue;}
         }
 #ifdef HES_TYPEC
         if(discard && (!scanning || !c->waiting || now>=deadline)){
@@ -411,7 +422,14 @@ void monitor(BattWorkerCtx *c){
                 c->waiting=false;
                 c->cursor++;
             }
-            if(c->cursor>=FgState && (c->sample.ready() || now<reportAt))c->cursor=Queries;
+            bool skipDetails=now<reportAt;
+#ifdef HES_HONOR_QBG
+            // FG state is also part of the registration predicate. A
+            // missed property must not turn log throttling into a 30 s
+            // registration delay on the next otherwise healthy scan.
+            if(!svc && !startup.attempted)skipDetails=false;
+#endif
+            if(c->cursor>=FgState && (c->sample.ready() || skipDetails))c->cursor=Queries;
             if(activeQuery!=c->cursor){
                 activeQuery=c->cursor;
                 deadline=now+500;
@@ -492,8 +510,12 @@ void monitor(BattWorkerCtx *c){
                     svc=OSTypeAlloc(AppleSmartBattery);
                     if(!svc || !svc->init() || !svc->attach(IOService::getPlatform())){
                         if(svc)svc->release();
-                        logBat(-5,0,0);
-                        return;
+                        svc=nullptr;
+                        if(now>=reportAt){logBat(-5,0,0);reportAt=now+30000;}
+                        // The same monitor also services Type-C. Keep it
+                        // running while the power-source provider is late.
+                        due=now+3000;
+                        continue;
                     }
                 }
                 if(refresh.publish(s,now,dark))svc->publish(s);

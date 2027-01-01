@@ -1,6 +1,6 @@
 struct DataController:StreamMock {
     uint64_t active=0,address[64]{};
-    unsigned which[64]{},status=0,reads=0,writes=0,syncs=0,order=0;
+    unsigned which[64]{},status=0,reads=0,writes=0,syncs=0,order=0,residualMode=0;
     bool timeout=false;
     void wr(unsigned a,unsigned v){
         if(a<0x21000 || a>=0x21a00 || (a&255)!=4){Mock::wr(a,v);return;}
@@ -51,6 +51,10 @@ struct DataController:StreamMock {
         e[4]=bad==4;
         c[8]=0x21|((id^(bad==5))<<24);
         c[9]=status<<24;
+        if(residualMode && c[3]){
+            if(residualMode!=15)c[8]|=residualMode==13?0x4000u:0x2000u;
+            c[11]=residualMode==12?__builtin_bswap32(4096u):residualMode==14?0:c[3];
+        }
         if(bad==6)c[11]=1;
         reg[(b+132)/4]=(rd(b+132)+32)&511;
         reg[(b+192)/4]=1;reg[8]|=CanoeMcq::event;

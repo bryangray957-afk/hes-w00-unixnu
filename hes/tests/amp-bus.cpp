@@ -5,6 +5,7 @@
 #include <vector>
 #include <initializer_list>
 #include "HesFs.h"
+#include "HesAudioRecovery.h"
 #include "GeniI2c.h"
 constexpr uintptr_t kGcc=0x100000,kTlmm=0xf100000,engine=0x990000;
 constexpr uintptr_t sdz=kTlmm+173*4096,sda=kTlmm+72*4096,scl=kTlmm+73*4096;
@@ -28,7 +29,7 @@ static void hes_record(const char *){}
 static bool mapRegion(uintptr_t base,unsigned,Region &r){
     assert(base==engine || base==sdz || base==sda || base==scl ||
            base==kGcc+0x52000 || base==kGcc+0x23000 || base==kGcc+0x17000);
-    r.va=base;return true;
+    assert(!r.va);r.va=base;return true;
 }
 static uint32_t rd32(uintptr_t base,unsigned off){
     auto &r=sim.reg;
@@ -104,8 +105,55 @@ static void wr32(uintptr_t base,unsigned off,uint32_t v){
 }
 static uint32_t geniRd(void *ctx,unsigned off){return rd32(uintptr_t(ctx),off);}
 static void geniWr(void *ctx,unsigned off,unsigned v){wr32(uintptr_t(ctx),off,v);}
+extern "C" bool hes_gcc_update(uintptr_t va,unsigned off,unsigned mask,unsigned value,unsigned *added){
+    assert(!added && off==8 && va==kGcc+0x52000 && mask==value);
+    unsigned old=rd32(va,off);
+    if(old==~0u)return false;
+    if((old&mask)!=value)wr32(va,off,old|value);
+    return (rd32(va,off)&mask)==value;
+}
 #include "HesAmpBus.inc"
 int main(){
+    hes::pcm::Launch launch{};
+    for(unsigned i=0;i<4;i++){
+        assert(launch.claim() && !launch.claim());
+        launch.release(); // failed allocation / late GLINK
+    }
+    assert(launch.claim());
+    launch.commit();launch.release();
+    assert(!launch.claim());
+    for(unsigned failures=0;failures<=5;++failures){
+        unsigned attempts=0,ms=0;
+        bool up=hes::pcm::publish([&](){
+            ++attempts;
+            return attempts>failures?1:attempts%2?-1:-2;
+        },[&](unsigned delay){ms+=delay;});
+        assert(up==(failures<4) && attempts==(up?failures+1:4));
+        assert(ms<=1300);
+    }
+    assert(!hes::pcm::publish([](){return -3;},[](unsigned){assert(false);}));
+    for(Test t:{Good,BusActive,NoReply,Data,Timeout,WrongChip,Unknown,Stuck}){
+        sim={};sim.test=t;
+        auto &r=sim.reg;
+        r[engine+GENI_FW_REVISION]=GENI_PROTO_I2C<<8;
+        r[sda+4]=r[scl+4]=1;r[sdz]=0x2000;
+        for(auto &chip:sim.chip)chip[3]=0x5500;
+        if(t==BusActive)r[engine+GENI_STATUS]=GENI_M_CMD_ACTIVE;
+        if(t==WrongChip)sim.chip[0][3]=0x5400;
+        AudioCtx a{};AmpBus bus{&a};fs19::Pair<AmpBus> pair{bus};
+        unsigned failures=0;
+        bool ok=bus.coldStart(pair,[](){return true;},[&](bool opened,unsigned,unsigned){
+            ++failures;
+            assert(!sim.writes && !pair.playing && !(r[sdz+4]&2));
+            if(t==NoReply || t==BusActive){
+                assert(opened==(t==NoReply));
+                sim.test=Good;r[engine+GENI_STATUS]=0;
+            }
+        });
+        const bool ready=t==Good || t==BusActive || t==NoReply;
+        assert(ok==ready && failures==(t==Good?0u:1u));
+        if(ok)pair.abort();
+    }
     unsigned cases=0;
     for(unsigned ext:{0u,1u<<11})for(unsigned k=0;k<=Unreadable;k++){
         ++cases;

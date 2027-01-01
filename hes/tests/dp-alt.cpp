@@ -89,12 +89,18 @@ int main(int argc,char **argv){
         assert(Alt::lanes(s.dp())==((p&1u)?4u:2u) && Alt::flipped(s.dp()));
         s.cc.publish(Role::PowerOnly);
         assert(s.current()==route); // no needless reset when UCSI catches up
+        s.cc.expires=3500;s.cc.expire(3500);
+        assert(s.current()==route && Alt::connected(s.dp()));
+        s.cc.publish(Role::PowerOnly);assert(s.current()==route);
         s.alt(1,p,1,192);assert(s.current()==route && Alt::irq(s.dp()));
         s.alt(0,p,1,0);assert(!Alt::connected(s.dp()));
         s.cc.publish(Role::Detached);assert(!s.dp());
         s.alt(0,p,0,64);assert(!s.dp()); // defer until attach is confirmed
         s.cc.publish(Role::Host);assert(Alt::connected(s.dp()));
-        s.cc.publish(Role::Unknown);assert(!s.dp()); // expired lease
+        s.cc.publish(Role::Unknown);
+        assert(Alt::connected(s.dp()) && roleOf(s.current())==Role::Display);
+        s.cc.publish(Role::Host);assert(Alt::connected(s.dp()));
+        s.cc.publish(Role::Unknown);s.a.reset();assert(!s.dp()); // GLINK down
         s.cc.publish(Role::Host);assert(!s.dp());
     }
     {Port s;

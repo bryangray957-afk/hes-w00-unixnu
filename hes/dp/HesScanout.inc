@@ -240,6 +240,7 @@ extern "C" int iceland_dpout_register(void *ctx,hesdp::Prepare prepare,hesdp::No
         if(o.pages)IOFree(o.pages,bytes);
         if(o.lock)IOLockFree(o.lock);
         o.pages=nullptr;o.lock=nullptr;
+        o.ctx=nullptr;o.prepare=nullptr;o.notify=nullptr;
         __atomic_store_n(&o.registered,0u,__ATOMIC_RELEASE);
         return -1;
     }

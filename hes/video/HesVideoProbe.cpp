@@ -405,26 +405,34 @@ int loadFirmwareImage() {
 #endif
     QcomMdtImage *image = IOMallocType(QcomMdtImage);
     IOBufferMemoryDescriptor *meta = nullptr;
+    bool prepared = false;
     Window region = {};
     rc = image ? (qcom_mdt_parse(image, size, fileRead, file) ? -EINVAL : 0) : -ENOMEM;
-    if (!rc && qcom_mdt_span(image) > kCarveoutSize) rc = -EINVAL;
+    if (!rc && (!qcom_mdt_span(image) || qcom_mdt_span(image) > kCarveoutSize)) rc = -EINVAL;
     const uint64_t bytes = rc ? 0 : qcom_mdt_metadata_size(image);
+    if (!rc && (!bytes || bytes > size)) rc = -EINVAL;
     if (!rc) {
         meta = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
             kernel_task,
             static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
             bytes, 0xfffffffffffff000ULL);
-        if (!meta || meta->prepare() != kIOReturnSuccess) rc = -ENOMEM;
+        prepared = meta && meta->prepare() == kIOReturnSuccess;
+        if (!prepared) rc = -ENOMEM;
     }
     if (!rc) {
         uint8_t *va = static_cast<uint8_t *>(meta->getBytesNoCopy());
-        if (qcom_mdt_metadata(image, fileRead, file, va, bytes)) rc = -EIO;
+        if (!va || qcom_mdt_metadata(image, fileRead, file, va, bytes)) rc = -EIO;
         else cleanToPoc(va, bytes);
     }
     ScmResult sr = {};
+    uint64_t metaPhys = 0;
     if (!rc) {
         IOByteCount segLen = 0;
-        const uint64_t metaPhys = meta->getPhysicalSegment(0, &segLen, kIOMemoryMapperNone);
+        metaPhys = meta->getPhysicalSegment(0, &segLen, kIOMemoryMapperNone);
+        if (!metaPhys || (metaPhys & 4095u) || segLen < bytes || metaPhys > UINT64_MAX - bytes)
+            rc = -EIO;
+    }
+    if (!rc) {
         sr = scm(QCOM_SCM_SVC_PIL, QCOM_SCM_PAS_INIT_IMAGE, 2, QCOM_IRIS_PAS_ID, metaPhys, 0, 0, 1);
         if (!scmOk(sr)) {
             hes_video_log("[video] PAS_INIT_IMAGE failed x0=%lld x1=0x%llx\n",
@@ -432,6 +440,7 @@ int loadFirmwareImage() {
             rc = -EIO;
         }
     }
+    const bool initialized = !rc;
     if (!rc && image->relocatable) {
         sr = scm(QCOM_SCM_SVC_PIL, QCOM_SCM_PAS_MEM_SETUP, 3, QCOM_IRIS_PAS_ID,
                  kCarveout, qcom_mdt_span(image), 0);
@@ -442,7 +451,6 @@ int loadFirmwareImage() {
             rc = -EIO;
         }
     }
-    const bool initialized = !rc;
     if (!rc) {
         if (!mapWindow(region, kCarveout, kCarveoutSize, kIOMapWriteCombineCache)) rc = -ENOMEM;
     }
@@ -494,13 +502,12 @@ int loadFirmwareImage() {
                 rc = -EIO;
             }
         }
-        if (rc) {
-            scm(QCOM_SCM_SVC_PIL, QCOM_SCM_PAS_SHUTDOWN, 1, QCOM_IRIS_PAS_ID, 0, 0, 0);
-        }
-    } else if (initialized) {
+    }
+    if (rc && initialized) {
         scm(QCOM_SCM_SVC_PIL, QCOM_SCM_PAS_SHUTDOWN, 1, QCOM_IRIS_PAS_ID, 0, 0, 0);
     }
-    if (meta) { meta->complete(); meta->release(); }
+    if (prepared) meta->complete();
+    if (meta) meta->release();
     if (image) IOFreeType(image, QcomMdtImage);
 #ifndef HES_VIDEO_BOOT_BYTES
     sheng_fw_close(file);
@@ -538,7 +545,15 @@ void enableIrq(void *) { irqDepth(-1); }
 void disableIrq(void *) { irqDepth(1); }
 
 void primary(void *) {
-    irqDepth(1);
+    // spi_attach enables the line before returning. A level interrupt
+    // between attach and the initial mask must physically mask the line
+    // even though the core already owns the initial disable reference.
+    const IOInterruptState state = IOSimpleLockLockDisableInterrupt(v.irqLock);
+    armcpu_spi_mask(kIntid, true);
+    const bool first = v.irqDepth == 0;
+    if (first) v.irqDepth = 1;
+    IOSimpleLockUnlockEnableInterrupt(v.irqLock, state);
+    if (!first) return;
     native_video_stats[3] = native_video_stats[3] + 1;
     __atomic_store_n(&v.irqPending, 1u, __ATOMIC_RELEASE);
     thread_wakeup((event_t)&v.irqPending);
@@ -610,7 +625,9 @@ void irqThread(void *, wait_result_t) {
             clear_wait(current_thread(), THREAD_AWAKENED);
         } else {
             thread_block(THREAD_CONTINUE_NULL);
-            __atomic_store_n(&v.irqPending, 0u, __ATOMIC_RELEASE);
+            // Recheck the token, including spurious wakeups. Processing
+            // without a token would consume the suspend mask reference.
+            continue;
         }
         IOLockLock(v.lock);
         const bool enable = qcom_iris_core_thread(&v.core);
@@ -811,7 +828,10 @@ bool start() {
         fail(StInterrupt, -EIO);
         return false;
     }
-    armcpu_spi_mask(kIntid, true);
+    if (armcpu_spi_mask(kIntid, true)) {
+        fail(StInterrupt, -EIO);
+        return false;
+    }
     native_video_stats[0] = StInterrupt;
 
     thread_t thread = nullptr;
@@ -938,7 +958,11 @@ int QcomIrisDeviceSend(const void *message, uint32_t size) { return qcom_iris_co
 bool QcomIrisDeviceWait(struct qcom_iris_session *s, unsigned ms) {
     uint64_t deadline;
     clock_interval_to_deadline(ms, kMillisecondScale, &deadline);
-    while (!s->responded && s->state != QcomIrisError && mach_absolute_time() < deadline) {
+    // CLOSE is also sent for a failed session. Its pre-existing error is
+    // not a CLOSE acknowledgement. Keep the session and internal buffers
+    // alive through the response, without spinning on the interrupt CPU.
+    const bool closingAfterError = s->state == QcomIrisError;
+    while (!s->responded && (closingAfterError || s->state != QcomIrisError) && mach_absolute_time() < deadline) {
         IOLockSleepDeadline(v.lock, s, deadline, THREAD_UNINT);
     }
     return s->responded;

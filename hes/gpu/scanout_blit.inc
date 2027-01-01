@@ -176,8 +176,13 @@ extern "C" bool hes_gpu_copy(IOMemoryDescriptor *source,bool half,unsigned slot,
         const auto bits=g.output_bits;
         IOLockUnlock(g.lock);
         const auto rc=hesblit::prepareSource(source,half?hesblit::bytes16:hesblit::bytes8,bits,&pin);
-        if(rc)return engine.failed(4,rc);
         IOLockLock(g.lock);
+        if(rc){
+            engine.failed(4,rc);
+            IOLockUnlock(g.lock);
+            NativeAdrenoMemory::discardImport(&pin);
+            return false;
+        }
     }
     const bool ok=engine.copy(source,half,slot,result,in,pin,old,*pending);
     IOLockUnlock(g.lock);

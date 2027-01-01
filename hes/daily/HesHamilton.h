@@ -79,6 +79,32 @@ inline bool hamiltonTags(const uint8_t *nvm,unsigned n,HamiltonTags &tags){
     tags=parsed;
     return true;
 }
+// Exact HES DT selection, matching HnAdjustTags in the .117 HAL. Verify
+// the whole overlay against the input before changing any byte. The
+// temporary upload buffer is separate from the user's persistent seed.
+struct HamiltonRfByte {uint16_t pos;uint8_t before,after;};
+template<unsigned N>
+inline unsigned hamiltonRf(uint8_t *nvm,unsigned n,const HamiltonRfByte (&edits)[N]){
+    HamiltonTags tags{};
+    if(N!=252 || n!=10140 || !hamiltonTags(nvm,n,tags) ||
+       tags.board!=92 || tags.uart!=147 || tags.sleep!=291)return 0;
+    constexpr struct Range {unsigned id,pos,len;} ranges[]={
+        {36,519,60},{83,1930,15},{87,2237,160},{217,6456,80},{220,6704,228}};
+    for(auto &r:ranges){
+        const uint8_t *p=nvm+r.pos-12;
+        if((p[0]+(unsigned(p[1])<<8))!=r.id || (p[2]+(unsigned(p[3])<<8))!=r.len)return 0;
+    }
+    unsigned changed=0;
+    for(const auto &e:edits){
+        bool safe=false;
+        for(auto &r:ranges)if(e.pos>=r.pos && e.pos<r.pos+r.len)safe=true;
+        if(!safe || nvm[e.pos]!=e.before)return 0;
+        changed+=e.before!=e.after;
+    }
+    if(changed!=243)return 0;
+    for(const auto &e:edits)nvm[e.pos]=e.after;
+    return changed;
+}
 // HES .117 PatchDLManager::UpdateNewNvmFormat, UART without in-band
 // sleep. Both fields live at header + 0x0d. The old offset in tag 27
 // controls a different feature and must retain the factory value.

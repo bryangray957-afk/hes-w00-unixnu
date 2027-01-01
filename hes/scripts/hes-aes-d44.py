@@ -19,9 +19,9 @@ reference=root/'private/d29-work/kernel.macho'
 if not reference.exists():reference=root/'private/d104-work/kernel.macho'
 if not reference.exists():
  # Older builds may have been pruned. Use the same pinned input as prelink.
- reference=root/'private/d12-work/mac17j'
+ reference=Path(os.environ.get('HES_KERNELCACHE',root/'private/d12-work/mac17j'))
 b=reference.read_bytes()
-if reference.name == 'mac17j':
+if reference == Path(os.environ.get('HES_KERNELCACHE',root/'private/d12-work/mac17j')):
  import hashlib
  if hashlib.sha256(b).hexdigest() != 'd1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9':
   raise ValueError('unexpected mac17j prelink input')

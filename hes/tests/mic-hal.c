@@ -62,6 +62,14 @@ int main(void){
     assert(!DoIOOperation(NULL,kDevice,kInStream,3,op,64,&info,output,NULL) && output[0]==0);
     for(unsigned i=0;i<200 && !atomic_load(&gEpoch);i++)usleep(1000);
     assert(atomic_load(&gEpoch)==2);
+    // Kernel revokes AMIC during blanking without stopping the IO client.
+    hes_mic_reset(&memory,0);
+    output[0]=1;
+    assert(!DoIOOperation(NULL,kDevice,kInStream,3,op,64,&info,output,NULL) && !output[0]);
+    for(unsigned i=0;i<200 && !atomic_load(&gEpoch);i++)usleep(1000);
+    assert(atomic_load(&gEpoch)==3 && started==3);
+    assert(hes_mic_publish(&memory,3,info.mInputTime.mHostTime,signal,64));
+    assert(!DoIOOperation(NULL,kDevice,kInStream,3,op,64,&info,output,NULL) && output[0]>0);
     UInt32 off=0;
     AudioObjectPropertyAddress a={kAudioStreamPropertyIsActive,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
     assert(!SetPropertyData(NULL,kInStream,0,&a,0,NULL,4,&off));

@@ -13,7 +13,10 @@ struct Qmp {
     Page phy,domain,gcc,orientation;
     unsigned error=0,detail=0;
     bool reverse=false;
-    unsigned idleParent=0;
+    bool trained=false;
+    // .117 gcc-canoe.ko: 0 is the live PIPE clock, 2 is bi_tcxo.
+    // The inherited live parent is not an idle parent after PCS shutdown.
+    static constexpr unsigned idleParent=2;
     static constexpr unsigned select=0x808/4,ssPresent=0x830/4;
     static constexpr unsigned pwr=0x1e40/4,sw=0x1e00/4,pcs=0x1e14/4,start=0x1e44/4;
     bool fail(Failure why,unsigned off=0){
@@ -130,7 +133,7 @@ struct Qmp {
         // switching its parent. Keep AUX and the common clocks for DP.
         if(!pipeVote(b,false))return false;
         if(!set(b,gcc+29,3,idleParent))return fail(Clock,8);
-        b.ss=false;b.comboOwned=false;b.phySuspended=true;
+        b.ss=false;b.comboOwned=false;b.phySuspended=true;trained=false;
         return (b.laneReady() && b.idle()) || fail(Restore,9);
     }
     bool stop(Stock243 &b){
@@ -146,7 +149,7 @@ struct Qmp {
         if(b.comboOwned && !set(b,phy,3,1))return fail(Restore);
         if(!set(b,phy+2,1,0))return fail(Restore);
         b.comboOwned=false;
-        b.ss=false;
+        b.ss=false;trained=false;
         return pipe(b,false) && b.laneReady();
     }
     // .117 phy-msm-ssusb-qmp::msm_ssphy_qmp_init (combo, no DP owner).
@@ -201,6 +204,7 @@ struct Qmp {
         b.ss=true;reverse=pin;
         if(!set(b,b.d+176,(1u<<18)|(1u<<27),1u<<27) || !b.laneReady())
             return fail(Session);
+        trained=b.parked;
         return true;
     }
     // The HS and SS suspend policies can still be latched from firmware
@@ -257,7 +261,7 @@ struct Qmp {
         if(!wantSS)return true;
         if((phy[0]&2) || (domain[0]&1) || (domain[2]&1))return fail(Ownership);
         const unsigned saved=gcc[29]&3;
-        idleParent=saved;
+        if(saved!=0 && saved!=idleParent)return fail(Clock,12);
         if(train(b,pin))return true;
         // Never execute cold rollback against a still-gated bank.
         if(b.phySuspended)return false;

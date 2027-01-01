@@ -80,7 +80,7 @@ struct Reset178 {
             // Accept only the two observed halted profiles, with stable readback.
             if(ctlRaw!=0 && ctlRaw!=0x00f00000u)check(14,ctlRaw);
             else check(14,ctlRaw,usb.first[1]);
-            if(clocked)check(15,statusRaw&~0x003fffffu,1u<<22);
+            if(clocked)check(15,Preflight172::clockStatus(statusRaw),1u<<22);
             else check(15,bus?statusRaw:Preflight172::stoppedStatus(statusRaw),0x420004);
             // The stock driver can leave INTMASK set on an empty ring.
             // Accept only the identical disabled size read in preflight.
@@ -94,7 +94,7 @@ struct Reset178 {
             const uint32_t word=d[off/4];
             // Once SPEED changes and the session is withdrawn, DSTS
             // follows the link. Preserve DEVCTRLHLT and all upper bits.
-            return clocked && off==0x70c && word!=~0u ? word&~0x003fffffu : word;
+            return clocked && off==0x70c ? Preflight172::clockStatus(word) : word;
         };
         if(!safe(true))return;
         usb.sample(read,false);
@@ -169,26 +169,42 @@ struct Reset178 {
             // halted controller first. A command may complete on its own
             // as the clock returns, but may never be replaced or rearmed.
             uint32_t commands[]={usb.first[5],usb.first[6],bulk->out,bulk->in};
+            unsigned why=0;
             auto held=[&](){
                 sync();
-                if(!boot->powered() || gr[515]!=0x40 || gr[771]!=0x20003 ||
-                   cb[0]!=0xe0 || cb[22]!=0x400 || (cb[8]|cb[9]|cb[10]|cb[11]) ||
-                   d[449]!=usb.first[1] || (d[451]&~0x003fffffu)!=(1u<<22) ||
-                   d[450] || d[456] || d[256]!=usb.first[7] || d[257]!=usb.first[8] ||
-                   d[258]!=usb.first[9] || d[259] || (d[128]&0x80000040u) ||
-                   (d[176]&0x80020000u) || (d[68]&~1u)!=0x102004 ||
-                   (d[448]&~7u)!=(usb.first[0]&~7u) ||
+                // Keep a reason for the very observation that stopped
+                // the handoff. Do not re-read a lost or gated controller.
+                why=0x901;
+                if(!boot->powered())return false;
+                why=0x902;
+                if(gr[515]!=0x40 || gr[771]!=0x20003 || cb[0]!=0xe0 ||
+                   cb[22]!=0x400 || (cb[8]|cb[9]|cb[10]|cb[11]))return false;
+                why=0x903;
+                if(d[449]!=usb.first[1])return false;
+                why=0x904;
+                if(Preflight172::clockStatus(d[451])!=(1u<<22))return false;
+                why=0x905;
+                if(d[450] || d[456])return false;
+                why=0x906;
+                if(d[256]!=usb.first[7] || d[257]!=usb.first[8] ||
+                   d[258]!=usb.first[9] || d[259])return false;
+                why=0x907;
+                if((d[128]&0x80000040u) || (d[176]&0x80020000u))return false;
+                why=0x908;
+                if((d[68]&~1u)!=0x102004 || (d[448]&~7u)!=(usb.first[0]&~7u) ||
                    (boot->q[0x810/4]&0x10100000u)!=0x10000000u)return false;
                 for(unsigned ep=0;ep<4;ep++){
                     unsigned now=d[515+4*ep];
                     if(now==commands[ep])continue;
+                    why=0x910+ep;
                     if(!(commands[ep]&0x400u) || (now&0x400u))return false;
                     commands[ep]=now;
                 }
+                why=0;
                 return true;
             };
             stage=8;
-            if(!boot->startStopped(repeater,true,held))return;
+            if(!boot->startStopped(repeater,true,held,why))return;
             clocked=true;
             stage=9;
             if(!safe(false) || !held())return;

@@ -1,6 +1,6 @@
 """Compare a packaged HES fileset with the same-build upstream macOS profile."""
 from pathlib import Path
-import json, sys
+import json, os, sys
 from hes_prelink import selected_roots
 base = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(base/'upstream/kits/XnuPrelink'))
@@ -10,7 +10,7 @@ from fileset_emit import dependency_closure, prelink_info
 roots = selected_roots()
 excluded = {r[1:] for r in roots if r.startswith('!')}
 required = {r for r in roots if not r.startswith('!')}
-source = Image((base/'private/d12-work/mac17j').read_bytes())
+source = Image((Path(os.environ.get('HES_KERNELCACHE',base/'private/d12-work/mac17j'))).read_bytes())
 expected = dependency_closure(source, roots)
 image = Image(Path(sys.argv[1]).read_bytes())
 present = {e['CFBundleIdentifier'] for e in prelink_info(image)[1]['_PrelinkInfoDictionary']}

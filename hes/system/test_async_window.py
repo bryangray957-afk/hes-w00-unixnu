@@ -1,4 +1,5 @@
 """Exercise actual async entry and completion lifetime with delayed, reordered jobs."""
+import os
 from pathlib import Path
 import tempfile,subprocess
 src=Path(__file__).with_name('HesWindow.cpp').read_text()
@@ -108,6 +109,6 @@ int main(){
 '''
 with tempfile.TemporaryDirectory() as d:
     for extra in ([],['-DHES_BALANCED_DVFS'],['-DHES_BALANCED_DVFS','-DHES_STAGE_STREAM']):
-        subprocess.run(['clang++',*extra,'-std=c++17','-fsanitize=address,undefined','-x','c++','-','-o',d+'/async'],input=code,text=True,check=True)
+        subprocess.run([os.environ.get('CXX','clang++'),*extra,'-std=c++17','-fsanitize=address,undefined','-x','c++','-','-o',d+'/async'],input=code,text=True,check=True)
         subprocess.run([d+'/async'],check=True)
 print('Async completion copy, tier filtering, reversed order, offline, full queue and retain/release OK')

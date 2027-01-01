@@ -95,7 +95,8 @@ struct HesScanoutAudit {
                           uint32_t epoch,bool auditedNew){
         if(!g.manifestChecked || g.multiple || g.blocked ||
            bool(g.draft)!=auditedNew || !submit.hasPartialImportedAlias())return false;
-        unsigned budget=2*Guard::Pages;
+        constexpr unsigned total=Guard::Leases*Guard::Pages;
+        unsigned budget=total;
         const auto check=[&](const Buffer *b){
             if(!b)return true;
             if(b->pages>budget || !g.advancePrior(b,fence,epoch))return false;
@@ -103,7 +104,7 @@ struct HesScanoutAudit {
             return isolated(*b,submit);
         };
         return check(g.proof) && check(g.prior[0].frame) && check(g.prior[1].frame) &&
-               budget!=2*Guard::Pages;
+               budget!=total;
     }
 #endif
 

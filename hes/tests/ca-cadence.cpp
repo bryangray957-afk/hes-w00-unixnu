@@ -16,7 +16,11 @@ int main(){
     assert(!panel.rate(t+1000000,sample) && calls==1);
     assert(panel.rate(t+1000000000,sample)==165 && calls==2);
     for(unsigned i=0;i<2000;++i)assert(panel.rate(t+2000000000ull+i*6500000ull,sample)==165);
-    assert(calls==2);
+    assert(calls>2 && calls<143);
+    answer=185;assert(panel.rate(t+16000000000ull,sample)==185);
+    answer=90;assert(panel.rate(t+16001000000ull,sample)==185);
+    assert(panel.rate(t+16100000000ull,sample)==90);
+    answer=0;assert(panel.rate(t+16200000000ull,sample)==90);
     {
         HesCaCadence::Starts starts;
         std::atomic<uint64_t> fired{0};
@@ -48,7 +52,7 @@ int main(){
     auto wake=[&](double grid,uint64_t now,uint64_t start,double dt,unsigned hz){
         return HesCaCadence::wake(grid,now,start,dt,hz,fired);
     };
-    for(unsigned hz:{60u,120u,165u,240u}){
+    for(unsigned hz:{60u,90u,120u,165u,185u,240u}){
         fired.store(0);
         const double period=1./hz, late=4.+2*period, early=4.+period/2;
         const double target=4.+period-(hz>=120?period*0.2:0.0005);
@@ -68,5 +72,5 @@ int main(){
     assert(wake(4.1,t,t,0,0)==4.1);
     assert(std::abs(wake(4.1,t,t,1./120,0)-(4.+1./120-0.0005))<1e-9);
     assert(wake(4.1,t,t,1./55,55)==4.1);
-    puts("HES primary clock: 60/120/165/240 Hz, no double-period learning, one immediate wake, idle and fallback OK");
+    puts("HES primary clock: 60/90/120/165/185/240 Hz, no double-period learning, one immediate wake, idle and fallback OK");
 }

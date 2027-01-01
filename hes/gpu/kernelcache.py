@@ -6,7 +6,7 @@ source=Path(os.environ.get('HES_IPSW',Path.home()/'Downloads/UniversalMac_27.3_2
 plan=json.loads(Path('upstream/scripts/data/ioaccelerator-base-abi-26C5035r.json').read_text())
 # The archive checks the same decoded bytes that prelink-d121.sh consumes.
 # Keep runpy's extraction contract and any explicit IPSW selection unchanged.
-cached=Path('private/d12-work/mac17j')
+cached=Path(os.environ.get('HES_KERNELCACHE','private/d12-work/mac17j'))
 if __name__=='__main__' and 'HES_IPSW' not in os.environ and not source.exists() and cached.is_file():
     digest=hashlib.sha256()
     with cached.open('rb') as f:

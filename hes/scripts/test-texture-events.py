@@ -1,4 +1,5 @@
 """Exercise the exact plugin marker and KMD receiver with a mock service."""
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -67,7 +68,7 @@ int main(){
 '''
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'test'
-    subprocess.run(['clang++','-std=c++17','-Wall','-Werror','-fsanitize=address,undefined',
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-Wall','-Werror','-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)
     events=subprocess.check_output([exe],text=True).splitlines()
 assert events[:4]==['MARK TEX 1 472c','MARK TEX 1 473c','MARK TEX 1 5139','MARK TEX 1 527b']

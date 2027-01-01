@@ -543,7 +543,7 @@ int main(){
 '''
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'test'
-    subprocess.run(['clang++','-std=c++17','-O1','-Wall','-Werror','-fsanitize=address,undefined',
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-O1','-Wall','-Werror','-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all','-I',local,'-I',local.parents[1]/'upstream/drivers/GopFramebuffer',
                     '-x','c++','-','-o',exe],input=code,text=True,check=True)
     trace=subprocess.check_output([exe],text=True)

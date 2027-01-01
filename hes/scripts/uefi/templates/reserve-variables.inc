@@ -1,0 +1,4 @@
+
+  EFI_PHYSICAL_ADDRESS Held116 = 0;
+  UINT64 Queue116 = 0;
+  UINT32 Check116 = 0;

@@ -1,0 +1,41 @@
+# HES-W00 / HES_W00_VA .117 desktop overlay for board.toml.
+# Factory reservations are captured separately, including disabled and
+# dynamically allocated rows. Only fixed, enabled areas get a no-map node.
+[desktop]
+description = "HONOR WIN Pad HES-W00, eight cores, verified UFS root, Goodix and HD224"
+source = "device:dts/hes-daily-edge.dts"
+smp_source = "device:dts/hes-daily.dts"
+cores = 8
+size_mib = 224
+root_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
+root_args = ["offline-apfs-load=1", "native-ufs-root=1", "apfs-boot-shim=1", "offline-key-events=1", "aks=1", "ethernet=1"]
+gpu_args = ["gpu-metal=1", "gpu-addon=1", "gpu-bundle-system=1"]
+display_args = ["offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-phase=4", "offline-legacy-pm=1", "offline-legacy-validate=1", "offline-legacy-transfer=1"]
+# The UFS reader and Goodix transport are board-owned. Do not bind a
+# second generic host to the same MMIO ranges from the SoC description.
+storage = "HesWindow"
+input = "HesGoodix"
+
+[memory]
+stock = "live-reservations.csv"
+bank = 0x8c0000000
+limit = 0xbe5800000
+kernel_offset = 0x1004000
+alignment = 0x200000
+outside_slots = 64
+excluded_slots = 64
+payload = 0xab000000
+heap = 0xb8000000
+heap_end = 0xc3dd0000
+
+[[dma]]
+name = "HES_DSP_DMA"
+symbol = "audioSensors"
+base = 0xafd00000
+size = 0x70000
+
+[[dma]]
+name = "HES_WLAN_DMA"
+symbol = "wlan"
+base = 0xb0000000
+size = 0x8000000

@@ -14,8 +14,19 @@
 #define lck_mtx_unlock(m) assert(!pthread_mutex_unlock(m))
 static pthread_cond_t channel=PTHREAD_COND_INITIALIZER;
 static unsigned interrupt;
+static unsigned fakeMs;
+static void nanouptime(struct timespec *ts){
+    if(fakeMs){
+        ts->tv_sec=fakeMs/1000;
+        ts->tv_nsec=(fakeMs%1000)*1000000;
+    }else assert(!clock_gettime(CLOCK_MONOTONIC,ts));
+}
 static int msleep(void *event,pthread_mutex_t *m,int flags,const char *name,struct timespec *timeout){
-    assert(event && flags==1 && name && timeout->tv_sec==30);
+    assert(event && flags==1 && name && timeout->tv_sec<=30);
+    if(fakeMs){
+        assert(timeout->tv_sec*1000+timeout->tv_nsec/1000000==30001-fakeMs);
+        fakeMs+=7777;return 0;
+    }
     if(interrupt)return interrupt;
     struct timespec t;
     clock_gettime(CLOCK_REALTIME,&t);t.tv_sec+=3;

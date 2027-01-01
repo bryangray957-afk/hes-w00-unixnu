@@ -5,12 +5,12 @@
 #include <cstdlib>
 #include <initializer_list>
 struct Memory {
-    static inline uint8_t *blocks[64]{};
-    static inline unsigned n=0,stop=64,cleaned=0;
+    static inline uint8_t *blocks[4096]{};
+    static inline unsigned n=0,stop=4096,cleaned=0;
     static inline bool duplicate=false;
     static constexpr uint64_t base=0x100000000ULL;
     static uint8_t *alloc(size_t bytes){
-        assert(n<64 && bytes==16384);
+        assert(n<4096 && bytes==16384);
         if(n==stop)return nullptr;
         void *p=nullptr;
         assert(!posix_memalign(&p,16384,bytes));
@@ -30,7 +30,7 @@ struct Memory {
         for(unsigned i=0;i<n;i++)if(blocks[i]==p){blocks[i]=nullptr;free(p);return;}
         assert(false);
     }
-    static void reset(){for(auto p:blocks)assert(!p);n=0;cleaned=0;duplicate=false;stop=64;}
+    static void reset(){for(auto p:blocks)assert(!p);n=0;cleaned=0;duplicate=false;stop=4096;}
 };
 using T=hesusb::HostPages<Memory>;
 #ifndef HES_USB_ROLE_FIXTURE
@@ -66,6 +66,23 @@ int main(){
             Memory::stop=limit;
             assert(!t.prepare(start,end,shift,[](unsigned p){return p%128!=7;}));
             assert(!t.published);t.release();Memory::reset();
+        }
+        // More than two metadata chunks, with one hole in every block.
+        const uint64_t span=1300*T::block;
+        const unsigned per=unsigned(T::block>>shift);
+        for(unsigned stop:{128u,129u,258u,4096u}){
+            Memory::stop=stop;
+            const bool ok=t.prepare(base,base+span,shift,[&](unsigned p){return p%per!=7;});
+            assert(ok==(stop==4096) && t.published==ok);
+            if(ok){
+                assert(t.used>1300 && t.used<=T::limit);
+                for(unsigned i=0;i<Memory::n;i++)for(unsigned j=0;j<4;j++)
+                    assert(!t.descriptor(Memory::translate(Memory::blocks[i]+4096*j)));
+                assert(t.descriptor(base+span-4096));
+                assert(!t.descriptor(base+span-T::block+(7u<<shift)));
+                assert(!t.descriptor(0x100000));
+            }
+            t.release();Memory::reset();
         }
         Memory::duplicate=true;
         assert(!t.prepare(start,end,shift,[](unsigned){return true;}));

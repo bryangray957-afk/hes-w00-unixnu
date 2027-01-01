@@ -196,7 +196,40 @@ int main(){
         Fake f{};f.version=0x210;f.port.misses=2;
         f.read(0);f.port.tick(f.now,true);
         assert(!f.port.bytes && !f.port.busy() && f.port.lastFault==TypeC::Superseded);
-        f.status(0,Role::Detached);
+        assert(!f.port.setupTried);
+        f.read(0);f.write(kUcsiReset);
+        assert(f.port.setupTried);
+    }
+    {
+        // The remote granted short reads but no large TX intent. Never
+        // silently truncate a v2 write or consume the one reset on EAGAIN.
+        Fake f{};f.version=0x210;
+        for(unsigned i=0;i<3;++i){
+            f.read(0);f.port.tick(++f.now);
+            assert(f.port.bytes==544 && !f.port.waiting);
+            assert(f.port.command==(i<2?TypeC::Status:TypeC::PpmReset));
+            f.port.queueRc=7;
+            f.port.tick(f.now=f.port.deadline);
+            assert(f.port.lastFault==TypeC::NotQueued && f.port.lastSize==544 &&
+                   f.port.lastRc==7 && !f.port.setupTried);
+        }
+        f.read(0);f.step(kUcsiReset);f.port.tick(f.now=f.port.deadline);
+        assert(f.port.lastFault==TypeC::Deadline && f.port.setupTried);
+        f.read(kUcsiCciResetComplete);f.write(kUcsiCmdEnableMin);
+        f.port.tick(f.now=f.port.deadline);
+        f.read(kUcsiCciCommandComplete);f.write(kUcsiAckCommand);f.read(kUcsiCciAckComplete);
+        f.read(0);f.write(kUcsiCmdEnableMin);
+        assert(!f.port.configured && f.port.setupRetries==1);
+    }
+    {
+        Fake f{};f.version=0x210;
+        f.step();f.reply(kUcsiOpRead,16);
+        assert(f.port.lastFault==TypeC::ReadReply && f.port.misses==0);
+        for(unsigned i=0;i<2;++i){
+            f.read(0);f.write(kUcsiStatus);f.step();f.reply(kUcsiOpRead,16);
+            assert(f.port.lastFault==TypeC::ReadReply && f.port.misses==i+1);
+        }
+        f.read(0);f.write(kUcsiReset);
     }
     {
         Fake f{};f.version=0x210;f.read(kUcsiCciResetComplete);

@@ -1,4 +1,5 @@
 """Exercise HES pairing against a replaceable mock HID registry."""
+import os
 from pathlib import Path
 import subprocess, tempfile
 source=(Path(__file__).resolve().parents[1]/'package/HesInput.cpp').read_text()
@@ -102,6 +103,6 @@ int main(){
 """
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'pair'
-    subprocess.run(['clang++','-std=c++17','-fsanitize=address,undefined','-x','c++','-','-o',exe],input=test,text=True,check=True)
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-fsanitize=address,undefined','-x','c++','-','-o',exe],input=test,text=True,check=True)
     subprocess.run([exe],check=True)
 print('HES HID interface, matching identifiers, idempotence and driver replacement OK')

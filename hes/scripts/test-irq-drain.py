@@ -6,6 +6,9 @@ from hes_arm_irq import stage
 
 root=Path(__file__).resolve().parents[2]
 src=stage((root/'upstream/drivers/ArmCpu/ArmCpu.cpp').read_text())
+assert 'hes_gic_test223' not in src and '0x17080000ull' not in src
+assert 'gFramesPhysical = bus[1] + regions[2] - bus[0]' in src
+assert 'pa[q] = gFramesPhysical + offset' in src
 start=src.index('void ArmCpu::interrupt (void)')
 code=src[start:src.index('void ArmCpu::signalCPU (IOCPU *target)',start)]
 for old,new,n in [

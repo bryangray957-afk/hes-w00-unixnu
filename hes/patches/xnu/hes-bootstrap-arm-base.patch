@@ -1,0 +1,1160 @@
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index 7244f57fccbf91ebea70e3156f7ad5d0814b1edb..3a374811deaa13f194ec196a754fe73b22e94167 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -291,6 +291,11 @@ arm_slide_rebase_and_sign_image(void)
+ 			rebase_threaded_starts( &__thread_starts_sect_start[0],
+ 			    &__thread_starts_sect_end[0],
+ 			    (uintptr_t)k_mh, (uintptr_t)k_mh - slide, slide);
++		} else if (k_mh->filetype == MH_EXECUTE) {
++			const void *bases[KCNumKinds] = { [0] = k_mh };
++			if (kernel_collection_slide((const struct mach_header_64 *)k_mh, bases)) {
++				__builtin_trap();
++			}
+ 		}
+ #if defined(HAS_APPLE_PAC)
+ 		OSRuntimeSignStructors(&_mh_execute_header);
+@@ -305,6 +310,421 @@ arm_slide_rebase_and_sign_image(void)
+ 	vm_kernel_slide = slide;
+ }
+ 
++
++// HES D8: the early TTBR0 mapping covers only the final scan lines.
++/* HES D48: map before panic, never allocate from the panic path. */
++static volatile uint32_t *hes_restart_reason;
++static void hes_reset_status(const char *);
++void hes_panic_fastboot(void);
++void
++hes_panic_fastboot(void)
++{
++	uint64_t freq, start, now;
++	char label[] = "D49 FASTBOOT IN 10 S";
++	hes_reset_status(label);
++	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
++	if (!freq || freq > 0xffffffffULL) {
++		hes_reset_status("D49 INVALID TIMER");
++		return;
++	}
++	__asm__ volatile("dsb sy\n\tisb\n\tmrs %0, cntvct_el0" : "=r"(start) :: "memory");
++	for (unsigned elapsed = 1; elapsed <= 10; elapsed++) {
++		do {
++			__asm__ volatile("yield\n\tisb\n\tmrs %0, cntvct_el0" : "=r"(now));
++		} while (now - start < freq * elapsed);
++		if (elapsed < 10) {
++			label[16] = '0' + (10 - elapsed) / 10;
++			label[17] = '0' + (10 - elapsed) % 10;
++			hes_reset_status(label);
++		}
++	}
++	if (!hes_restart_reason) {
++		hes_reset_status("D49 NO IMEM MAP");
++		return;
++	}
++	hes_reset_status("D49 IMEM WRITE");
++	/* Qualcomm IMEM bootloader request. No PMIC or storage writes. */
++	*hes_restart_reason = 0x77665500U;
++	__asm__ volatile("dsb sy" ::: "memory");
++	hes_reset_status("D49 IMEM WRITTEN  PSCI RESET");
++	__asm__ volatile("dsb sy\n\tmov x0, #9\n\tmovk x0, #0x8400, lsl #16\n\t"
++	    "mov x1, xzr\n\tmov x2, xzr\n\tmov x3, xzr\n\tsmc #0"
++	    ::: "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8",
++	    "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "cc", "memory");
++	hes_reset_status("D49 PSCI RETURNED");
++}
++
++void hes_early_line(unsigned line, const char *text);
++static volatile unsigned hes_trace_active;
++static uintptr_t hes_trace_base;
++static unsigned hes_seq;
++static unsigned hes_frozen;
++static unsigned hes_busy;
++static char hes_history[10][79];
++static void hes_draw(unsigned, const char *, unsigned);
++static char hes_output[4][79];
++static unsigned hes_col, hes_lines;
++void hes_console_bytes(const char *, unsigned);
++void
++hes_console_bytes(const char *buf, unsigned len)
++{
++	if (hes_trace_active != 2 || hes_frozen || !len ||
++	    __atomic_exchange_n(&hes_busy, 1, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	for (unsigned i = 0; i < len; ++i) {
++		unsigned char c = buf[i];
++		if (c == 13) continue;
++		if (c == 10 || hes_col == 78) {
++			if (hes_col) {
++				for (unsigned j = 0; j < 3; ++j)
++					for (unsigned k = 0; k < 79; ++k)
++						hes_output[j][k] = hes_output[j+1][k];
++				hes_col = 0;
++				hes_output[3][0] = 0;
++			}
++			if (c == 10) continue;
++		}
++		hes_output[3][hes_col++] = (c >= 32 && c < 127) ? c : ' ';
++		hes_output[3][hes_col] = 0;
++	}
++	hes_lines = 1;
++	for (unsigned i = 0; i < 4; ++i)
++		hes_draw(1840 + i * 24, hes_output[i], 0xff90ff90U);
++	__atomic_store_n(&hes_busy, 0, __ATOMIC_RELEASE);
++}
++static unsigned hes_spawn_visible;
++void hes_spawn_row(unsigned, const char *);
++void
++hes_spawn_row(unsigned slot, const char *text)
++{
++	/* D60: reserve rows for completed probe events across later spawns. */
++	static unsigned pinned;
++	if (slot >= 11 || hes_trace_active != 2 || hes_frozen ||
++	    __atomic_exchange_n(&hes_busy, 1, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	/* D64: scroll five marked output lines above the shell exit status. */
++	static char terminal[5][79];
++	static const char prefix[] = "D61 FD1 D64 ";
++	if (slot == 8 && text) {
++		unsigned j = 0;
++		while (prefix[j] && text[j] == prefix[j]) {
++			j++;
++		}
++		if (!prefix[j]) {
++			pinned |= 31U;
++			for (unsigned i = 0; i < 4; i++) {
++				for (unsigned k = 0; k < 79; k++) {
++					terminal[i][k] = terminal[i + 1][k];
++				}
++			}
++			unsigned k = 0;
++			while (k < 78 && text[j + k]) {
++				terminal[4][k] = text[j + k];
++				k++;
++			}
++			terminal[4][k] = 0;
++			for (unsigned i = 0; i < 5; i++) {
++				hes_draw(1948 + i * 24, terminal[i], i == 4 ? 0xff60ffffU : 0xff90ff90U);
++			}
++			__atomic_store_n(&hes_busy, 0, __ATOMIC_RELEASE);
++			return;
++		}
++	}
++	if (slot == 8 && (pinned & 1U)) {
++		__atomic_store_n(&hes_busy, 0, __ATOMIC_RELEASE);
++		return;
++	}
++	if (slot >= 8) {
++		slot -= 4;
++		pinned |= 1U << slot;
++	} else if (pinned & (1U << slot)) {
++		__atomic_store_n(&hes_busy, 0, __ATOMIC_RELEASE);
++		return;
++	}
++	if (slot == 0) {
++		if (!__atomic_exchange_n(&hes_spawn_visible, 1, __ATOMIC_ACQ_REL)) {
++			hes_draw(2068, "PID2 EXIT PENDING", 0xffddddddU);
++			hes_draw(2092, "NO GUARD ERROR", 0xffddddddU);
++			hes_draw(2116, "JOB OPEN UNSEEN", 0xffddddddU);
++		}
++		for (unsigned i = 1; i < 4; i++) {
++			hes_draw(1948 + 24 * i, "PENDING", 0xffddddddU);
++		}
++	}
++	hes_draw(1948 + 24 * slot, text, 0xffffff60U);
++	__atomic_store_n(&hes_busy, 0, __ATOMIC_RELEASE);
++}
++void hes_user_row(unsigned slot, const char *text);
++void
++hes_user_row(unsigned slot, const char *text)
++{
++	if (hes_trace_active != 2 || slot >= 4 || hes_lines || hes_frozen ||
++	    __atomic_exchange_n(&hes_busy, 1, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	hes_draw(1840 + 24 * slot, text, slot == 3 ? 0xffff9040U : 0xff60ffffU);
++	__atomic_store_n(&hes_busy, 0, __ATOMIC_RELEASE);
++}
++void hes_abort_report(unsigned, uint64_t, const char *, unsigned, const char *, unsigned);
++void
++hes_abort_report(unsigned ns, uint64_t code, const char *desc, unsigned len,
++    const char *payload, unsigned size)
++{
++	if (hes_trace_active != 2 || hes_frozen ||
++	    __atomic_exchange_n(&hes_busy, 1, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	hes_lines = 1;
++	char row[79];
++	snprintf(row, sizeof(row), "PID1 ABORT NS %u CODE %llX DESC %u DATA %u",
++	    ns, (unsigned long long)code, len, size);
++	hes_draw(1840, row, 0xffff9040U);
++	unsigned pos = 0;
++	for (unsigned line = 1; line <= 3; ++line) {
++		unsigned col = 0;
++		while (desc && pos < len && col < 78 && desc[pos]) {
++			unsigned char c = desc[pos++];
++			row[col++] = c >= 32 && c < 127 ? c : ' ';
++		}
++		row[col] = 0;
++		hes_draw(1840 + line * 24, row, 0xff90ff90U);
++	}
++	__atomic_store_n(&hes_busy, 0, __ATOMIC_RELEASE);
++
++	/* Preserve printable runs across embedded NULs in a structured payload. */
++	unsigned col = 0;
++	for (unsigned i = 0; payload && i < size && i < 408; ++i) {
++		unsigned char c = payload[i];
++		if (c < 32 || c >= 127) {
++			if (!col || row[col - 1] == ' ') {
++				continue;
++			}
++			c = ' ';
++		}
++		row[col++] = c;
++		if (col == 68) {
++			row[col] = 0;
++			hes_early_line(0, row);
++			col = 0;
++		}
++	}
++	if (col) {
++		row[col] = 0;
++		hes_early_line(0, row);
++	}
++}
++void hes_trace_end(void);
++void hes_trace_end(void) { hes_trace_active = 0; }
++/* D99: single HFS-started worker, HES-W00 PMK8850 only. Keep the D98
++ * timeout and reset policy untouched. No retries after a bus error. */
++static unsigned hes_pings, hes_result = ~0u;
++static volatile uint32_t *
++hes_map_reg(uintptr_t pa)
++{
++    vm_offset_t va = ml_io_map(pa & ~0xfffUL, 0x1000UL);
++    return va ? (volatile uint32_t *)(va + (pa & 0xfffUL)) : NULL;
++}
++
++static unsigned
++hes_wait_spmi(volatile uint32_t *ch)
++{
++    for (unsigned n = 0; n < 100000; ++n) {
++        uint32_t st = ch[2];
++        if (st & 1u) {
++            __asm__ volatile("dmb sy" ::: "memory");
++            return (st & 0x7eu) ? 0x100u | (st & 0x7fu) : 0;
++        }
++    }
++    return 0x200u;
++}
++
++static unsigned
++hes_pet_pmic(void)
++{
++    static volatile uint32_t *core, *map, *owner, *obs, *ch;
++    const unsigned id = 609;
++    if (!core) {
++        core = hes_map_reg(0x0c400000);
++        map = hes_map_reg(0x0c403000 + 4 * id);
++        owner = hes_map_reg(0x0c42a000 + 4 * id);
++        obs = hes_map_reg(0x0c4c0000 + 0x20 * id);
++        ch = hes_map_reg(0x0c900000 + 0x200 * id);
++    }
++    if (!core || !map || !owner || !obs || !ch) { return 1; }
++    if (core[0] != 0x80000001u || (core[1] & 0x1fffu) <= id) { return 2; }
++    if ((*map & 0x1fffu) != 0x15 || (*owner & 7u)) { return 3; }
++    static const uint8_t reg[] = {0x46, 0x4a, 0x4b, 0x50, 0x47};
++    static const uint8_t expected[] = {0x80, 0x4c, 0x1d, 7, 0};
++    for (unsigned i = 0; i < sizeof(reg); ++i) {
++        obs[0] = (1u << 27) | ((unsigned)reg[i] << 4);
++        __asm__ volatile("dsb sy" ::: "memory");
++        unsigned err = hes_wait_spmi(obs);
++        if (err) { return 0x1000u | err; }
++        if ((obs[6] & 0xffu) != expected[i]) { return 0x400u | reg[i]; }
++    }
++    if ((*map & 0x1fffu) != 0x15 || (*owner & 7u)) { return 3; }
++    ch[4] = 0x80;
++    __asm__ volatile("dsb sy" ::: "memory");
++    ch[0] = 0x47u << 4;
++    __asm__ volatile("dsb sy" ::: "memory");
++    return hes_wait_spmi(ch);
++}
++
++int hes_service_inherited_timer(void);
++int
++hes_service_inherited_timer(void)
++{
++    unsigned rc = hes_pet_pmic();
++    if (!rc) { __atomic_add_fetch(&hes_pings, 1, __ATOMIC_RELEASE); }
++    __atomic_store_n(&hes_result, rc, __ATOMIC_RELEASE);
++    return rc == 0;
++}
++
++static void
++hes_watchdog_sample(char *out, unsigned size, const char *label)
++{
++    unsigned rc = __atomic_load_n(&hes_result, __ATOMIC_ACQUIRE);
++    snprintf(out, size, "D99 %s PMIC %u RC %08X", label + 4,
++        __atomic_load_n(&hes_pings, __ATOMIC_ACQUIRE), rc);
++}
++
++static void
++hes_draw(unsigned scan, const char *text, unsigned ink)
++{
++	char sample[79];
++	if (scan == 2044 && text && !strncmp(text, "D87 ", 4)) {
++		hes_watchdog_sample(sample, sizeof(sample), text);
++		text = sample;
++	}
++	static const uint16_t glyphs[128] = {29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,0,29314,29314,29314,29314,21157,29314,29314,10530,8778,29314,1488,20,448,2,4772,31599,11415,29671,29647,23497,31183,31215,29257,31727,31695,1040,29314,29314,3640,29314,29314,29314,11245,27566,14627,27502,31143,31140,14699,23533,29847,4714,23469,18727,24557,24573,11114,27556,11131,27565,14798,29842,23407,23402,23549,23213,23186,29351,29314,29314,29314,29314,7,29314,11245,27566,14627,27502,31143,31140,14699,23533,29847,4714,23469,18727,24557,24573,11114,27556,11131,27565,14798,29842,23407,23402,23549,23213,23186,29351,29314,29314,29314,29314,29314};
++	for (unsigned col = 0; col < 78; col++) {
++		unsigned char c = (unsigned char)*text;
++		if (c) {
++			text++;
++		}
++		unsigned bits = glyphs[c >= 32 ? (c & 127) : ' '];
++		for (unsigned y = 0; y < 20; y++) {
++			volatile uint32_t *row = (volatile uint32_t *)(hes_trace_base +
++			    (scan + y) * 5760UL - (hes_trace_active == 1 ? 0xc00000UL : 0xa00000UL) + (96 + col * 16) * 4);
++			for (unsigned x = 0; x < 16; x++) {
++				unsigned on = x < 12 && (bits & (1U << (14 - (y / 4) * 3 - x / 4)));
++				row[x] = on ? ink : 0xff101020U;
++			}
++		}
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++}
++static void
++hes_reset_status(const char *text)
++{
++	if (hes_trace_active == 2 && hes_trace_base) {
++		hes_draw(2260, text, 0xff60ffffU);
++	}
++}
++void
++hes_early_line(unsigned line, const char *text)
++{
++	if (!hes_trace_active || !text || line > 2) {
++		return;
++	}
++	if (line) {
++		__atomic_store_n(&hes_frozen, 1, __ATOMIC_RELAXED);
++		hes_draw(2190 + 22 * line, text, 0xffff9040U);
++		return;
++	}
++	if (__atomic_load_n(&hes_frozen, __ATOMIC_RELAXED) ||
++	    __atomic_exchange_n(&hes_busy, 1, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	unsigned seq = ++hes_seq;
++	char *dst = hes_history[seq % 10];
++	for (unsigned n = 0, div = 1000; n < 4; n++, div /= 10) {
++		dst[n] = (char)('0' + (seq / div) % 10);
++	}
++	dst[4] = ' ';
++	unsigned pos = 5;
++	while (pos < 78 && *text && *text != 10) {
++		dst[pos++] = *text++;
++	}
++	dst[pos] = 0;
++	if (hes_trace_active == 2) {
++		for (unsigned i = 0; i < (__atomic_load_n(&hes_spawn_visible, __ATOMIC_ACQUIRE) ? 2U : 10U) && i < seq; i++) {
++			hes_draw(2164 - 24 * i, hes_history[(seq - i) % 10], i ? 0xffddddddU : 0xff60ffffU);
++		}
++	} else {
++		hes_draw(2190, dst, 0xff60ffffU);
++	}
++	__atomic_store_n(&hes_busy, 0, __ATOMIC_RELEASE);
++}
++
++void hes_registers(const char *, uint64_t, uint64_t, uint64_t);
++void
++hes_registers(const char *tag, uint64_t a, uint64_t b, uint64_t c)
++{
++	static unsigned captured;
++	if (!hes_trace_active || __atomic_exchange_n(&captured, 1, __ATOMIC_RELAXED)) {
++		return;
++	}
++	char buf[79];
++	unsigned n = 0;
++	while (n < 24 && *tag) {
++		buf[n++] = *tag++;
++	}
++	for (unsigned i = 0; i < 3; i++) {
++		uint64_t v = i == 0 ? a : (i == 1 ? b : c);
++		buf[n++] = ' ';
++		for (unsigned j = 0; j < 16; j++) {
++			buf[n++] = "0123456789ABCDEF"[(v >> (60 - j * 4)) & 15];
++		}
++	}
++	buf[n] = 0;
++	hes_early_line(2, buf);
++}
++void hes_fault_rows(const char *, uint64_t, uint64_t, uint64_t, uint64_t, unsigned);
++void
++hes_fault_rows(const char *msg, uint64_t pc, uint64_t lr, uint64_t esr, uint64_t far, unsigned flavor)
++{
++	static unsigned captured_fault;
++	if (hes_trace_active != 2 || __atomic_exchange_n(&captured_fault, 1, __ATOMIC_RELAXED)) {
++		return;
++	}
++	__atomic_store_n(&hes_frozen, 1, __ATOMIC_RELAXED);
++	char line[79];
++	hes_draw(2044, msg, 0xffff9040U);
++	snprintf(line, sizeof(line), "FAULT PC %016llX LR %016llX TYPE %X",
++	    (unsigned long long)pc, (unsigned long long)lr, flavor);
++	hes_draw(2068, line, 0xff90ff90U);
++	snprintf(line, sizeof(line), "ESR %016llX FAR %016llX",
++	    (unsigned long long)esr, (unsigned long long)far);
++	hes_draw(2092, line, 0xff90ff90U);
++}
++void hes_panic_rows(const char *);
++void
++hes_panic_rows(const char *text)
++{
++	/* After spawn, use the frozen console rows and preserve the child trace. */
++	const unsigned spawned = __atomic_load_n(&hes_spawn_visible, __ATOMIC_ACQUIRE);
++	const unsigned first = spawned ? 1840 : 1948;
++	const unsigned rows = spawned ? 4 : 5;
++	if (hes_trace_active != 2) {
++		return;
++	}
++	for (unsigned i = 0; i < rows; i++) {
++		char line[79];
++		unsigned n = 0;
++		if (spawned && !*text) {
++			break;
++		}
++		while (*text && n < 78) {
++			unsigned char c = *text++;
++			line[n++] = c >= 32 && c < 127 ? c : ' ';
++		}
++		line[n] = 0;
++		hes_draw(first + 24 * i, line, 0xffff9040U);
++	}
++}
+ void arm_static_if_init(boot_args *args);
+ MARK_AS_FIXUP_TEXT void
+ arm_static_if_init(boot_args *args)
+@@ -357,34 +777,104 @@ arm_init(
+ 	DTEntry chosen = NULL;
+ 	unsigned int dt_entry_size = 0;
+ 
++	// HES D6: TTBR0 diagnostic row before VM initialization.
++	for (unsigned int y = 0; y < 24; y++) {
++		volatile uint32_t *row = (volatile uint32_t *)(0xfd465940UL + 5760UL*y);
++		for (unsigned int x = 0; x < 24; x++) {
++			row[x] = 0xffff8000U;
++		}
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++
+ 	arm_slide_rebase_and_sign_image();
+ 
++	// HES D6: TTBR0 diagnostic row before VM initialization.
++	for (unsigned int y = 0; y < 24; y++) {
++		volatile uint32_t *row = (volatile uint32_t *)(0xfd4658b0UL + 5760UL*y);
++		for (unsigned int x = 0; x < 24; x++) {
++			row[x] = 0xff80ff00U;
++		}
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++
+ 	arm_static_if_init(args);
++	// HES D7: completion marker 10
++	for (unsigned int y = 0; y < 24; y++) {
++		volatile uint32_t *row = (volatile uint32_t *)(0xfd465700UL + 5760UL*y);
++		for (unsigned int x = 0; x < 24; x++) {
++			row[x] = 0xff00ffffU;
++		}
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++
+ 
+ 	/* If kernel integrity is supported, use a constant copy of the boot args. */
+ 	const_boot_args = *args;
+ 	BootArgs = args = &const_boot_args;
++	// HES D7: completion marker 11
++	for (unsigned int y = 0; y < 24; y++) {
++		volatile uint32_t *row = (volatile uint32_t *)(0xfd465670UL + 5760UL*y);
++		for (unsigned int x = 0; x < 24; x++) {
++			row[x] = 0xffffffffU;
++		}
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++
+ 
+ #if APPLEVIRTUALPLATFORM
+ 	reset_vector_vaddr = (vm_offset_t) &LowResetVectorBase;
+ #endif /* APPLEVIRTUALPLATFORM */
+ 
+ 	cpu_data_init(&BootCpuData);
++	// HES D7: completion marker 12
++	for (unsigned int y = 0; y < 24; y++) {
++		volatile uint32_t *row = (volatile uint32_t *)(0xfd4655e0UL + 5760UL*y);
++		for (unsigned int x = 0; x < 24; x++) {
++			row[x] = 0xff00ff00U;
++		}
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++
+ #if defined(HAS_APPLE_PAC)
+ 	/* bootstrap cpu process dependent key for kernel has been loaded by start.s */
+ 	BootCpuData.rop_key = ml_default_rop_pid();
+ 	BootCpuData.jop_key = ml_default_jop_pid();
+ #endif /* defined(HAS_APPLE_PAC) */
+ 
++	// HES D6: TTBR0 diagnostic row before VM initialization.
++	for (unsigned int y = 0; y < 24; y++) {
++		volatile uint32_t *row = (volatile uint32_t *)(0xfd465820UL + 5760UL*y);
++		for (unsigned int x = 0; x < 24; x++) {
++			row[x] = 0xff8888ffU;
++		}
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++
+ 	PE_init_platform(FALSE, args); /* Get platform expert set up */
++	// HES D6: TTBR0 diagnostic row before VM initialization.
++	for (unsigned int y = 0; y < 24; y++) {
++		volatile uint32_t *row = (volatile uint32_t *)(0xfd465790UL + 5760UL*y);
++		for (unsigned int x = 0; x < 24; x++) {
++			row[x] = 0xffff8080U;
++		}
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++
++	hes_trace_base = 0xfd400000UL;
++	hes_trace_active = 1;
++	hes_early_line(0, "D12 01 BOOT PROGRESS INIT");
+ 	boot_progress_init();
+ 
+ #if __arm64__
++	hes_early_line(0, "D12 02 CONFIGURE TIMER APPLE REGS");
+ 	configure_timer_apple_regs();
++	hes_early_line(0, "D12 03 WFE TIMEOUT CONFIGURE");
+ 	wfe_timeout_configure();
+ 	wfe_timeout_init();
+ 
++	hes_early_line(0, "D12 04 CONFIGURE MISC APPLE BOOT ARGS");
+ 	configure_misc_apple_boot_args();
++	hes_early_line(0, "D12 05 CONFIGURE MISC APPLE REGS");
+ 	configure_misc_apple_regs(true);
+ 
+ #if HAS_UPSI_FAILURE_INJECTION
+@@ -470,9 +960,11 @@ arm_init(
+ 	}
+ #endif
+ 
++	hes_early_line(0, "D12 06 ML PARSE CPU TOPOLOGY");
+ 	ml_parse_cpu_topology();
+ 
+ 
++	hes_early_line(0, "D12 07 ML GET BOOT CPU NUMBER");
+ 	boot_cpu_id = ml_get_boot_cpu_number();
+ 	assert(boot_cpu_id >= 0 && boot_cpu_id <= ml_get_max_cpu_number());
+ 
+@@ -488,10 +980,12 @@ arm_init(
+ 	    + ((uintptr_t)&BootCpuData
+ 	    - (uintptr_t)(args->virtBase)));
+ 
++	hes_early_line(0, "D12 08 THREAD BOOTSTRAP");
+ 	thread = thread_bootstrap();
+ 	thread->machine.CpuDatap = &BootCpuData;
+ 	thread->machine.pcpu_data_base_and_cpu_number =
+ 	    ml_make_pcpu_base_and_cpu_number(0, BootCpuData.cpu_number);
++	hes_early_line(0, "D12 09 MACHINE SET CURRENT THREAD");
+ 	machine_set_current_thread(thread);
+ 
+ 	/*
+@@ -501,20 +995,26 @@ arm_init(
+ 	 * preemption level is not really meaningful for the bootstrap thread.
+ 	 */
+ 	thread->machine.preemption_count = 0;
++	hes_early_line(0, "D12 10 CPU BOOTSTRAP");
+ 	cpu_bootstrap();
+ 
++	hes_early_line(0, "D12 11 RTCLOCK EARLY INIT");
+ 	rtclock_early_init();
+ 
+ 	kernel_debug_string_early("kernel_startup_bootstrap");
++	hes_early_line(0, "D12 12 KERNEL STARTUP BOOTSTRAP");
+ 	kernel_startup_bootstrap();
+ 
+ 	/*
+ 	 * Initialize the timer callout world
+ 	 */
++	hes_early_line(0, "D12 13 TIMER CALL INIT");
+ 	timer_call_init();
+ 
++	hes_early_line(0, "D12 14 CPU INIT");
+ 	cpu_init();
+ 
++	hes_early_line(0, "D12 15 PROCESSOR BOOTSTRAP");
+ 	processor_bootstrap();
+ 
+ 	if (PE_parse_boot_argn("maxmem", &maxmem, sizeof(maxmem))) {
+@@ -582,7 +1082,19 @@ arm_init(
+ 	pmap_first_pnum = (ppnum_t)atop(gDramBase);
+ 
+ 	boot_progress_stage("arm_vm_init enter");
++	hes_early_line(0, "D12 16 ARM VM INIT");
+ 	arm_vm_init(xmaxmem, args);
++	// TTBR0 is gone. Access just the bottom of the active scanout via XNU.
++	vm_offset_t hes_imem = ml_io_map(0x14680000UL, 0x1000UL);
++	if (hes_imem) {
++		hes_restart_reason = (volatile uint32_t *)(hes_imem + 0x65c);
++	}
++	hes_trace_base = ml_io_map_wcomb(0xfd200000UL, 0x2a8000UL);
++	if (hes_trace_base != 0) {
++		hes_trace_active = 2;
++		hes_draw(2190, "", 0xff60ffffU);
++		hes_early_line(0, "D12 24 ARM VM INIT RETURNED");
++	}
+ 	boot_progress_stage("arm_vm_init returned");
+ 
+ 	if (debug_boot_arg) {
+@@ -593,10 +1105,13 @@ arm_init(
+ 	sleep_token_buffer_init();
+ #endif
+ 
++	hes_early_line(0, "D12 25 PE CONSISTENT DEBUG INHERIT");
+ 	PE_consistent_debug_inherit();
+ 
+ 	/* Setup debugging output. */
++	hes_early_line(0, "D12 26 SERIAL INIT");
+ 	const unsigned int serial_exists = serial_init();
++	hes_early_line(0, "D12 27 KERNEL STARTUP INITIALIZE UPTO");
+ 	kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF);
+ 	kprintf("kprintf initialized\n");
+ 
+@@ -651,6 +1166,7 @@ arm_init(
+ 
+ 	cpu_machine_idle_init(TRUE);
+ 
++	hes_early_line(0, "D12 28 PE INIT PLATFORM");
+ 	PE_init_platform(TRUE, &BootCpuData);
+ 
+ 	/* Initialize the debug infrastructure system-wide and on the local core. */
+@@ -662,6 +1178,7 @@ arm_init(
+ 		panic("The cpumask=N boot arg cannot be used together with cpus=N, and the boot CPU must be enabled");
+ 	}
+ 
++	hes_early_line(0, "D12 29 ML MAP CPU PIO");
+ 	ml_map_cpu_pio();
+ 
+ #if APPLE_ARM64_ARCH_FAMILY
+@@ -670,6 +1187,7 @@ arm_init(
+ 
+ #endif
+ 
++	hes_early_line(0, "D12 30 CPU TIMEBASE INIT");
+ 	cpu_timebase_init(TRUE);
+ 
+ #if KPERF
+@@ -677,6 +1195,7 @@ arm_init(
+ 	kptimer_curcpu_up();
+ #endif /* KPERF */
+ 
++	hes_early_line(0, "D12 31 PE INIT CPU");
+ 	PE_init_cpu();
+ #if __arm64__
+ 	apt_msg_init();
+@@ -701,6 +1220,7 @@ arm_init(
+ 	 * against string vulnerabilities
+ 	 */
+ 	__stack_chk_guard &= ~(0xFFULL << 8);
++	hes_early_line(0, "D12 32 MACHINE STARTUP");
+ 	machine_startup(args);
+ }
+ 
+@@ -722,6 +1242,9 @@ arm_init_cpu(
+ #ifdef __arm64__
+ 	configure_timer_apple_regs();
+ 	configure_misc_apple_regs(false);
++	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
++	set_tcr(TCR_EL1_USER);
++	flush_core_tlb();
+ #endif
+ #if HAS_ARM_FEAT_SME
+ 	if (enable_sme) {
+diff --git a/osfmk/arm/model_dep.c b/osfmk/arm/model_dep.c
+index 0f8e9cbeebacfd11b3a71e5cd7b7bd1f6909bc4c..adff7cf12b5b02c85f1bbb74d645c80491136f37 100644
+--- a/osfmk/arm/model_dep.c
++++ b/osfmk/arm/model_dep.c
+@@ -952,6 +952,8 @@ SavePanicInfo(
+ 		return;
+ 	}
+ 	while (panic_info->eph_panic_log_offset == 0) {
++		/* Keep the early panic stop observable even under optimization. */
++		__asm__ volatile ("wfe" ::: "memory");
+ 		// rdar://87170225 (PanicHardening: audit panic code for naked spinloops)
+ 		// rdar://88094367 (Add test hooks for panic at different stages in XNU)
+ 		;
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index 40725072046a92e4bf14cd0f07cc24f6a0d4e546..d835bd3ca926809ed948be1c35ce3ae79e304226 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -240,6 +240,48 @@ const struct page_table_level_info pmap_table_level_info_4k[] =
+ 	}
+ };
+ 
++#if !defined(__ARM_16K_PG__) && XNU_TARGET_OS_OSX
++const struct page_table_level_info pmap_table_level_info_4k_user[] =
++{
++	[0] = {
++		.size       = ARM_4K_TT_L0_SIZE,
++		.offmask    = ARM_4K_TT_L0_OFFMASK,
++		.shift      = ARM_4K_TT_L0_SHIFT,
++		.index_mask = 0x00007f8000000000ULL,
++		.valid_mask = ARM_TTE_VALID,
++		.type_mask  = ARM_TTE_TYPE_MASK,
++		.type_block = ARM_TTE_TYPE_BLOCK
++	},
++	[1] = {
++		.size       = ARM_4K_TT_L1_SIZE,
++		.offmask    = ARM_4K_TT_L1_OFFMASK,
++		.shift      = ARM_4K_TT_L1_SHIFT,
++		.index_mask = ARM_4K_TT_L1_INDEX_MASK,
++		.valid_mask = ARM_TTE_VALID,
++		.type_mask  = ARM_TTE_TYPE_MASK,
++		.type_block = ARM_TTE_TYPE_BLOCK
++	},
++	[2] = {
++		.size       = ARM_4K_TT_L2_SIZE,
++		.offmask    = ARM_4K_TT_L2_OFFMASK,
++		.shift      = ARM_4K_TT_L2_SHIFT,
++		.index_mask = ARM_4K_TT_L2_INDEX_MASK,
++		.valid_mask = ARM_TTE_VALID,
++		.type_mask  = ARM_TTE_TYPE_MASK,
++		.type_block = ARM_TTE_TYPE_BLOCK
++	},
++	[3] = {
++		.size       = ARM_4K_TT_L3_SIZE,
++		.offmask    = ARM_4K_TT_L3_OFFMASK,
++		.shift      = ARM_4K_TT_L3_SHIFT,
++		.index_mask = ARM_4K_TT_L3_INDEX_MASK,
++		.valid_mask = ARM_PTE_TYPE_VALID,
++		.type_mask  = ARM_TTE_TYPE_MASK,
++		.type_block = ARM_TTE_TYPE_L3BLOCK
++	}
++};
++#endif
++
+ const struct page_table_level_info pmap_table_level_info_4k_stage2[] =
+ {
+ 	[0] = { /* Unused */
+@@ -285,8 +327,13 @@ const struct page_table_level_info pmap_table_level_info_4k_stage2[] =
+ };
+ 
+ const struct page_table_attr pmap_pt_attr_4k = {
++#if !defined(__ARM_16K_PG__) && XNU_TARGET_OS_OSX
++	.pta_level_info = pmap_table_level_info_4k_user,
++	.pta_root_level = (T0SZ_USER - 16) / 9,
++#else
+ 	.pta_level_info = pmap_table_level_info_4k,
+ 	.pta_root_level = (T0SZ_BOOT - 16) / 9,
++#endif
+ #if __ARM_MIXED_PAGE_SIZE__
+ 	.pta_commpage_level = PMAP_TT_L2_LEVEL,
+ #else /* __ARM_MIXED_PAGE_SIZE__ */
+@@ -310,9 +357,33 @@ const struct page_table_attr pmap_pt_attr_4k = {
+ 	.pta_page_size  = 4096,
+ 	.pta_pagezero_size = 4096,
+ 	.pta_page_shift = 12,
++#if !defined(__ARM_16K_PG__) && XNU_TARGET_OS_OSX
++	.pta_va_valid_mask = ARM_PTE_T0_REGION_MASK(TCR_EL1_USER),
++#else
+ 	.pta_va_valid_mask = ARM_PTE_T0_REGION_MASK(TCR_EL1_4KB),
++#endif
+ };
+ 
++#if !defined(__ARM_16K_PG__) && XNU_TARGET_OS_OSX
++const struct page_table_attr pmap_pt_attr_4k_kern = {
++	.pta_level_info = pmap_table_level_info_4k,
++	.pta_root_level = (T1SZ_BOOT - 16) / 9,
++	.pta_commpage_level = PMAP_TT_L1_LEVEL,
++	.pta_max_level  = PMAP_TT_L3_LEVEL,
++	.pta_ops = &native_pt_ops,
++	.ap_ro = ARM_PTE_AP(AP_RORO),
++	.ap_rw = ARM_PTE_AP(AP_RWRW),
++	.ap_rona = ARM_PTE_AP(AP_RONA),
++	.ap_rwna = ARM_PTE_AP(AP_RWNA),
++	.ap_xn = ARM_PTE_PNX | ARM_PTE_NX,
++	.ap_x = ARM_PTE_PNX,
++	.pta_page_size  = 4096,
++	.pta_pagezero_size = 4096,
++	.pta_page_shift = 12,
++	.pta_va_valid_mask = ARM_PTE_T1_REGION_MASK(TCR_EL1_BOOT),
++};
++#endif
++
+ const struct page_table_attr pmap_pt_attr_16k = {
+ 	.pta_level_info = pmap_table_level_info_16k,
+ 	.pta_root_level = PMAP_TT_L1_LEVEL,
+@@ -2319,7 +2390,11 @@ pmap_bootstrap(
+ 	 *	Initialize the kernel pmap.
+ 	 */
+ #if ARM_PARAMETERIZED_PMAP
++#if !defined(__ARM_16K_PG__) && XNU_TARGET_OS_OSX
++	kernel_pmap->pmap_pt_attr = &pmap_pt_attr_4k_kern;
++#else
+ 	kernel_pmap->pmap_pt_attr = native_pt_attr;
++#endif
+ #endif /* ARM_PARAMETERIZED_PMAP */
+ #if defined(XNU_ARM64_16K_PAGES) && XNU_ARM64_16K_PAGES
+ 	kernel_pmap->pmap_pt_attr = &bcm2837_16k_kernel_pt_attr;
+@@ -6326,6 +6401,9 @@ pmap_enter_options_internal(
+ 	}
+ 
+ 	if (__improbable((v < pmap->min) || (v >= pmap->max) || (v < pt_attr_pagezero_size(pt_attr)))) {
++		extern void hes_registers(const char *, uint64_t, uint64_t, uint64_t);
++		hes_registers(pmap == kernel_pmap ? "KERN VA MIN MAX" : "USER VA MIN MAX",
++		    v, pmap->min, pmap->max);
+ 		panic("%s: attempt to map illegal VA 0x%llx in pmap %p", __func__, (unsigned long long)v, pmap);
+ 	}
+ 
+@@ -8105,6 +8183,10 @@ pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
+ 	if ((pmap != kernel_pmap) && (pmap_get_pt_attr(pmap)->pta_tcr_value != get_tcr())) {
+ 		set_tcr(pmap_get_pt_attr(pmap)->pta_tcr_value);
+ 	}
++#elif !defined(__ARM_16K_PG__) && XNU_TARGET_OS_OSX
++	if ((pmap != kernel_pmap) && (get_tcr() != TCR_EL1_USER)) {
++		set_tcr(TCR_EL1_USER);
++	}
+ #endif /* __ARM_MIXED_PAGE_SIZE__ */
+ 
+ 
+@@ -13120,7 +13202,7 @@ pmap_user_va_bits(pmap_t pmap __unused)
+ 	uint64_t tcr_value = pmap_get_pt_attr(pmap)->pta_tcr_value;
+ 	return 64 - ((tcr_value >> TCR_T0SZ_SHIFT) & TCR_TSZ_MASK);
+ #else
+-	return 64 - T0SZ_BOOT;
++	return 64 - T0SZ_USER;
+ #endif
+ }
+ 
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index 2c7fc1cabddc83181fe83cce8522e783d98cb365..0f244995f9477357daf62f57cca83a470176c501 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -125,7 +125,7 @@ SECURITY_READ_ONLY_LATE(vm_offset_t) vm_kernelcache_top;
+ SECURITY_READ_ONLY_LATE(unsigned long) gVirtBase;
+ SECURITY_READ_ONLY_LATE(unsigned long) gPhysBase;
+ SECURITY_READ_ONLY_LATE(unsigned long) gPhysSize;
+-SECURITY_READ_ONLY_LATE(unsigned long) gT0Sz = T0SZ_BOOT;
++SECURITY_READ_ONLY_LATE(unsigned long) gT0Sz = T0SZ_USER;
+ SECURITY_READ_ONLY_LATE(unsigned long) gT1Sz = T1SZ_BOOT;
+ 
+ /* 23543331 - step 1 of kext / kernel __TEXT and __DATA colocation is to move
+@@ -2259,6 +2259,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ #else
+ 	static_memory_end = physmap_base + mem_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE); // worst possible case for block alignment
+ 	physmap_end = physmap_base + real_phys_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE);
++	{ extern void hes_early_line(unsigned, const char *); hes_early_line(0, "D12 17 ARM VM OUTSIDE INIT"); }
+ 	arm_vm_outside_init();
+ 	if (arm_vm_outside_end != 0) {
+ 		/*
+@@ -2331,9 +2332,12 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	 * to trampoline to KVA. this requires only 3 pages to stay resident.
+ 	 */
+ 	first_avail_phys = avail_start = args->topOfKernelData;
++	{ extern void hes_early_line(unsigned, const char *); hes_early_line(0, "D12 18 ARM VM EXCLUDED INIT"); }
+ 	arm_vm_excluded_init(args);
+ 
+ #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
++	{ extern void hes_early_line(unsigned, const char *); hes_early_line(0, "D12 19 ARM REPLACE IDENTITY MAP"); }
++	{ extern void hes_trace_end(void); hes_trace_end(); }
+ 	arm_replace_identity_map();
+ #endif
+ 
+@@ -2515,6 +2519,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	vm_prelink_sdata = segPRELINKDATAB;
+ 	vm_prelink_edata = segPRELINKDATAB + segSizePRELINKDATA;
+ 
++	{ extern void hes_early_line(unsigned, const char *); hes_early_line(0, "D12 20 ARM VM PROT INIT"); }
+ 	arm_vm_prot_init(args);
+ 
+ 	/*
+@@ -2555,14 +2560,19 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	kasan_init();
+ #endif /* KASAN */
+ 
++	{ extern void hes_early_line(unsigned, const char *); hes_early_line(0, "D12 21 ARM VM PHYSMAP INIT"); }
+ 	arm_vm_physmap_init(args);
++	{ extern void hes_early_line(unsigned, const char *); hes_early_line(0, "D12 22 SET MMU TTB ALTERNATE"); }
+ 	set_mmu_ttb_alternate(cpu_ttep & TTBR_BADDR_MASK);
++	{ extern void hes_early_line(unsigned, const char *); hes_early_line(0, "D12 23 TTBR1 SET - RETIRING TTBR0"); }
++	{ extern void hes_trace_end(void); hes_trace_end(); }
+ 
+ #if XNU_MONITOR
+ 	ml_enable_monitor();
+ #endif
+ 
+ 	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
++	set_tcr(TCR_EL1_USER);
+ 
+ 	flush_mmu_tlb();
+ 	kva_active = TRUE;
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index e74db8cead2afc9b7be67e2712a6470b99383fec..f4b0fd515a30516b8c0fb5f15c68bc09ef9d7a5a 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -3712,3 +3712,9 @@ ml_unsafe_kernel_text(void)
+ 	return false;
+ }
+ #endif /* DEVELOPMENT || DEBUG || CONFIG_DTRACE || CONFIG_CSR_FROM_DT */
++
++/* ArmCpu registers its callback during start. */
++void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = NULL;
++boolean_t (*arm64_platform_idle_enter_hook)(cpu_id_t, boolean_t, boolean_t (*)(void)) = NULL;
++void (*arm64_platform_idle_resume_hook)(cpu_id_t) = NULL;
++_Static_assert(KERNEL_STACK_SIZE == 32768, "HES stack ABI");
+diff --git a/osfmk/arm64/proc_reg.h b/osfmk/arm64/proc_reg.h
+index 51fdc9d3fcd35a77080eb478cb8592baaa57ea90..09fe17f67472cd67a238928535f0901c745a0646 100644
+--- a/osfmk/arm64/proc_reg.h
++++ b/osfmk/arm64/proc_reg.h
+@@ -1182,6 +1182,14 @@
+ #define TCR_EL1_4KB  (TCR_EL1_BASE | (T1SZ_BOOT << TCR_T1SZ_SHIFT) | (TCR_TG0_GRANULE_4KB))
+ #define TCR_EL1_16KB (TCR_EL1_BASE | (T1SZ_BOOT << TCR_T1SZ_SHIFT) | (TCR_TG0_GRANULE_16KB))
+ 
++#if !defined(__ARM_16K_PG__) && XNU_TARGET_OS_OSX
++#define T0SZ_USER    17ULL
++#define TCR_EL1_USER ((TCR_EL1_BOOT & ~(TCR_T0SZ_MASK << TCR_T0SZ_SHIFT)) | (T0SZ_USER << TCR_T0SZ_SHIFT))
++#else
++#define T0SZ_USER    T0SZ_BOOT
++#define TCR_EL1_USER TCR_EL1_BOOT
++#endif
++
+ /*
+  * Bit 55 of the VA is used to select which TTBR to use during a translation table walk.
+  */
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index c61d7c24bd854845fe4b01c1ad97e7c35cc01ff8..6effe649424cec30e36f6fdb85f00f5551ff52fa 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -641,6 +641,9 @@ panic_with_thread_kernel_state(const char *msg, arm_saved_state_t *ss)
+ 	arm_saved_state64_t *state = saved_state64(ss);
+ 
+ 	os_atomic_cmpxchg(&original_faulting_state, NULL, state, seq_cst);
++	/* Record the same fields used below by panic_plain before formatting. */
++	extern void hes_fault_rows(const char *, uint64_t, uint64_t, uint64_t, uint64_t, unsigned);
++	hes_fault_rows(msg, state->pc, state->lr, state->esr, state->far, ss->ash.flavor);
+ 
+ 	// rdar://80659177
+ 	// Read SoCD tracepoints up to twice — once the first time we call panic and
+@@ -1747,7 +1750,7 @@ user_fault_matches_pac_error_code(vm_offset_t fault_addr, uint64_t pc, bool data
+ 		 * EnhancedPAC2 CPUs don't encode error codes at fixed positions, so
+ 		 * treat all non-canonical address bits like potential poison bits.
+ 		 */
+-		uint64_t mask = fault_addr_bitmask(64 - T0SZ_BOOT, 54);
++		uint64_t mask = fault_addr_bitmask(64 - T0SZ_USER, 54);
+ 		if (!tbi) {
+ 			mask |= fault_addr_bitmask(56, 63);
+ 		}
+@@ -2866,6 +2869,8 @@ handle_svc(arm_saved_state_t *state)
+ 
+ 		/* Counting perhaps better in the handler, but this is how it's been done */
+ 		thread->syscalls_mach++;
++		extern void hes_mach_event(struct proc *, int);
++		hes_mach_event(get_bsdthreadtask_info(thread), trap_no);
+ 		mach_syscall(state);
+ 	} else {
+ 		/* Counting perhaps better in the handler, but this is how it's been done */
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+index 7e8b37889f8924bdfe6157be5f25f43f3d235801..29067825306027b2b6606c3cd78bbc053fef1068 100644
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -482,6 +482,22 @@ start_cpu:
+ 	.globl EXT(start_first_cpu)
+ LEXT(start_first_cpu)
+ 
++	// HES D5, MMU off. D4 confirmed 1440x2304 BGRA at 0xfc800000.
++	movz x16, #23568
++	movk x16, #64838, lsl #16
++	movz w17, #33023
++	movk w17, #65280, lsl #16
++	mov x8, #24
++91:	mov x9, #24
++92:	str w17, [x16], #4
++	sub x9, x9, #1
++	cbnz x9, 92b
++	add x16, x16, #4096
++	add x16, x16, #1568
++	sub x8, x8, #1
++	cbnz x8, 91b
++	dsb sy
++
+ 	// Unlock the core for debugging
+ 	msr		OSLAR_EL1, xzr
+ 	msr		DAIFSet, #(DAIFSC_ALL)				// Disable all interrupts
+@@ -637,10 +653,101 @@ Lkernelcache_base_found:
+ 
+ 	b Lbootstrap_tables_ready
+ Lbootstrap_tables_exhausted:
++
++	// HES D5, MMU off. D4 confirmed 1440x2304 BGRA at 0xfc800000.
++	movz x16, #23424
++	movk x16, #64838, lsl #16
++	movz w17, #0
++	movk w17, #65535, lsl #16
++	mov x8, #24
++91:	mov x9, #24
++92:	str w17, [x16], #4
++	sub x9, x9, #1
++	cbnz x9, 92b
++	add x16, x16, #4096
++	add x16, x16, #1568
++	sub x8, x8, #1
++	cbnz x8, 91b
++	dsb sy
++93: b 93b
+ 	// MMU is still off. Stop with the offending cursor/end preserved for
+ 	// the early debugger rather than corrupting memory or forging a map.
+ 	b Lbootstrap_tables_exhausted
+ Lbootstrap_tables_ready:
++
++	// HES D5, MMU off. D4 confirmed 1440x2304 BGRA at 0xfc800000.
++	movz x16, #23424
++	movk x16, #64838, lsl #16
++	movz w17, #65280
++	movk w17, #65535, lsl #16
++	mov x8, #24
++91:	mov x9, #24
++92:	str w17, [x16], #4
++	sub x9, x9, #1
++	cbnz x9, 92b
++	add x16, x16, #4096
++	add x16, x16, #1568
++	sub x8, x8, #1
++	cbnz x8, 91b
++	dsb sy
++#if defined(XNU_ARM64_16K_PAGES) && XNU_ARM64_16K_PAGES
++	// TTBR0 L1[0] already points at the identity L2. Use the final free
++	// bootstrap page for L3, mapping only the diagnostic 2 MiB as device.
++	add x16, x25, #(BOOTSTRAP_TABLE_BYTES >> 12), lsl #12
++	sub x16, x16, #4, lsl #12
++	cmp x2, x16
++	b.hs Lbootstrap_tables_exhausted
++	ldr x10, [x25]
++	add x11, x25, #8, lsl #12
++	orr x12, x11, #3
++	cmp x10, x12
++	b.ne Lbootstrap_tables_exhausted
++	ldr x12, [x11, #1008]
++	cbz x12, Lhes_fb16_empty
++	// Split an existing identity block only. Preserve all other leaves.
++	and x13, x12, #3
++	cmp x13, #1
++	b.ne Lbootstrap_tables_exhausted
++	ubfx x13, x12, #14, #34
++	cmp x13, #0x3f, lsl #12
++	b.ne Lbootstrap_tables_exhausted
++	orr x12, x12, #2
++	mov x10, #0
++Lhes_fb16_split:
++	str x12, [x16, x10, lsl #3]
++	add x12, x12, #4, lsl #12
++	add x10, x10, #1
++	cmp x10, #2048
++	b.lo Lhes_fb16_split
++Lhes_fb16_empty:
++	movz x17, #0x040f
++	movk x17, #0xfd40, lsl #16
++	movk x17, #0x0060, lsl #48
++	mov x10, #1280
++Lhes_fb16_fill:
++	str x17, [x16, x10, lsl #3]
++	add x17, x17, #4, lsl #12
++	add x10, x10, #1
++	cmp x10, #1408
++	b.lo Lhes_fb16_fill
++	orr x16, x16, #3
++	str x16, [x11, #1008]
++#else
++	// HES D6: only map the 2 MiB containing the diagnostic row.
++	// TTBR0 L1[3], L2[490], EL1 RW, AF, device, PXN and UXN.
++	ldr x16, [x25, #24]
++	cbnz x16, Lbootstrap_tables_exhausted
++	add x16, x25, #(BOOTSTRAP_TABLE_BYTES >> 12), lsl #12
++	sub x16, x16, #4096
++	cmp x2, x16
++	b.hs Lbootstrap_tables_exhausted
++	movz x17, #0x040d
++	movk x17, #0xfd40, lsl #16
++	movk x17, #0x0060, lsl #48
++	str x17, [x16, #3920]
++	orr x16, x16, #3
++	str x16, [x25, #24]
++#endif
+ 	/* Ensure TTEs are visible */
+ 	dsb		ish
+ 
+@@ -768,10 +875,45 @@ common_start:
+ 	PAC_INIT_KEY_STATE tmp=x0, tmp2=x1
+ #endif /* HAS_APPLE_PAC */
+ 
++	cbnz x21, 94f
++
++	// HES D5, MMU off. D4 confirmed 1440x2304 BGRA at 0xfc800000.
++	movz x16, #23280
++	movk x16, #64838, lsl #16
++	movz w17, #255
++	movk w17, #65535, lsl #16
++	mov x8, #24
++91:	mov x9, #24
++92:	str w17, [x16], #4
++	sub x9, x9, #1
++	cbnz x9, 92b
++	add x16, x16, #4096
++	add x16, x16, #1568
++	sub x8, x8, #1
++	cbnz x8, 91b
++	dsb sy
++94:
+ 	// Enable caches, MMU, ROP and JOP
+ 	MOV64   x0, SCTLR_EL1_DEFAULT
+ 	MSR_SCTLR_EL1_X0
+ 	isb		sy
++	cbnz x21, 95f
++
++	movz x16, #23136
++	movk x16, #64838, lsl #16
++	movz w17, #65535
++	movk w17, #65280, lsl #16
++	mov x8, #24
++91:	mov x9, #24
++92:	str w17, [x16], #4
++	sub x9, x9, #1
++	cbnz x9, 92b
++	add x16, x16, #4096
++	add x16, x16, #1568
++	sub x8, x8, #1
++	cbnz x8, 91b
++	dsb sy
++95:
+ 
+ #if !VMAPPLE
+ 	MOV64	x1, SCTLR_EL1_DEFAULT
+@@ -837,6 +979,22 @@ common_start:
+ 	mov	lr, x21
+ #endif
+ 
++	// HES D6: cold path only
++
++	movz x16, #22992
++	movk x16, #64838, lsl #16
++	movz w17, #65535
++	movk w17, #65535, lsl #16
++	mov x8, #24
++91:	mov x9, #24
++92:	str w17, [x16], #4
++	sub x9, x9, #1
++	cbnz x9, 92b
++	add x16, x16, #4096
++	add x16, x16, #1568
++	sub x8, x8, #1
++	cbnz x8, 91b
++	dsb sy
+ 	// Return to arm_init()
+ 	ret
+ 

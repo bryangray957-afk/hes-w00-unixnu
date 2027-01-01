@@ -19,7 +19,7 @@ struct Controller {
         if(a==t+8){assert(v==2);regs[(t+4)/4]&=~v;return;}
         regs[a/4]=v;
         if(a!=b+0x24 || v!=0x1010000)return;
-        assert(rd(t)==7 && !rd(b+0x20));
+        assert(rd(t)==7 && rd(b+0x20)==rd(b+0x2c));
         unsigned flags=rd(b+0x2c);
         assert(flags && flags<128 && !(flags&(flags+1)));
         if(mode==1)return;
@@ -41,6 +41,7 @@ struct Controller {
                 if(mode!=4)floor[k]=value&R::mask;
             }else{
                 assert(i==0 && flags==1 && rd(x+0x34)==(regs[0]>=0x40500?0x104u:0x108u));
+                assert(!rd(x+0x3c));
                 ++readCount;
                 regs[(x+0x44)/4]=mode==3 && readCount==8?1:mode==5?~0u:floor[k];
                 if(mode==9)regs[(x+0x44)/4]=0;
@@ -74,9 +75,9 @@ int main(){
         }else{
             assert(!ok && r.error);
             if(mode==9){
-                assert(r.error==12 && r.raised==127 && r.post==127 && !r.confirmed);
-                assert(!r.before && !r.after && !r.bit29 && io.readCount==21 && io.writes==7);
-                assert(!r.boot(io,p) && io.writes==7);
+                assert(r.error==14 && !r.raised && !r.post && !r.confirmed);
+                assert(!r.before && !r.after && !r.bit29 && io.readCount==7 && !io.writes);
+                assert(!r.boot(io,p) && !io.writes);
             }else if(mode==4)assert(r.error==12 && r.confirmed==1);
             else assert(!io.writes);
         }

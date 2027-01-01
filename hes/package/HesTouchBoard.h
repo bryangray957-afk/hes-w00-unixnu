@@ -11,6 +11,16 @@ constexpr unsigned probeTicks(bool backoff,bool first,bool active){
 constexpr unsigned spiPin(unsigned ctl){
     return (ctl&~0x3ffu)|0x44u|((ctl&(1u<<11))?(1u<<12):0u);
 }
+// Idempotent voltage/enable pair. No reset toggle or new TCS may be
+// issued until the owner has retired an earlier timed-out transaction.
+template<class Vote,class Sleep>
+bool retryGoodixRail(Vote vote,Sleep sleep){
+    for(unsigned n=0;n<4;n++){
+        if(vote())return true;
+        if(n!=3)sleep(2u<<n);
+    }
+    return false;
+}
 // HES stock-117 thp.ko, touch_driver_power_on_for_9966. CS stays
 // under SE2 control. Keep reset asserted if either active vote fails.
 template<class Reset,class Supply,class Sleep>

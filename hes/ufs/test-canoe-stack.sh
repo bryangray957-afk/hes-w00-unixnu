@@ -11,7 +11,7 @@ if [[ -x private/shim-test/bin/python && -f private/hes-android/stock-117/tree/v
 else
     echo "Stock Goodix parser replay skipped (Stock-117 HAL or local Unicorn environment unavailable)"
 fi
-for script in hes/ufs/{check_canoe_stock,check_canoe_icc,test-canoe-client,test-canoe-s1-stack,test-canoe-s1-diag,test-canoe-esi,test-canoe-worker,test-canoe-waits,test-canoe-parallel,test-canoe-depth,test-canoe-dispatch}.py \
+for script in hes/ufs/{check_canoe_stock,check_canoe_icc,test-canoe-client,test-canoe-s1-stack,test-canoe-s1-diag,test-canoe-esi,check_canoe_irq,test-canoe-worker,test-canoe-waits,test-canoe-parallel,test-canoe-depth,test-canoe-dispatch}.py \
               hes/system/test_async_window.py hes/system/test_window_alloc.py hes/scripts/{test-boot-events,test-ufs-boot-summary}.py; do
     "$python_bin" "$script"
 done

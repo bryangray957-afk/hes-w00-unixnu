@@ -3,8 +3,6 @@ from pathlib import Path
 import hashlib, json, os, sys
 root=Path(__file__).resolve().parents[2]
 os.chdir(root)
-os.environ['PATH']='/opt/homebrew/opt/llvm/bin:'+os.environ['PATH']
-os.environ['DEVELOPER_DIR']='/Applications/Xcode.app/Contents/Developer'
 tree=next(root.glob('upstream/out/hes/*/*/tree'))
 if os.getenv('HES_DESKTOP')=='1':
     import subprocess
@@ -142,7 +140,7 @@ if passive:
     if os.getenv('HES_KERNEL_ONLY')=='1': out=Path(os.environ['HES_KERNEL_OUT'])/'display'
 out.mkdir(parents=True,exist_ok=True)
 abi=json.loads((pkg/'legacy-display-26C5035r.json').read_text())
-assert hashlib.sha256(Path('private/d12-work/mac17j').read_bytes()).hexdigest()==abi['kernelcache_sha256']
+assert hashlib.sha256(Path(os.environ.get('HES_KERNELCACHE','private/d12-work/mac17j')).read_bytes()).hexdigest()==abi['kernelcache_sha256']
 probe=(pkg/'IcelandLegacyDisplayProbe.cpp').read_text()
 # Exclude OnePlus stats sampling, direct scanout and peripheral startup.
 probe=probe[:probe.index('extern void native_keystore_probe')]+'''void native_legacy_display_late_probe(void);
@@ -941,13 +939,15 @@ if os.getenv('HES_DAILY')=='1':
     else:
         assert os.getenv('HES_INTF_120')==os.getenv('HES_GUARDED_SCANOUT')=='1'
     sources.extend(sorted(f for f in (root/'hes/daily').iterdir() if f.is_file()))
+    for filename in ('hmtnv20.b2e','hn_bt_rf_hes_an00'):
+        sources.append(root/'private/hes-android/stock-117/tree/vendor/bt_firmware/image'/filename)
     sources.extend([local/'HesDailyIO.inc',local/'HesDailyTimer.inc',root/'hes/package/HesDaily.h',root/'hes/package/HesBrightness.h',root/'hes/package/HesPon.h'])
 sources.extend([local/'legacy_queue.py',local/'HesFramebufferBase.h'])
 if os.getenv('HES_HD224_120')=='1':sources.extend([local/'hd224.h',local/'hd224.py',out/'HesRates.h'])
 if os.getenv('HES_PANEL_CADENCE')=='1':sources.extend([local/'HesDpuCadence.h',local/'HesPanelTiming.h'])
 if os.getenv('HES_INTF_120')=='1':sources.append(local/'HesAutoRefresh.h')
 if os.getenv('HES_IDLE_REFRESH')=='1':sources.append(local/'HesIdleRefresh.h')
-if os.getenv('HES_DFPS')=='1':sources.append(local/'HesDfps.h')
+if os.getenv('HES_DFPS')=='1':sources.extend([local/'HesDfps.h',local/'HesRateControl.h',local.parent/'daily/HesRefresh.h'])
 if os.getenv('HES_BLANK_PACE')=='1':sources.append(local/'HesBlankPace.h')
 if os.getenv('HES_EDGE_PRESENT')=='1':sources.append(local/'HesFrameCost.h')
 if os.getenv('HES_FRAME_FLOW')=='1':sources.append(local/'HesFrameFlow.h')
@@ -980,7 +980,7 @@ if os.getenv("HES_DAILY")=="1" and os.getenv("HES_ROOT_STAGE")=="1":
     for pattern in ('*.py','*.inc','*.h','*.cpp','*.c'):
         sources.extend(sorted((local.parent/'dp').glob(pattern)))
     sources.extend(local.parent/'usb'/name for name in (
-        'HesHost.cpp','HesHostPages.h','HesDualRole.h','HesTypeC.h','HesQmp.h','HesConnectorInfo.h',
+        'HesHost.cpp','HesHostPages.h','HesDualRole.h','HesTypeC.h','HesQmp.h','HesConnectorInfo.h','HesSetupReset.h',
         'HesBulk.h','HesBulkAbi.h','HesBulkPages.h','HesBulkControl.h','HesBulkPort.c','audit157.h','xdci_setup243.h',
         'HesRepeater.inc','HesRepeater.h','HesWcdSwitch.h','HesWcdSwitch.cpp','HesWcdPins.h','HesWcdAux.h','HesRoleCore.h','build_host.py','dual_role.py',
         'command163.h','trb162.h','control160.h','ep161.h','cb3_243.h','stock243.h','ss243.h'))

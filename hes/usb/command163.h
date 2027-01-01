@@ -109,8 +109,16 @@ public:
         return stallControl(io);
     }
 #endif
-    // A bus reset with a submitted TRB requires full halt and a new queue.
+    // Unproven ownership, disconnect or an interrupted data/status stage
+    // still requires a full halt and a new queue.
     bool cancel(){return !started || fail(reset);}
+#ifdef HES_USB_DUAL_ROLE
+    bool retainedSetup(const Trb162::Page &page,bool completed)const{
+        return started && active && error==ok && !dir && firstOut &&
+               trb.retainedSetup(page,completed);
+    }
+    unsigned controlPhase()const{return unsigned(trb.phase());}
+#endif
     template<class IO> bool connect(IO &io){
         if(started)return fail(sequence);
         started=true;

@@ -10,6 +10,13 @@ def current(obj,flag,mode):
     return any(x in (flag,'-D'+flag) for x in args)==(os.getenv(mode)=='1')
 checks=[('osfmk',name,flag,mode) for name,flag,mode in [('pmap.o','HES_DAILY_DMA=1','HES_DAILY'),('cpu.o','HES_C4=1','HES_C4')]]
 checks.append(('bsd','kern_exec.o','HES_M6_SYSTEM_BT=1','HES_REUSE_M6'))
+# mockfs is optional (NMOCKFS=0 for the APFS desktop). Check a stale
+# object on either transition and require it if the build enabled it.
+mock=out/'bsd/DEVELOPMENT/mockfs.h'
+if (mock.with_name('mockfs_vnops.o').is_file() or
+    (mock.is_file() and any(x.split()[:2]==['#define','NMOCKFS'] and
+        len(x.split())>=3 and int(x.split()[2],0)>0 for x in mock.read_text().splitlines()))):
+    checks.append(('bsd','mockfs_vnops.o','HES_VM16K=1','HES_VM16K'))
 # Include the consumers of vm_shared_region_internal.h. XNU make does
 # not reliably rebuild these when only the compiler defines change.
 for component,units in (

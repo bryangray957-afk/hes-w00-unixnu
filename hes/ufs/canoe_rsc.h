@@ -21,14 +21,16 @@ struct CanoeRsc {
             unsigned a=b+24*i;
             io.wr(a+0x34,msg);
             io.wr(a+0x38,cmd[i].address);
-            if(!reply)io.wr(a+0x3c,cmd[i].data);
+            io.wr(a+0x3c,reply?0u:cmd[i].data);
         }
         unsigned enabled=(1u<<n)-1;
         io.wr(t,saved|bit);
-        // Completion comes from MSGID response requests. No inter-command dependency.
+        // Match the shared active-set sender. Wait for responses to
+        // selected commands, and never inherit a data slot on reads.
+        io.wr(b+0x20,enabled);
         io.wr(b+0x2c,enabled);
         io.wr(b+0x24,1u<<16);
-        if(io.rd(b+0x24)!=(1u<<16) || io.rd(b+0x2c)!=enabled){
+        if(io.rd(b+0x24)!=(1u<<16) || io.rd(b+0x2c)!=enabled || io.rd(b+0x20)!=enabled){
             io.wr(b+0x2c,0);io.wr(b+0x20,0);io.wr(b+0x24,ctrl);io.wr(t,saved);
             return fail(5);
         }
@@ -75,6 +77,10 @@ struct CanoeRsc {
             readMask|=1u<<i;
         }
         originalMc=floor[CanoeIcc::MC0];
+        // HES v4.03 responded with zero on all seven paths, including
+        // live storage and display paths, even after explicit votes.
+        // Without a credible baseline we cannot preserve shared voters.
+        if(!before)return fail(14);
         if(!plan.compose(floor,true,cmd))return fail(10);
         // Recheck under the same single-writer boot phase. Only send changed
         // resources, retaining the last-command commit for each VCD.

@@ -185,9 +185,11 @@ struct CanoeMcq {
         for(unsigned i=0;i<rings;i++)tail[i]=pos[i];
         for(auto &slot:owner)slot=maxRings;
         unsigned live=0,polling=0;
-        struct Pending {uint8_t pages,extra,second;bool client,sg;
+        // A four-PRD request may have exactly 256 pages. Keep its length
+        // without wrapping, within the existing 512-byte worker budget.
+        struct Pending {uint16_t pages;uint8_t extra,second;bool client:1,sg:1;
 #ifdef HES_UFS_DATA
-            bool data;
+            bool data:1;
 #endif
         };
         Pending activeJob[CanoePool::slots]{};
@@ -343,7 +345,7 @@ struct CanoeMcq {
                 for(unsigned j=0;j<words;j++)if(c[j]!=cmd[j])return abort(8);
                 if(!io.current())return abort(10);
                 owner[id]=uint8_t(q);
-                activeJob[id]={uint8_t(job.pages),uint8_t(job.extra),uint8_t(job.second),
+                activeJob[id]={uint16_t(job.pages),uint8_t(job.extra),uint8_t(job.second),
                                job.client!=0,vector
 #ifdef HES_UFS_DATA
                                ,job.data!=nullptr
@@ -389,19 +391,24 @@ struct CanoeMcq {
                     io.syncData(off,128);
                     auto rsp=ring(mem,off)+8;
 #ifdef HES_BALDUR_DESKTOP
-                    // Byte 7 is SCSI status. All other header fields,
-                    // the response code, OCS and residual must be clean.
+                    // BUSY / TASK SET FULL may report the whole transfer
+                    // as residual. Never replay a partial transfer. GOOD
+                    // still requires a clean header and the full payload.
                     const unsigned status=rsp[1];
                     const bool retry=status==0x08000000u || status==0x28000000u;
+                    const unsigned total=(activeJob[id].pages+activeJob[id].extra)*4096u;
+                    const unsigned residual=__builtin_bswap32(rsp[3]);
+                    const unsigned underflow=0x20u<<8;
+                    if((rsp[0]&~underflow)!=(0x21|(id<<24)) || residual>total ||
+                       ((rsp[0]&underflow) && !residual))return abort(13);
 #ifdef HES_UFS_DATA
                     // A completed CHECK CONDITION on Data must fail this
                     // store. Never replay it or poison unrelated root I/O.
-                    const bool check=activeJob[id].data && rsp[0]==(0x21|(id<<24)) &&
-                                     status==0x02000000u;
+                    const bool check=activeJob[id].data && status==0x02000000u;
                     if(check)feed.dataError(id,2);
                     else
 #endif
-                    if(rsp[0]!=(0x21|(id<<24)) || (status && !retry) || rsp[2] || rsp[3])
+                    if((status && !retry) || rsp[2] || (residual && (!retry || residual!=total)))
                         return abort(13);
 #else
                     if(rsp[0]!=(0x21|(id<<24)) || rsp[1] || rsp[2] || rsp[3])return abort(13);

@@ -3,6 +3,15 @@
 bool uartTxBytes(uintptr_t port,const uint8_t *buf,uint32_t len,BtCtx *live=nullptr){
     if(!len)return true;
     if(!buf || len>hes::BtBatch::limit+hes::BtBatch::maxCommand)return false;
+    if(rd32(port,0x40)&1u){native_bt_stats[12]=5;return false;}
+    const auto failTx=[&](unsigned why){
+        const bool idle=hes::btQuiesce([&](unsigned off){return rd32(port,off);},
+            [&](unsigned off,unsigned v){wr32(port,off,v);},
+            [](unsigned us){IODelay(us);},false);
+        if(idle)wr32(port,kGeniMIrqClr,0xffffffffu);
+        native_bt_stats[12]=idle?why:6u;
+        return false;
+    };
     const uint64_t baud=live && live->activeBaud?live->activeBaud:115200;
     const uint64_t end=nowMs()+200+(uint64_t(len)*10000+baud-1)/baud;
     wr32(port,kGeniMIrqClr,0xffffffffu);
@@ -13,12 +22,12 @@ bool uartTxBytes(uintptr_t port,const uint8_t *buf,uint32_t len,BtCtx *live=null
         if(live && (rd32(port,kGeniRxFifoSt)&0x01ffffffu))uartRxDrainToRing(live);
         const uint32_t irq=rd32(port,kGeniMIrqSt);
         if(irq&0x3fu){
+            if((irq&0x3fu)!=1 || written!=len)return failTx(4);
             wr32(port,kGeniMIrqClr,irq&0x3fu);
-            if((irq&0x3fu)!=1 || written!=len){native_bt_stats[12]=4;return false;}
             native_bt_stats[6]+=len;
             return true;
         }
-        if(nowMs()>=end){native_bt_stats[12]=written==len?2:1;return false;}
+        if(nowMs()>=end)return failTx(written==len?2:1);
         if(written<len){
             const unsigned used=rd32(port,kGeniTxFifoSt)&0x0fffffffu;
             if(used<14u){

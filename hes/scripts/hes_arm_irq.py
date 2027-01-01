@@ -5,7 +5,31 @@ import os
 import subprocess
 import sys
 
+def platform(body):
+    # Also accept a previously prepared component with the old HES patch.
+    # Rebuild the final unit from the translated DT address used by IOMemory.
+    if 'pa[q] = 0x17080000ull + offset;' in body:
+        for old,new in (
+            ('static uint64_t gFramesSize = 0;', 'static uint64_t gFramesSize = 0, gFramesPhysical = 0;'),
+            ('  gFramesSize = redistSize;', '  gFramesPhysical = bus[1] + regions[2] - bus[0];\n  gFramesSize = redistSize;'),
+            ('!gFrames || gFramesSize != 0x200000', '!gFrames || !gFramesPhysical || (gFramesPhysical & 65535) ||\n      gFramesPhysical > (1ull << 48) - 0x200000 || gFramesSize != 0x200000'),
+            ('pa[q] = 0x17080000ull + offset;', 'pa[q] = gFramesPhysical + offset;')):
+            if body.count(old)!=1:raise ValueError('ArmCpu GIC address anchor')
+            body=body.replace(old,new)
+    marker='// HES D223 diagnostic:'
+    if marker in body:
+        start=body.index(marker)
+        end=body.index('\n}',body.index('extern "C" unsigned hes_gic_test223 (void)',start))+2
+        body=body[:start].rstrip()+'\n'+body[end:].lstrip('\n')
+    share=body[body.index('extern "C" IOReturn armcpu_spi_share ('):]
+    if ('intid < 32 || intid >= 1020' not in share[:share.index('gSpiOwner[intid]')] or
+        'gFramesPhysical = bus[1] + regions[2] - bus[0]' not in body or
+        'pa[q] = gFramesPhysical + offset;' not in body or 'hes_gic_test223' in body):
+        raise ValueError('ArmCpu GIC registration contract')
+    return body
+
 def stage(body,c4=False):
+    body=platform(body)
     def one(a,b):
         nonlocal body
         if body.count(a)!=1:

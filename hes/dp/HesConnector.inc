@@ -49,6 +49,8 @@ extern "C" bool hes_external_start(void){
         OSSafeReleaseNULL(nub);
     }
     OSSafeReleaseNULL(parent);OSSafeReleaseNULL(pitch);OSSafeReleaseNULL(type);
-    __atomic_store_n(&hesExternalStage,ok?3u:4u,__ATOMIC_RELEASE);
+    // Only a successful register retains callbacks. Failure above has
+    // fully unwound this attempt. The role worker owns retry backoff.
+    __atomic_store_n(&hesExternalStage,ok?3u:1u,__ATOMIC_RELEASE);
     return ok;
 }

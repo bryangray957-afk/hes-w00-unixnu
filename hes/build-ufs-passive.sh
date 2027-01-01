@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+source "$(dirname "$0")/scripts/hes-toolchain.sh"
 cd "$(dirname "$0")/.."
 umask 077
 export HES_PASSIVE_LINK=1 HES_PASSIVE_PACKAGE=1 HES_KERNEL_READY=0
@@ -18,13 +19,12 @@ if [[ "${HES_KERNEL_ONLY:-0}" == 1 ]]; then
   trap 'rmdir private/.ufs-diag-lock || :' EXIT
   HES_KERNEL_OUT=$(mktemp -d "$PWD/private/hes-kernel.XXXXXX")
   export HES_KERNEL_OUT HES_REV=121 HES_D114=1
-  export PATH="$PWD/private/bin:/opt/homebrew/opt/llvm/bin:$PATH"
   echo "$HES_KERNEL_OUT"
   bash hes/build-kernel.sh
   bash hes/prelink-d121.sh
-  python3.14 -B hes/display/verify.py "$HES_KERNEL_OUT"
+  "$PYTHON" -B hes/display/verify.py "$HES_KERNEL_OUT"
   if [[ "${HES_GOODIX:-0}" == 1 ]]; then
-    python3.14 -B hes/scripts/test-goodix-image.py "$HES_KERNEL_OUT"
+    "$PYTHON" -B hes/scripts/test-goodix-image.py "$HES_KERNEL_OUT"
   fi
   echo "Verified prelinked kernel: $HES_KERNEL_OUT/kernel.macho"
   exit 0
@@ -44,7 +44,7 @@ restore(){
 }
 trap restore EXIT
 for dir in d121-work hes-d121; do mv "private/$dir" "$dest/old-$dir"; done
-xcrun clang++ -std=c++17 -DHES_PASSIVE_LINK -fsanitize=address,undefined hes/display/test-pre121.cpp -o "$dest/test"
+"$CXX" -std=c++17 -DHES_PASSIVE_LINK -fsanitize=address,undefined hes/display/test-pre121.cpp -o "$dest/test"
 "$dest/test"
 bash hes/build-d121.sh >"$dest/build.log" 2>&1 || { tail -10 "$dest/build.log"; exit 1; }
 grep -aq 'passive UFS E%u' private/d121-work/kernel.macho

@@ -1,4 +1,5 @@
 """Run CB0 switching, actual client path and MCQ together with a software walker."""
+import os
 from pathlib import Path
 import subprocess,tempfile
 here=Path(__file__).resolve().parent
@@ -152,7 +153,7 @@ with tempfile.TemporaryDirectory() as tmp:
     puts("HES MCQ: 84 dual PRD tails, S1 walks, exact mapped ends, group fences and revoke OK");
 }
 """
-    subprocess.run(['xcrun','clang++','-std=c++17','-fsanitize=address,undefined','-I',str(here),
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-fsanitize=address,undefined','-I',str(here),
                     '-x','c++','-','-o',tmp+'/tails'],input=tails,text=True,check=True)
     subprocess.run([tmp+'/tails'],check=True,timeout=20)
     small=code.split('    for(unsigned n:{0u,6u')[0]+r"""
@@ -164,10 +165,10 @@ with tempfile.TemporaryDirectory() as tmp:
     }
 }
 """
-    subprocess.run(['xcrun','clang++','-std=c++17','-DHES_STAGE_SMALL','-I',str(here),
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-DHES_STAGE_SMALL','-I',str(here),
                     '-x','c++','-','-o',tmp+'/small'],input=small,text=True,check=True)
     subprocess.run([tmp+'/small'],check=True)
-    subprocess.run(['xcrun','clang++','-std=c++17','-fsanitize=address,undefined','-I',str(here),
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-fsanitize=address,undefined','-I',str(here),
                     '-x','c++','-','-o',tmp+'/t'],input=code,text=True,check=True)
     subprocess.run([tmp+'/t'],check=True,timeout=10)
     subprocess.run([tmp+'/t','peer-timeout'],check=True,timeout=10)

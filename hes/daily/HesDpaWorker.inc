@@ -179,6 +179,10 @@ struct DpaSession {
 };
 static void dpaWorker(void *context,wait_result_t){
     auto *d=static_cast<DpaOutput *>(context);
+    // prepareDpa holds this gate until both callback routing and the
+    // client entry point are live. A failed thread start publishes neither.
+    IOLockLock(d->gate);
+    IOLockUnlock(d->gate);
     auto *a=&d->rx;
     uint32_t announced=0;
     while(dpaAvailable(d)){
@@ -205,10 +209,12 @@ static void dpaWorker(void *context,wait_result_t){
         const bool closed=session.close();
         if(!closed)__atomic_store_n(&d->retired,1u,__ATOMIC_RELEASE);
         IOLockLock(d->gate);
-        if(key==dpaCurrent(d) || !closed)dpaCancelLocked(d);
+        const bool removed=key==dpaCurrent(d);
+        if(removed || !closed)dpaCancelLocked(d);
         if(!closed && d->user)__atomic_store_n(&d->user->attached,0u,__ATOMIC_RELEASE);
         IOLockUnlock(d->gate);
         __atomic_store_n(&d->busy,0u,__ATOMIC_RELEASE);
+        if(removed && closed)hes_dpa_notify();
         if(!closed || failed){
             __atomic_store_n(&dpaError,!closed?13u:uint32_t(-rc),__ATOMIC_RELAXED);
             __atomic_fetch_add(&dpaFaults,1u,__ATOMIC_RELEASE);
@@ -232,8 +238,9 @@ static void prepareDpa(AudioCtx *play){
     d->rx.glinkCh=play->glinkCh;
     d->rx.adspUp=1;
     thread_t thread=nullptr;
+    if(d->gate)IOLockLock(d->gate);
     if(!d->gate || !d->rx.rxSpin || kernel_thread_start(dpaWorker,d,&thread)!=KERN_SUCCESS){
-        if(d->gate)IOLockFree(d->gate);
+        if(d->gate){IOLockUnlock(d->gate);IOLockFree(d->gate);}
         if(d->rx.rxSpin)IOSimpleLockFree(d->rx.rxSpin);
         IOFree(d,sizeof *d);
         dpaLog(-15);return;
@@ -242,5 +249,6 @@ static void prepareDpa(AudioCtx *play){
     __atomic_store_n(&dpaRx,&d->rx,__ATOMIC_RELEASE);
     if(!__atomic_load_n(&play->adspUp,__ATOMIC_ACQUIRE))dpaLinkDown();
     __atomic_store_n(&dpaDevice,d,__ATOMIC_RELEASE);
+    IOLockUnlock(d->gate);
     dpaLog(1,dpaSink(),0);
 }

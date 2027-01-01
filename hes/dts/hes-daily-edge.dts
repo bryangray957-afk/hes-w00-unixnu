@@ -1,0 +1,3 @@
+/include/ "hes-edge.dts"
+/include/ "daily.dtsi"
+/include/ "daily-reserved.dtsi"

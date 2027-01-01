@@ -51,14 +51,14 @@ extern "C" bool hesGmuMessageIrq(bool enable) {
     if(!enable)hesHfiMaskSaved=false;
     return true;
 }
-extern "C" bool hesGmuMessageAsserted() {
+extern "C" int hesGmuMessageState() {
     // Boot-lifetime inhibit-cache mapping. Do not touch the MMIO trace
     // cursor, acquire locks, clear an interrupt or drain HFI from the ISR.
     const auto &w=gGmuWindows[IGM_WIN_GMU];
     constexpr unsigned reg=IGM_GMU(IGM_GMU2HOST_INTR_INFO);
-    if(!w.va || reg+4>w.length)return false;
+    if(!w.va || reg+4>w.length)return -1;
     const uint32_t bits=*reinterpret_cast<volatile uint32_t *>(w.va+reg);
-    return (bits&(1u|IGM_CM3_FAULT))==1u;
+    return (bits&IGM_CM3_FAULT)?-1:int(bits&1u);
 }
 #endif
 extern "C" uint64_t hes_async_stats[13];

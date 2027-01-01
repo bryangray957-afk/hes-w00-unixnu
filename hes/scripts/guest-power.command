@@ -80,6 +80,71 @@ show_fan_sample() {
     fi
     if (( light<0 )); then printf '灯效供电尚未确认（%d）\n' $light; fi
 }
+typeset -r ratepattern='"HESPanelRate" = "([0-9]{1,3}) ([0-9]{1,10}) ([0-9]{1,10}) ([0-9]{1,3}) ([0-9]{1,10}) ([0-9]{1,3})"'
+typeset -r flowpattern='"HESVideoFlow" = "([0-9]{1,10}( [0-9]{1,10}){6} -?[0-9]{1,10}( [0-9]{1,10}){6})"'
+typeset lastRate='' lastFlow='' videoState=''
+typeset -i lastSubmit=-1 lastFeed=-1 lastDecode=-1 lastDeliver=-1 lastFault=-1
+show_video_delta() {
+    # IORegistry reports totals for all clients. An idle VPU alone cannot
+    # distinguish buffering, a paused player and a software decoder.
+    local -i submit=$1 feed=$2 decode=$3 deliver=$4 fault=$5
+    local state
+    if (( lastSubmit<0 || submit<lastSubmit || feed<lastFeed || decode<lastDecode ||
+          deliver<lastDeliver || fault<lastFault )); then
+        state='正在采样，累计帧数仅供参考'
+    elif (( decode>lastDecode )); then
+        state="硬解有输出　新增 $((decode-lastDecode)) 帧　交回播放器 $((deliver-lastDeliver)) 帧"
+    elif (( deliver>lastDeliver )); then
+        state="正在交回已解码的帧　新增 $((deliver-lastDeliver)) 帧"
+    elif (( fault>lastFault )); then
+        state='硬解会话报错，等待恢复'
+    elif (( feed>lastFeed )); then
+        state='硬件已收到输入，暂未出帧'
+    elif (( submit>lastSubmit )); then
+        state='系统已提交，硬件暂未收到新帧'
+    else
+        state='未见新增硬解帧，无法据此判定软解'
+    fi
+    if [[ $state != $videoState ]] || (( decode>lastDecode || deliver>lastDeliver )); then
+        printf '视频本次采样（全系统）　%s\n' "$state"
+    fi
+    videoState=$state
+    lastSubmit=$submit lastFeed=$feed lastDecode=$decode lastDeliver=$deliver lastFault=$fault
+}
+show_panel_video() {
+    local -a rates flow
+    if [[ $1 =~ $ratepattern && $MATCH != $lastRate ]]; then
+        lastRate=$MATCH
+        rates=("${match[@]}")
+        if (( !rates[6] )); then
+            print '面板动态刷新尚未启用'
+        elif (( !rates[1] )); then
+            printf '面板启动档 %u Hz　等待确认首次动态切换\n' $rates[6]
+        else
+            printf '面板最近确认 %u Hz　切至 60 Hz %u 次　切至其他档 %u 次　恢复原档 %u 次\n' $rates[1] $rates[2] $rates[3] $rates[5]
+        fi
+    fi
+    if [[ $1 =~ $flowpattern ]]; then
+        local sample=$MATCH
+        flow=(${=match[1]})
+        if (( $#flow==14 && flow[14]==2 )); then
+            show_video_delta $flow[1] $flow[2] $flow[3] $flow[4] $flow[10]
+            [[ $sample != $lastFlow ]] || return 0
+            lastFlow=$sample
+            printf '视频累计　提交 %u　硬件输入 %u　硬解返回 %u　交回播放器 %u　丢弃 %u\n' $flow[1] $flow[2] $flow[3] $flow[4] $flow[5]
+            if (( flow[6] || flow[9] || flow[10] || flow[12] )); then
+                printf '视频错误　接口 %u（%u/%d）　帧 %u　会话 %u　固件 %u\n' $flow[6] $flow[7] $flow[8] $flow[9] $flow[10] $flow[12]
+            fi
+        else
+            lastSubmit=-1
+            if [[ $sample != $lastFlow ]]; then print '等待视频服务就绪'; fi
+            lastFlow=$sample
+        fi
+    else
+        lastSubmit=-1
+        lastFlow=''
+    fi
+}
 print '电量与功率　按 Control-C 退出'
 print 'USB 输入包含充电和供电损耗，整机耗电量仍需独立测量。'
 typeset waiting=''
@@ -93,5 +158,6 @@ while true; do
         waiting=yes
     fi
     show_fan_sample "$listing"
+    show_panel_video "$listing"
     /bin/sleep 5
 done

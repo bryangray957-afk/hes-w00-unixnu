@@ -157,27 +157,32 @@ struct Stock243 {
     }
 #endif
     bool idle(bool allowHsSuspend=false,unsigned *detail=nullptr,bool *settling=nullptr,
-              bool allowPipeSuspend=false) const {
+              bool allowPipeSuspend=false,bool cold=false) const {
         if(detail)*detail=0x800; // wrapper/clocks or PHY unavailable
         if(settling)*settling=false;
         sync();
         if(!powered())return false;
         Preflight172 p{};
         unsigned changed=0;
+        bool unsafeHandoff=false;
         auto read=[&](unsigned off){
             const uint32_t value=d[off/4];
+            // Check the very same two DSTS samples as the ownership
+            // predicate. A third read can miss a transient loss of HALT.
+            if(cold && off==0x70c && (value&0xff400000u)!=0x00400000u)
+                unsafeHandoff=true;
 #ifdef HES_USB_DUAL_ROLE
             // CEytWe E60B3200. DSTS[21:0] is link state, RX FIFO,
             // SOFFN and connection speed, all allowed to move after
             // disconnect. Retain DEVCTRLHLT in BOTH samples. Never mask
             // a dead bus or weaken the cold handoff or DMA checks.
-            if(parked && off==0x70c && value!=~0u)return value&~0x003fffffu;
+            if(parked && off==0x70c && value!=~0u)return Preflight172::clockStatus(value);
 #endif
             return value;
         };
 #ifdef HES_USB_DUAL_ROLE
         auto bulkIdle=[&](){
-            if(!parked)return true;
+            if(!parked && !cold)return true;
             const unsigned out=d[523],in=d[527];
             if(out==~0u || in==~0u){if(detail)*detail=1;return false;}
             if(!((out|in)&0x400u))return true;
@@ -193,9 +198,18 @@ struct Stock243 {
 #ifdef HES_USB_DUAL_ROLE
         if(!bulkIdle())return false;
 #endif
-        if((d[128]&(allowHsSuspend?0x80000000u:0x80000040u)) ||
-           (d[176]&(allowPipeSuspend?0x80000000u:0x80020000u)))
+        if(d[128]&(allowHsSuspend?0x80000000u:0x80000040u)){
+            if(detail)*detail=0x840;
             return false;
+        }
+        if(d[176]&(allowPipeSuspend?0x80000000u:0x80020000u)){
+            if(detail)*detail=0x880;
+            return false;
+        }
+        if(unsafeHandoff){
+            if(detail)*detail=(p.flags&1)?1:((p.flags&4)?4:0x808);
+            return false;
+        }
         if(detail)*detail=p.flags;
         // DSTS can change as the PHY samples the new DCFG speed. Permit
         // another read only when both DCTL samples were stopped, with
@@ -307,19 +321,37 @@ public:
         return last;
     }
     bool start(unsigned rep,bool deferred=false){
-        return startStopped(rep,deferred,[&](){return idle();});
+        unsigned detail=0;
+        auto stopped=[&](){
+#ifdef HES_USB_DUAL_ROLE
+            if(deferred){
+                // tjMR35 C0108000: DSTS can change just as the boot mux
+                // ungates. Re-sample the entire idle predicate before
+                // writing anything else. No retry of a write, lost HALT,
+                // new endpoint, address, interrupt or DMA ownership.
+                for(unsigned pass=0;;++pass){
+                    bool settling=false;
+                    if(idle(false,&detail,&settling,false,true))return true;
+                    if(!settling || detail!=2 || pass>=8 || !waitUs)return false;
+                    waitUs(pass<4?25u:1000u);
+                }
+            }
+#endif
+            return idle(false,&detail);
+        };
+        return startStopped(rep,deferred,stopped,detail);
     }
     // UEFI UsbConfigDxe InitCommon always precedes Usbfn's CSFTRST.
     // A stopped firmware queue can still contain the old pointer and
     // a command waiting on PIPE. Reset178 verifies that exact snapshot
     // instead of pretending that the normal idle() check has passed.
     template<class Stopped>
-    bool startStopped(unsigned rep,bool deferred,Stopped stopped){
+    bool startStopped(unsigned rep,bool deferred,Stopped stopped,const unsigned &why){
         if(fault || !sync || !waitUs || !d || !q || !link || !ref || !m31 || !eud)
             return reject(1,mapping);
         if(parked || !stopped() || !laneReady())return reject(2,ownership);
         auto change=[&](unsigned step,Page p,unsigned mask,unsigned bits,unsigned expected=~0u){
-            if(!stopped())return reject(step,lostIdle);
+            if(!stopped())return reject(step,lostIdle,why);
             return writeChecked(step,p,mask,bits,expected);
         };
         auto program=[&](unsigned step,const auto &seq){
@@ -352,7 +384,7 @@ public:
         if(!refsOn() || !laneReady() || Photo243::phy(m31,sync)!=readyPhy)
             return reject(9,ownership);
         if(!ss && !change(10,d+448,7,0,cfg))return false;
-        if(!stopped())return reject(11,lostIdle);
+        if(!stopped())return reject(11,lostIdle,why);
         if(ss ? !program(11,superSpeed) : !switchUtmi(saved))return false;
         if(!program(16,common))return false;
         if(!laneReady() || (q[0x810/4]&0x10100000)!=0x10000000)

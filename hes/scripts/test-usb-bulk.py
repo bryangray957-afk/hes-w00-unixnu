@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Run both file utility roles locally without opening any USB service."""
 from pathlib import Path
-import os, socket, struct, subprocess, tempfile, stat, zlib
+import hmac, os, socket, struct, subprocess, tempfile, stat, zlib
 
 src=Path(__file__).with_name('hes-usb.c')
 block=32768
-payload=block-32
-magic=0x31425348
+payload=block-64
+magic=0x32425348
+key=os.urandom(32)
+def mac(secret,data):return hmac.digest(secret,data,'sha256')
 def spawn(side,verb,name,stream=False):
     return subprocess.Popen([tool,verb,name],env=dict(os.environ,HES_TEST_FD=str(side.fileno()),HES_USB_PROGRESS=str(int(stream))),
             pass_fds=[side.fileno()],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
@@ -19,7 +21,16 @@ def check(p,code):
     assert p.returncode==code,(p.returncode,out,err.decode(errors='replace'))
     if not code:assert b'CRC32' in out
 def frame(k,size,off=0,data=b'',crc=0):
-    return struct.pack('<IIQQII',magic,k,size,off,len(data),crc).ljust(32,b'\0')+data.ljust(payload,b'\0')
+    packet=struct.pack('<IIQQII',magic,k,size,off,len(data),crc)+data.ljust(payload,b'\0')
+    return packet+mac(session,packet)
+def handshake(sock):
+    client=os.urandom(32)
+    sock.sendall(struct.pack('<II',magic,256).ljust(32,b'\0')+client+bytes(block-64))
+    proof=take(sock)
+    assert struct.unpack_from('<II',proof)==(magic,257)
+    secret=mac(key,b'HESUSBv2'+client+proof[32:64])
+    assert hmac.compare_digest(proof[-32:],mac(secret,proof[:-32]))
+    return secret
 def take(sock):
     result=bytearray()
     while len(result)<block:
@@ -30,6 +41,8 @@ def take(sock):
 with tempfile.TemporaryDirectory() as work:
     t=Path(work).resolve()
     tool=t/'test'
+    header=t/'pair.h'
+    header.write_text('#define HES_USB_PAIR_BYTES {'+','.join(map(str,key))+'}\n')
     subprocess.run(['xcrun','clang++','-std=c++17','-Wall','-Wextra','-Werror','-fobjc-arc',
                     '-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all',
                     src.parents[1]/'tests/connector.mm','-framework','Foundation','-o',tool],check=True)
@@ -38,9 +51,47 @@ with tempfile.TemporaryDirectory() as work:
     for flags in ([*window,'-DHES_USB_GUEST','-framework','IOKit','-target','arm64e-apple-macos27.0'],
                   [*window,'-framework','IOKit','-framework','CoreFoundation'],
                   ['-DHES_USB_REPLAY','-fsanitize=address,undefined','-fno-sanitize-recover=all']):
-        subprocess.run(['xcrun','clang','-std=gnu17','-O1','-Wall','-Wextra','-Werror',src,'-lz',
+        subprocess.run(['xcrun','clang','-std=gnu17','-O1','-Wall','-Wextra','-Werror','-include',header,src,'-lz',
                        *flags,'-o',tool],check=True)
     a=t/'源 文件';b=t/'接收 文件'
+    for fd in (None,'','invalid','-1','1','2','4a',str(1<<40)):
+        env={} if fd is None else {'HES_TEST_FD':fd}
+        res=subprocess.run([tool,'receive',a],env=env,capture_output=True,timeout=5)
+        assert res.returncode==1 and not a.exists()
+    # Empty MACs, a mismatched pairing, a modified data record (even with a
+    # valid CRC), stale proof and legacy frames must never publish a file.
+    stale=None
+    for why in ('wrong','tamper','replay','v1'):
+        x,y=socket.socketpair()
+        with x,y:
+            x.settimeout(5)
+            job=spawn(y,'receive',a)
+            if why=='v1':x.sendall(struct.pack('<II',0x31425348,1).ljust(block,b'\0'))
+            else:
+                session=handshake(x)
+                hello=frame(1,3)
+                if why=='wrong':x.sendall(hello[:-32]+mac(os.urandom(32),hello[:-32]))
+                if why=='tamper':
+                    stale=hello
+                    x.sendall(hello)
+                    assert take(x)==frame(2,3)
+                    bad=frame(3,3,data=b'abc',crc=zlib.crc32(b'abc'))
+                    x.sendall(bad[:-1]+bytes([bad[-1]^1]))
+                if why=='replay':x.sendall(stale)
+        check(job,1)
+        assert not a.exists() and not list(t.glob('*.hes.*'))
+    # No length or payload is sent to an unauthenticated receiver.
+    a.write_bytes(b'sensitive')
+    x,y=socket.socketpair()
+    with x,y:
+        x.settimeout(5)
+        job=spawn(y,'send',a)
+        challenge=take(x)
+        assert struct.unpack_from('<IIQQ',challenge)==(magic,256,0,0)
+        assert b'sensitive' not in challenge
+        x.sendall(struct.pack('<II',magic,257).ljust(block,b'\0'))
+        check(job,1)
+    a.unlink()
     for n in [0,1,63,64,512,1024,payload-1,payload,payload+1,payload*2,2**20+183]:
         data=os.urandom(n);a.write_bytes(data)
         x,y=socket.socketpair()
@@ -62,6 +113,7 @@ with tempfile.TemporaryDirectory() as work:
         with x,y:
             x.settimeout(5)
             p=spawn(y,'receive',a)
+            session=handshake(x)
             x.sendall(frame(1,(1<<64)-1 if kind=='huge' else 3))
             if kind!='huge':
                 assert take(x)==frame(2,3)
@@ -95,6 +147,7 @@ with tempfile.TemporaryDirectory() as work:
     with x,y:
         x.settimeout(5)
         task=spawn(y,'receive',a,True)
+        session=handshake(x)
         x.sendall(frame(1,1000))
         assert take(x)==frame(2,1000)
         task.terminate()
@@ -106,4 +159,4 @@ with tempfile.TemporaryDirectory() as work:
         for op,f in (('receive',b),('receive',a),('send',a),('send',t)):
             check(spawn(y,op,f),2)
     assert b.read_bytes()==saved
-print("HES USB file transport: 11 boundary sizes, CRC32, interruption, bad records and no overwrite OK")
+print("HES USB file transport: paired HSB2, wrong key, replay, tamper, legacy rejection, 11 boundary sizes, CRC32, interruption, bad records and no overwrite OK")

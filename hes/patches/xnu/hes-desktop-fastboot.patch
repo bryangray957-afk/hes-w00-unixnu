@@ -114,7 +114,7 @@
  hes_panic_fastboot(void)
 --- a/bsd/kern/kern_shutdown.c
 +++ b/bsd/kern/kern_shutdown.c
-@@ -71,6 +71,42 @@
+@@ -71,6 +71,87 @@
  
  #include <sys/kdebug.h>
  
@@ -123,41 +123,86 @@
 +extern unsigned hes_fb_prepare(void);
 +extern void hes_record(const char *);
 +
-+/* The GUI requests a destination only. It cannot authorize a reboot.
-+ * Inspect the volatile home before unmount. Never read file contents. */
++#include <sys/codesign.h>
++#include <sys/proc_private.h>
++#include <sys/sysctl.h>
++#include <mach/mach_time.h>
++
++/* Only the signed confirmation dialog in the root-owned boot add-on may
++ * set a destination. No request in the writable home directory is trusted.
++ * This control cannot reboot the machine. The normal OS reboot path remains
++ * responsible for authorization and shutdown. */
++static uint64_t hes_menu_ticket;
++
++static bool
++hes_menu_caller(void)
++{
++	const uint64_t flags = proc_selfcsflags();
++	if ((flags & (CS_RUNTIME | CS_VALID | CS_DEBUGGED | CS_GET_TASK_ALLOW)) !=
++	    (CS_VALID | CS_RUNTIME) || !cs_valid(current_proc())) {
++		return false;
++	}
++	vnode_t image = proc_getexecutablevnode(current_proc());
++	if (image == NULLVP) {
++		return false;
++	}
++	vnode_t trusted = NULLVP;
++	vfs_context_t ctx = vfs_context_current();
++	bool ok = false;
++	if (!vnode_lookup("/private/var/ngpu/bin/hes-fbmenu", VNODE_LOOKUP_NOFOLLOW_ANY, &trusted, ctx)) {
++		struct vnode_attr va;
++		VATTR_INIT(&va);
++		VATTR_WANTED(&va, va_uid);
++		VATTR_WANTED(&va, va_mode);
++		VATTR_WANTED(&va, va_nlink);
++		ok = image == trusted && vnode_isreg(trusted) && !vnode_getattr(trusted, &va, ctx) &&
++		    VATTR_IS_SUPPORTED(&va, va_uid) && VATTR_IS_SUPPORTED(&va, va_mode) &&
++		    VATTR_IS_SUPPORTED(&va, va_nlink) && va.va_uid == 0 && va.va_nlink == 1 &&
++		    !(va.va_mode & 0022);
++		vnode_put(trusted);
++	}
++	vnode_put(image);
++	return ok;
++}
++
++static int
++hes_menu_request SYSCTL_HANDLER_ARGS
++{
++	unsigned enabled = 0;
++	int requested = -1;
++	if (!req->newptr || req->newlen != sizeof(requested) ||
++	    !PE_parse_boot_argn("hes-fbmenu", &enabled, sizeof(enabled)) || enabled != 1 ||
++	    !hes_menu_caller()) {
++		return EPERM;
++	}
++	int error = SYSCTL_IN(req, &requested, sizeof(requested));
++	if (error || (requested != 0 && requested != 1)) {
++		return error ? error : EINVAL;
++	}
++	__atomic_store_n(&hes_menu_ticket, requested ? mach_continuous_time() : 0, __ATOMIC_RELEASE);
++	return 0;
++}
++SYSCTL_PROC(_kern, OID_AUTO, hes_menu_destination,
++    CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
++    0, 0, hes_menu_request, "I", "Confirm next HES desktop restart destination");
++
 +static bool
 +hes_fastboot_requested(int howto)
 +{
-+	unsigned enabled = 0;
-+	if (howto & (RB_PANIC | RB_HALT | RB_UPSDELAY | RB_NOSYNC | RB_QUICK) ||
-+	    !PE_parse_boot_argn("hes-fbmenu", &enabled, sizeof(enabled)) || enabled != 1) {
++	const uint64_t then = __atomic_exchange_n(&hes_menu_ticket, 0, __ATOMIC_ACQ_REL);
++	const uint64_t now = mach_continuous_time();
++	if (!then || then > now || (howto & (RB_PANIC | RB_HALT | RB_UPSDELAY | RB_NOSYNC | RB_QUICK))) {
 +		return false;
 +	}
-+	vnode_t vp = NULLVP;
-+	vfs_context_t ctx = vfs_context_current();
-+	if (vnode_lookup("/Users/hes/.hes-fastboot-once", VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx)) {
-+		return false;
-+	}
-+	struct vnode_attr va;
-+	VATTR_INIT(&va);
-+	VATTR_WANTED(&va, va_uid);
-+	VATTR_WANTED(&va, va_mode);
-+	VATTR_WANTED(&va, va_create_time);
-+	struct timeval now;
-+	microtime(&now);
-+	bool ok = vnode_isdir(vp) && !vnode_getattr(vp, &va, ctx) &&
-+	    VATTR_IS_SUPPORTED(&va, va_uid) && VATTR_IS_SUPPORTED(&va, va_mode) &&
-+	    VATTR_IS_SUPPORTED(&va, va_create_time) && va.va_uid == 501 &&
-+	    (va.va_mode & 07777) == 0700 && va.va_create_time.tv_sec <= now.tv_sec &&
-+	    va.va_create_time.tv_sec > now.tv_sec - 45;
-+	vnode_put(vp);
-+	return ok;
++	uint64_t ns = 0;
++	absolutetime_to_nanoseconds(now - then, &ns);
++	return ns < 45ull * NSEC_PER_SEC;
 +}
 +
  uint32_t system_inshutdown = 0;
  uint32_t final_shutdown_stage = 0;
  
-@@ -186,6 +222,7 @@
+@@ -186,6 +267,7 @@
  reboot_kernel(int howto, char *message)
  {
  	int hostboot_option = 0;
@@ -165,7 +210,7 @@
  	uint64_t startTime;
  
  	if ((howto & (RB_PANIC | RB_QUICK)) == (RB_PANIC | RB_QUICK)) {
-@@ -199,6 +236,11 @@
+@@ -199,6 +281,11 @@
  		return EBUSY;
  	}
  
@@ -177,7 +222,7 @@
  	lck_mtx_lock(&vm_swap_data_lock);
  
  	/* Turn OFF future swapfile reclaimation / compaction etc.*/
-@@ -352,6 +394,9 @@
+@@ -352,6 +439,9 @@
  		hostboot_option = HOST_REBOOT_UPSDELAY;
  	}
  

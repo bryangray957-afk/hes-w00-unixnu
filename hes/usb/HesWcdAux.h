@@ -32,7 +32,10 @@ struct WcdAux {
         return true;
     }
     template<class Wire> bool read(Wire &w,unsigned r,uint8_t &v){
-        return select(w,r>>8) && w.get(uint8_t(r),v) && v!=255;
+        // 0x080 can legitimately become 0xff by ORing in 0xe0. The
+        // transport checks ACK. Page, switch and MG status are checked
+        // separately and must still reject an unresponsive codec.
+        return select(w,r>>8) && w.get(uint8_t(r),v) && (v!=255 || r==0x080);
     }
     template<class Wire> bool change(Wire &w,uint16_t reg,uint8_t bits,uint8_t desired,bool record=true){
         uint8_t before;

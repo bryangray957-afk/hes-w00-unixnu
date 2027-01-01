@@ -87,7 +87,12 @@ static bool pairDisplay(IORegistryEntry *entry,IOService *device,unsigned depth)
     return found;
 }
 extern unsigned hes_diag_touch[5];
-static unsigned pairSeen,acceptedSeq;
+static unsigned pairSeen,acceptedSeq,idleLiftSeq;
+// A pre-attach press may never have reached HID. A no-op release on the
+// HID work loop settles the producer, without inventing a reported lift.
+void hes_hid_idle_lift(unsigned seq){
+    __atomic_store_n(&idleLiftSeq,seq,__ATOMIC_RELEASE);
+}
 #ifdef HES_TABLET_UI
 // One successful HID down per gesture. No coordinates or contact identifiers.
 uint64_t hes_press_tick;
@@ -302,9 +307,41 @@ extern "C" bool hes_touch_frame(const HesFinger *f,unsigned n) {
 #endif
 #ifdef HES_GOODIX
     static hes::TouchFilter filter;
-    if(!n && !hadContacts && !filter.noise.had_down && !filter.pending)return true;
+    static bool pendingLift=false;
+    static uint64_t liftDue=0;
+    static unsigned liftSeq=0,liftRetries=0;
+    if(!pendingLift && !n && !hadContacts && !filter.noise.had_down && !filter.pending)return true;
     uint64_t now;
     absolutetime_to_nanoseconds(mach_absolute_time(),&now);
+    auto liftDone=[](unsigned seq){
+        return __atomic_load_n(&acceptedSeq,__ATOMIC_ACQUIRE)==seq ||
+               __atomic_load_n(&idleLiftSeq,__ATOMIC_ACQUIRE)==seq;
+    };
+    if(pendingLift){
+        // Preserve the even sequence and empty snapshot. The HID timer may
+        // already have completed this release. Never let a reused tip ID
+        // supersede the old release before its work-loop acknowledgement.
+        if(!liftDone(liftSeq)){
+            if(now<liftDue && (!n || liftRetries))return true;
+#ifdef HES_TOUCH_DIAG
+            hes::countLive(hes::TouchLive::SendBegin);
+#endif
+            const bool live=touch.send();
+#ifdef HES_TOUCH_DIAG
+            hes::countLive(hes::TouchLive::SendEnd);
+#endif
+            if(!liftDone(liftSeq)){
+                hes::countTouch(hes::TouchCount::Unacked);
+                if(liftRetries<7)++liftRetries;
+                liftDue=now+(liftRetries<7?(8000000ull<<liftRetries):1000000000ull);
+                return live;
+            }
+        }
+        pendingLift=false;
+        filter.commit(nullptr,0,now);
+        hadContacts=false;
+        if(!n)return true;
+    }
     if(!filter.confirm(f,n,now,hadContacts)){
         hes::countTouch(hes::TouchCount::Guarded);
         return true;
@@ -346,9 +383,14 @@ extern "C" bool hes_touch_frame(const HesFinger *f,unsigned n) {
 #endif
 #ifdef HES_GOODIX
     // The producer is serialized. A later timer retry may still succeed.
-    if(n && (!sent || __atomic_load_n(&acceptedSeq,__ATOMIC_ACQUIRE)!=
-                      __atomic_load_n(&native_touch_seq,__ATOMIC_ACQUIRE)))
+    const unsigned seq=__atomic_load_n(&native_touch_seq,__ATOMIC_ACQUIRE);
+    if(!sent || (n?__atomic_load_n(&acceptedSeq,__ATOMIC_ACQUIRE)!=seq:!liftDone(seq))){
         hes::countTouch(hes::TouchCount::Unacked);
+        if(!n){
+            pendingLift=true;liftSeq=seq;liftRetries=0;liftDue=now+8000000ull;
+            return sent;
+        }
+    }
 #endif
     if(!sent)return false;
 #ifdef HES_GOODIX

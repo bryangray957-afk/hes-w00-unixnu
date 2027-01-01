@@ -43,7 +43,8 @@ struct HesKeys {
     volatile uint32_t *ponObserver;
     volatile const uint32_t *gpio101InOut;
     hes::Debounce debounce;
-    unsigned delivered;
+    unsigned delivered,failures;
+    uint64_t retryAt;
     bool power;
 };
 extern "C" bool hes_keys_init(HesKeys *,volatile uint32_t *,volatile const uint32_t *,bool);

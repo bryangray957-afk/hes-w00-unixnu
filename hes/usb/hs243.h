@@ -108,7 +108,7 @@ template<class Barrier,class Delay> struct Hs243 {
                     if(!stock->parked || !stock->powered() || !stock->refsOn())return reject(5);
                     const auto done=Bulk::read(d);
                     if(!done.valid() || done.busy() || !stock->idle(true,nullptr,nullptr,true) ||
-                       d[68]!=0x102005 || (d[451]&~0x003fffffu)!=(1u<<22) ||
+                       d[68]!=0x102005 || Preflight172::clockStatus(d[451])!=(1u<<22) ||
                        (d[449] && d[449]!=0xf00000u))return reject(6);
                     bootBulk=((first.out>>10)&1u)|((first.in>>9)&2u);
                     bootReset=reset.issued;

@@ -67,7 +67,7 @@ int main(){
     daily.afterLatch(9);assert(!b.writes);
     b.ours=true;b.regs[2]=5;daily.afterLatch(9);assert(!b.writes);
     b.regs[2]=0;
-    hes_panel_request=1;daily.afterLatch(9);assert(!b.writes && daily.retry);hes_panel_request=0;
+    hes_panel_request=1;daily.afterLatch(9);assert(!hes_panel_request && !daily.retry);
     daily.afterLatch(10);
     assert(daily.keysDue==keys && b.last==0 && b.sent==1 && b.delay==2);
     assert(!daily.pending.bytes && !daily.retry && daily.blankIssued);
@@ -75,7 +75,7 @@ int main(){
     assert(b.sent==1 && b.delay==2);
     start();b.ours=false;hes_panel_request=HesBlank;daily.tick(0);
     b.ours=true;b.lose=1;daily.afterLatch(1);
-    assert(!b.delay && !b.sent && daily.pending.bytes==4 && daily.retry);
+    assert(b.delay==64 && !b.sent && daily.pending.bytes==4 && daily.retry);
     b.regs[0x110/4]|=1;daily.tick(4);
     assert(b.sent==1 && b.last==0 && !daily.pending.bytes);
     // A key wake cannot report success until the level packet itself retires.
@@ -87,6 +87,13 @@ int main(){
     assert(b.delay==before+1 && daily.pending.bytes==8 && hes_panel_dark);
     b.regs[0x110/4]|=1;daily.afterLatch(15);
     assert(!daily.pending.bytes && !hes_panel_dark && b.sent==2);
+    start();b.postpone=2;
+    hes_panel_request=HesBlank;ticks(0,600);
+    assert(daily.light.dark && daily.blankIssued && hes_panel_dark && !daily.retry);
+    b.regs[2]=0;ticks(604,912);
+    assert(daily.light.dark && !daily.light.dirty && hes_panel_dark && b.sent==1);
+    daily.request(hes::Wake,920);ticks(920,1400);
+    assert(!daily.light.dark && !hes_panel_dark && b.sent==2);
     puts("HES latched DCS retries, deferred DONE, timer cadence and ownership guards OK");
     puts("DCS + daily timer: busy after page, superseded DBV, wake before DONE, lost DONE and stop OK");
 }

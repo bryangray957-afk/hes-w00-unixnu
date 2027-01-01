@@ -1,11 +1,11 @@
 #pragma once
-// HES's primary desktop rate is fixed at timer installation for this boot.
-// The link can slow down between updates without changing the CA clock.
+// Follow only the primary timer's confirmed rate. Bound sysctl reads even
+// when several compositor slots wake together or the query fails.
 struct HesCaCadence {
     std::atomic<uint32_t> active{0};
     std::atomic<uint64_t> sampled{0};
     static constexpr bool supported(uint32_t hz){
-        return hz==60 || hz==120 || hz==165 || hz==240;
+        return hz==60 || hz==90 || hz==120 || hz==165 || hz==185 || hz==240;
     }
     struct Starts {
         // The native slot can backdate beganNs to its last wake request.
@@ -29,12 +29,11 @@ struct HesCaCadence {
     };
     template<class Read> uint32_t rate(uint64_t now,Read read){
         const uint32_t hz=active.load(std::memory_order_relaxed);
-        if(hz)return hz;
         auto then=sampled.load(std::memory_order_relaxed);
-        if(then && now>=then && now-then<1000000000ULL)return 0;
-        if(!sampled.compare_exchange_strong(then,now,std::memory_order_relaxed))return 0;
+        if(then && now>=then && now-then<(hz?100000000ULL:1000000000ULL))return hz;
+        if(!sampled.compare_exchange_strong(then,now,std::memory_order_relaxed))return hz;
         const uint32_t value=read();
-        if(!supported(value))return 0;
+        if(!supported(value))return hz;
         active.store(value,std::memory_order_relaxed);
         return value;
     }

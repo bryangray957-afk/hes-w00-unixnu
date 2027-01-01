@@ -1,0 +1,382 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 3622399929c5ecf8d58c5e269388a5e8ffc81abe..a08c3e78b2b1e5c6b61713e00122b7b720ec7e90 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -124,6 +124,14 @@ hes_record(const char *s)
+ 	    ((!strncmp(s, "EXIT ", 5) || !strncmp(s, "EXEC ", 5)) &&
+ 	    (strnstr(s, " WindowServer", 96) || strnstr(s, " loginwindow", 96) ||
+ 	    strnstr(s, " authd", 96) || strnstr(s, " Finder", 96) || strnstr(s, " Dock", 96))));
++	/* Routine lookups should not delay desktop, touch and panic records.
++	 * Preserve actual failures and unknown formats in the critical queue. */
++	if (critical && !strncmp(s, "OD DB ", 6)) {
++		const char *result = strnstr(s, " err=", 96);
++		if (result && (!strcmp(result, " err=0") || !strcmp(result, " err=2"))) {
++			critical = false;
++		}
++	}
+ 	/* Count before contention or eviction can lose a formatted record. */
+ 	if (urgent && strnstr(s, " usermanagerd", 96)) {
+ 		if (!strncmp(s, "EXEC ", 5) && !strcmp(strnstr(s, " usermanagerd", 96), " usermanagerd")) {
+diff --git a/bsd/kern/kern_proc.c b/bsd/kern/kern_proc.c
+index 4d8b2522f7324c8e74cf6d9e5da7f46c2df7106e..72c0b22a7f309b9046a423816440f53ba3406d8f 100644
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -6961,3 +6961,36 @@ SYSCTL_UINT(_kern, OID_AUTO, total_corpses_allowed,
+     CTLFLAG_RW | CTLFLAG_LOCKED, &total_corpses_allowed, DEFAULT_TOTAL_CORPSES_ALLOWED,
+     "Maximum in-flight corpse count");
+ #endif /* DEVELOPMENT || DEBUG */
++
++#include <kern/recount.h>
++struct hes_rank_entry {
++	uint64_t id, ticks;
++	char name[16];
++};
++struct hes_rank_buf {
++	unsigned used;
++	struct hes_rank_entry items[1024];
++};
++static int
++hes_rank_one(proc_t p, void *context)
++{
++	struct hes_rank_buf *b = context;
++	task_t task = proc_task(p);
++	if (!task) return PROC_RETURNED;
++	struct recount_times_mach t = recount_task_times(task);
++	struct hes_rank_entry *e = &b->items[b->used++];
++	e->id = proc_uniqueid(p);
++	e->ticks = t.rtm_user + t.rtm_system;
++	strlcpy(e->name, proc_best_name(p), sizeof(e->name));
++	return b->used == 1024 ? PROC_RETURNED_DONE : PROC_RETURNED;
++}
++
++unsigned hes_rank_scan(void *);
++unsigned
++hes_rank_scan(void *context)
++{
++	struct hes_rank_buf *b = context;
++	b->used = 0;
++	proc_iterate(PROC_ALLPROCLIST, hes_rank_one, b, NULL, NULL);
++	return b->used;
++}
+diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
+index d41fa029306c2a015d4788f28bc5ca4e5c4807ed..99f902f87f6c03b8fc6df593d8f9feb2b4f39637 100644
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -38,13 +38,52 @@
+ #include <libkern/c++/OSKext.h>
+ 
+ #include <kern/thread.h>
+-extern "C" int hes_service_inherited_timer(void);
++extern "C" {
++#include <kern/clock.h>
++int hes_service_inherited_timer(void);
++uint64_t hes_timer_health(void);
++void hes_record(const char *);
++}
+ /* Adapted from UniXNU-sheng package/BootReset.c wdt_thread (MIT). */
+ static void
+ hes_timer_thread(void *, wait_result_t)
+ {
+-    while (hes_service_inherited_timer()) {
+-        IOSleep(10000);
++    uint64_t last = 0;
++    unsigned retry = 0, peak = 0;
++    for (;;) {
++        int ok = hes_service_inherited_timer();
++        uint64_t health = hes_timer_health();
++        unsigned n = (unsigned)health, rc = (unsigned)(health >> 32);
++        uint64_t now, ns = 0;
++        clock_get_uptime(&now);
++        if (last && now >= last) {
++            absolutetime_to_nanoseconds(now - last, &ns);
++        }
++        uint64_t ms = ns / 1000000;
++        if (ms > peak) {
++            peak = ms > 0xffffffffu ? 0xffffffffu : (unsigned)ms;
++        }
++        if (!ok || retry || n == 1 || n % 6 == 0 || peak >= 20000) {
++            char line[96];
++            snprintf(line, sizeof(line), "MARK PMIC n=%u rc=%u retry=%u peak_ms=%u",
++                n, rc, retry, peak);
++            hes_record(line);
++            peak = 0;
++        }
++        if (ok) {
++            last = now;
++            retry = 0;
++            IOSleep(10000);
++            continue;
++        }
++        /* SPMI v8 observer only: READ | ERROR | DONE | DROPPED.
++         * The request never reached a write. Restart the full signature
++         * and ownership check. Never retry a timeout, denial or write. */
++        if (rc != 0x1109u || retry >= 2) {
++            break;
++        }
++        ++retry;
++        IOSleep(250);
+     }
+     thread_terminate(current_thread());
+ }
+@@ -142,6 +181,8 @@ IOKitBSDInit( void )
+ 	if (!started && kernel_thread_start(hes_timer_thread, NULL, &timer) == KERN_SUCCESS) {
+ 		started = true;
+ 		thread_deallocate(timer);
++	} else if (!started) {
++		hes_record("MARK PMIC START FAIL");
+ 	}
+ 
+ #if IOPOLLED_COREFILE
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index 97cd01eb2463b4afdfa003fa61660215aa9b9608..fe78e09d1642fb5795e5d884ed9c22fa653f48c0 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -517,8 +517,8 @@ hes_abort_report(unsigned ns, uint64_t code, const char *desc, unsigned len,
+ }
+ void hes_trace_end(void);
+ void hes_trace_end(void) { hes_trace_active = 0; }
+-/* D99: single HFS-started worker, HES-W00 PMK8850 only. Keep the D98
+- * timeout and reset policy untouched. No retries after a bus error. */
++/* D99: single IOKitBSDInit worker, HES-W00 PMK8850 only. Keep the D98
++ * timeout and reset policy untouched. Never replay a write. */
+ static unsigned hes_pings, hes_result = ~0u;
+ static volatile uint32_t *
+ hes_map_reg(uintptr_t pa)
+@@ -582,6 +582,15 @@ hes_service_inherited_timer(void)
+     return rc == 0;
+ }
+ 
++/* Read by the sole timer worker immediately after a transaction. */
++uint64_t hes_timer_health(void);
++uint64_t
++hes_timer_health(void)
++{
++    uint64_t rc = __atomic_load_n(&hes_result, __ATOMIC_ACQUIRE);
++    return (rc << 32) | __atomic_load_n(&hes_pings, __ATOMIC_ACQUIRE);
++}
++
+ static void
+ hes_watchdog_sample(char *out, unsigned size, const char *label)
+ {
+@@ -590,6 +599,10 @@ hes_watchdog_sample(char *out, unsigned size, const char *label)
+         __atomic_load_n(&hes_pings, __ATOMIC_ACQUIRE), rc);
+ }
+ 
++/* The DPU may no longer scan the boot framebuffer. Only the display
++ * driver can publish its wired, CPU-only, 1440x2304 BGRA targets here.
++ * Never dereference a producer surface or call into IOKit from a panic. */
++uintptr_t hes_panic_bgra;
+ static void
+ hes_draw(unsigned scan, const char *text, unsigned ink)
+ {
+@@ -616,6 +629,13 @@ hes_draw(unsigned scan, const char *text, unsigned ink)
+ 		text = sample;
+ 	}
+ 	static const uint16_t glyphs[128] = {29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,0,29314,29314,29314,29314,21157,29314,29314,10530,8778,29314,1488,20,448,2,4772,31599,11415,29671,29647,23497,31183,31215,29257,31727,31695,1040,29314,29314,3640,29314,29314,29314,11245,27566,14627,27502,31143,31140,14699,23533,29847,4714,23469,18727,24557,24573,11114,27556,11131,27565,14798,29842,23407,23402,23549,23213,23186,29351,29314,29314,29314,29314,7,29314,11245,27566,14627,27502,31143,31140,14699,23533,29847,4714,23469,18727,24557,24573,11114,27556,11131,27565,14798,29842,23407,23402,23549,23213,23186,29351,29314,29314,29314,29314,29314};
++	uintptr_t target = 0;
++	if (hes_trace_active == 2 && __atomic_load_n(&hes_frozen, __ATOMIC_RELAXED)) {
++		target = __atomic_load_n(&hes_panic_bgra, __ATOMIC_ACQUIRE);
++		if (target & 63) {
++			target = 0;
++		}
++	}
+ 	for (unsigned col = 0; col < 78; col++) {
+ 		unsigned char c = (unsigned char)*text;
+ 		if (c) {
+@@ -625,9 +645,18 @@ hes_draw(unsigned scan, const char *text, unsigned ink)
+ 		for (unsigned y = 0; y < 20; y++) {
+ 			volatile uint32_t *row = (volatile uint32_t *)(hes_trace_base +
+ 			    (scan + y) * 5760UL - (hes_trace_active == 1 ? 0xc00000UL : 0xa00000UL) + (96 + col * 16) * 4);
++			volatile uint32_t *mirror = (volatile uint32_t *)(target +
++			    (scan + y) * 5760UL + (96 + col * 16) * 4);
+ 			for (unsigned x = 0; x < 16; x++) {
+ 				unsigned on = x < 12 && (bits & (1U << (14 - (y / 4) * 3 - x / 4)));
+-				row[x] = on ? ink : 0xff101020U;
++				uint32_t pixel = on ? ink : 0xff101020U;
++				row[x] = pixel;
++				if (target) {
++					mirror[x] = pixel;
++				}
++			}
++			if (target) {
++				__asm__ volatile("dc cvac, %0" :: "r"(mirror) : "memory");
+ 			}
+ 		}
+ 	}
+diff --git a/osfmk/arm/machine_routines_common.c b/osfmk/arm/machine_routines_common.c
+index 342707e2e7ffa6728c4e69355d4050b1e1f66354..d177bce4a37856921f78f6844a23e286864b1ce4 100644
+--- a/osfmk/arm/machine_routines_common.c
++++ b/osfmk/arm/machine_routines_common.c
+@@ -905,6 +905,34 @@ _ml_interrupt_masked_debug_end(void)
+ 
+ #define PREFIX_STRING_SIZE 256
+ 
++/* HES desktop uses an iPhoneOS DEVELOPMENT kernel. Keep the mobile
++ * sample point, but use the arm_init.c desktop ceiling for ordinary
++ * masked sections. No printing, allocations or locks while masked. */
++TUNABLE(bool, hes_irq_trace, "hes-irq-trace", false);
++uint64_t hes_irq_peak;
++unsigned hes_irq_slow;
++
++static bool
++hes_irq_observe(uint64_t elapsed, uint64_t limit, int_mask_hygiene_flags_t flags,
++    uintptr_t site)
++{
++	if (!hes_irq_trace || flags != INT_MASK_BASE || limit != 12000 ||
++	    interrupt_masked_debug_mode != SCHED_HYGIENE_MODE_PANIC ||
++	    elapsed < limit || elapsed >= 0xd0000) {
++		return false;
++	}
++	/* Only the low word of an unslid instruction in this kernel. */
++	uintptr_t pc = VM_KERNEL_UNSLIDE(site);
++	uint64_t sample = (elapsed << 32) | (pc >= 4 ? (uint32_t)(pc - 4) : 0);
++	uint64_t old = __atomic_load_n(&hes_irq_peak, __ATOMIC_RELAXED);
++	while ((old >> 32) < elapsed && !__atomic_compare_exchange_n(&hes_irq_peak,
++	    &old, sample, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
++		/* A successful competing writer strictly raises the maximum. */
++	}
++	__atomic_add_fetch(&hes_irq_slow, 1u, __ATOMIC_RELEASE);
++	return true;
++}
++
+ static void
+ __ml_trigger_interrupts_disabled_handle(thread_t thread, uint64_t timeout, int_mask_hygiene_flags_t int_flags)
+ {
+@@ -981,7 +1009,8 @@ __ml_trigger_interrupts_disabled_handle(thread_t thread, uint64_t timeout, int_m
+ #endif // !defined(KASAN)
+ 
+ static inline void
+-__ml_handle_interrupts_disabled_duration(thread_t thread, uint64_t timeout, int_mask_hygiene_flags_t int_flags)
++__ml_handle_interrupts_disabled_duration(thread_t thread, uint64_t timeout, int_mask_hygiene_flags_t int_flags,
++    uintptr_t __unused site)
+ {
+ 	const timeout_flags_t flags = ML_TIMEOUT_TIMEBASE_FLAGS;
+ 
+@@ -999,7 +1028,10 @@ __ml_handle_interrupts_disabled_duration(thread_t thread, uint64_t timeout, int_
+ 		 * mechanism enabled so that KASAN can catch any bugs in the mechanism itself.
+ 		 */
+ #ifndef KASAN
+-		__ml_trigger_interrupts_disabled_handle(thread, timeout, int_flags);
++		if (!hes_irq_observe(kern_timeout_gross_duration(&thread->machine.int_timeout),
++		    timeout, int_flags, site)) {
++			__ml_trigger_interrupts_disabled_handle(thread, timeout, int_flags);
++		}
+ #endif
+ 	}
+ 
+@@ -1028,7 +1060,8 @@ __ml_handle_interrupts_disabled_duration(thread_t thread, uint64_t timeout, int_
+ void
+ ml_handle_interrupts_disabled_duration(thread_t thread)
+ {
+-	__ml_handle_interrupts_disabled_duration(thread, os_atomic_load(&interrupt_masked_timeout, relaxed), INT_MASK_BASE);
++	__ml_handle_interrupts_disabled_duration(thread, os_atomic_load(&interrupt_masked_timeout, relaxed), INT_MASK_BASE,
++	    (uintptr_t)__builtin_return_address(0));
+ }
+ 
+ void
+@@ -1038,13 +1071,13 @@ ml_handle_stackshot_interrupt_disabled_duration(thread_t thread)
+ 	uint64_t stackshot_timeout = os_atomic_load(&stackshot_interrupt_masked_timeout, relaxed);
+ 	uint64_t normal_timeout = os_atomic_load(&interrupt_masked_timeout, relaxed);
+ 	uint64_t timeout = MAX(stackshot_timeout, normal_timeout);
+-	__ml_handle_interrupts_disabled_duration(thread, timeout, INT_MASK_IS_STACKSHOT);
++	__ml_handle_interrupts_disabled_duration(thread, timeout, INT_MASK_IS_STACKSHOT, 0);
+ }
+ 
+ void
+ ml_handle_interrupt_handler_duration(thread_t thread)
+ {
+-	__ml_handle_interrupts_disabled_duration(thread, os_atomic_load(&interrupt_masked_timeout, relaxed), INT_MASK_FROM_HANDLER);
++	__ml_handle_interrupts_disabled_duration(thread, os_atomic_load(&interrupt_masked_timeout, relaxed), INT_MASK_FROM_HANDLER, 0);
+ }
+ 
+ void
+@@ -1091,6 +1124,12 @@ ml_set_interrupts_enabled_with_debug(boolean_t enable, boolean_t __unused debug)
+ {
+ 	thread_t        thread;
+ 	uint64_t        state;
++#if SCHED_HYGIENE_DEBUG
++	/* Capture before any branching. The compiler can outline the entire
++	 * interrupt restore path into a helper with its own return address. */
++	uintptr_t restore_site = (uintptr_t)__builtin_return_address(0);
++	__asm__ volatile("" : "+r"(restore_site));
++#endif
+ 
+ 	thread = current_thread();
+ 
+@@ -1108,7 +1147,8 @@ ml_set_interrupts_enabled_with_debug(boolean_t enable, boolean_t __unused debug)
+ 			if (stackshot_active()) {
+ 				ml_handle_stackshot_interrupt_disabled_duration(thread);
+ 			} else {
+-				ml_handle_interrupts_disabled_duration(thread);
++				__ml_handle_interrupts_disabled_duration(thread,
++				    os_atomic_load(&interrupt_masked_timeout, relaxed), INT_MASK_BASE, restore_site);
+ 			}
+ 		}
+ #endif  // SCHED_HYGIENE_DEBUG
+diff --git a/osfmk/arm/preemption_disable.c b/osfmk/arm/preemption_disable.c
+index 93fe82943d01cb02a83fa86404d8e31b140d22ad..645a110349c7082d8b2f2b3ff415e6cbfd062b31 100644
+--- a/osfmk/arm/preemption_disable.c
++++ b/osfmk/arm/preemption_disable.c
+@@ -355,6 +355,51 @@ _prepare_preemption_disable_measurement(void)
+ 	}
+ }
+ 
++/*
++ * The HES desktop boots the iPhoneOS DEVELOPMENT kernel. Keep measuring
++ * the original 5 ms limit. During diagnosis tolerate a net delay below
++ * three windows. Preserve the first site in each 5 ms band.
++ * No new stack walk, allocation, console output or lock in this path.
++ */
++TUNABLE_DT(uint32_t, hes_preempt_trace, "/defaults", "hes-preempt-trace", "hes-preempt-trace", 0, TUNABLE_DT_NONE);
++unsigned hes_preempt_slow;
++unsigned hes_preempt_first[12];
++static unsigned hes_preempt_claimed;
++
++static inline unsigned
++hes_preempt_pc(uintptr_t ret)
++{
++	uintptr_t pc = VM_KERNEL_UNSLIDE(ret);
++	return pc >= 4 && !(pc & 3) ? (unsigned)(pc - 4) : 0;
++}
++
++static bool
++hes_preempt_observe(const kern_timeout_t *to, uint64_t gross, uint64_t net,
++    uint64_t threshold, uintptr_t restore)
++{
++	if (!hes_preempt_trace || threshold != 120000 || net < threshold ||
++	    net >= 3 * threshold || gross < net || gross > UINT32_MAX) {
++		return false;
++	}
++
++	/* Only the first writer publishes the immutable six-word record.
++	 * A reader observing nonzero net time can read all the other words. */
++	__atomic_fetch_add(&hes_preempt_slow, 1u, __ATOMIC_RELAXED);
++	unsigned band = net >= 2 * threshold;
++	unsigned *record = hes_preempt_first + 6 * band;
++	unsigned mask = 1u << band;
++	if (!(__atomic_fetch_or(&hes_preempt_claimed, mask, __ATOMIC_RELAXED) & mask)) {
++		_Static_assert(TO_BT_FRAMES == 3, "HES preemption trace format");
++		record[1] = (unsigned)gross;
++		for (unsigned i = 0; i < TO_BT_FRAMES; i++) {
++			record[2 + i] = hes_preempt_pc(to->bt[i]);
++		}
++		record[5] = hes_preempt_pc(restore);
++		__atomic_store_n(&record[0], (unsigned)net, __ATOMIC_RELEASE);
++	}
++	return true;
++}
++
+ OS_NOINLINE
+ void
+ _collect_preemption_disable_measurement(void)
+@@ -381,6 +426,10 @@ _collect_preemption_disable_measurement(void)
+ 		}
+ 
+ 		if (__probable(sched_preemption_disable_debug_mode == SCHED_HYGIENE_MODE_PANIC)) {
++			if (hes_preempt_observe(&to, gross_duration, net_duration, threshold,
++			    (uintptr_t)__builtin_return_address(0))) {
++				goto out;
++			}
+ 			kern_timeout_try_panic(KERN_TIMEOUT_PREEMPTION, 0, &to,
+ 			    "preemption disable timeout exceeded:", threshold);
+ 		}

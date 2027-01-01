@@ -21,7 +21,7 @@ unsigned failure=0,fences=0;
 void hesRootFence(){assert(held);++fences;}
 void hesRootReadback(unsigned char *const *va,unsigned n){
     assert(submitted && held && flushes==1 && !fences && fault>=12 && fault<18);
-    hesClientSync(va,n);
+    hesClientSync(va,n,true);
 }
 unsigned hesEnqueueRoot(unsigned lba,unsigned n,uint64_t addr,bool &failed){
     auto &board=hesUfsDomain;

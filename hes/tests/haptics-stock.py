@@ -57,10 +57,6 @@ def intercept(machine,pc,size,data):
         return
     if name == 'haptic_hv_i2c_write_bits':
         events.append(('bits',reg,value&255,number&255))
-        # Other model-specific analogue trim is outside this comparison.
-        if reg == 0x46 and value&255 == 0xfe:
-            m.emu_stop()
-            return
     elif name in ('haptic_hv_i2c_reads','haptic_hv_i2c_writes'):
         assert 1 <= number <= 16 and obj <= value < end-number
         if name.endswith('reads'):
@@ -83,6 +79,9 @@ def run(chip,func,arg=0,second=0,by=0,addr=0x5a):
     m.mem_write(obj+0x2b8,(obj+0x3000).to_bytes(8,'little'))
     m.mem_write(obj+0x3002,bytes([addr]))
     m.mem_write(obj+0x690,(obj+0x4000).to_bytes(8,'little'))
+    # The two .117 nodes agree on the low UVLO selector, no smart
+    # loop, 8 ms brake and gain 2. Exercise the complete factory routine.
+    m.mem_write(obj+0x4dc,bytes([8,2]))
     if func == 'parse_dt':
         arg,second = obj,obj+0x5000
     m.mem_write(obj+0x4d7,bytes([by]))
@@ -92,7 +91,7 @@ def run(chip,func,arg=0,second=0,by=0,addr=0x5a):
         m.reg_write(r,v)
     events.clear()
     m.emu_start(entry,end,count=3000)
-    if func not in ('misc_para_init','parse_dt'):
+    if func != 'parse_dt':
         assert m.reg_read(a.UC_ARM64_REG_PC) == end,name
     return list(events)
 
@@ -112,19 +111,22 @@ for side,row in enumerate(rows):
     for dt in ('live.dtb','running.dtb'):
         value = subprocess.check_output(['fdtget','-tbx',root/'private'/dt,node,prop],text=True)
         assert value.strip() == '1'
-    selection = run(chip,'misc_para_init',by=1,addr=addr)[-1]
+        for suffix,expected in [('cont_brk_time','8'),('cont_brk_gain','2'),('cont_smart_loop','0'),('uvlo_vol_default','0')]:
+            assert subprocess.check_output(['fdtget','-tbx',root/'private'/dt,node,chip+'_'+suffix],text=True).strip()==expected
+    init = run(chip,'misc_para_init',by=1,addr=addr)
+    selection = next(e for e in init if e[:2]==('bits',0x46))
     assert selection == ('bits',0x46,0xfe,1)
-    assert run(chip,'misc_para_init',by=0,addr=addr)[-1] == ('bits',0x46,0xfe,0)
+    assert ('bits',0x46,0xfe,0) in run(chip,'misc_para_init',by=0,addr=addr)
     assert run(chip,'get_glb_state') == [('read',0x3f,1)]
     # The standalone player has no external RCK. The stock PWM and gain
     # setters preserve EN_DLL. Start the stock side with DLL already off
     # and require the C++ side to clear the inherited DLL bit itself.
     regs = {0x46:0xe8,0x45:0x20,0x12:0xf5,6:0x20}
-    commands = [selection]
+    commands = [e for e in init if e[0]!='read']
     for fn,args in (('set_pwm',(1,)),('ram_init',(1,)),('ram_init',(0,)),
                     ('play_mode',(0,)),('set_wav_seq',(0,1)),('set_wav_seq',(1,0)),
                     ('set_wav_loop',(0,0)),('play_mode',(1,)),('bst_mode_config',(0,)),
-                    ('set_gain',(32,)),('play_go',(1,))):
+                    ('set_gain',(64,)),('play_go',(1,))):
         ops = run(chip,fn,*args)
         assert ops
         commands.extend(ops)
@@ -133,9 +135,9 @@ for side,row in enumerate(rows):
             keep,bits = data
             regs[reg] = (regs.get(reg,0) & keep) | bits
         else:
-            assert op == 'write' and len(data)==1
-            regs[reg] = data[0]
-    want = [regs[i] for i in (0x46,0x45,0x0a,0x0b,0x12,8,6,0x4c,7,9)]
+            assert op == 'write' and len(data) in (1,2)
+            for i,value in enumerate(data):regs[reg+i]=value
+    want = [regs[i] for i in (0x46,0x45,0x0a,0x0b,0x12,8,6,0x4c,7,9,0x47,0x18,0x1c,0x21,0x48,0x4a,0x4b,0x4d,0x56,0x5e,0x6f,0x70,0x72,0x77,0x7d)]
     assert actual == want,(side,actual,want)
-    assert actual[0]==0x89 and not (regs[6]&32) and regs[7]==32 and regs[9]==1
-print('HES .117 dual AW8693x: DT gain selection, clock, RAM, one-shot, bypass, GO and state read verified')
+    assert actual[0]==0x89 and not (regs[6]&32) and regs[7]==64 and regs[9]==1
+print('HES .117 dual AW8693x: full misc init, DT, trim relock, clock, RAM, one-shot, bypass, GO and state read verified')

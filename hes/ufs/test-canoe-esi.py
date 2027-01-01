@@ -1,4 +1,5 @@
 """Run the compiled HES ESI setup, arm and disarm with ITS and S1 emulators."""
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -24,7 +25,11 @@ struct Bus:ItsMock {
     Bus(unsigned f):ItsMock(f,true){}
 };
 unsigned ml_io_map(unsigned a,unsigned n){assert(n==4096);return a;}
-int thread_call_allocate(void (*)(void*,void*),unsigned *p){return p!=nullptr;}
+unsigned allocations=0,frees=0,failAt=0;
+int thread_call_allocate(void (*)(void*,void*),unsigned *p){
+    assert(p);++allocations;return allocations==failAt?0:allocations;
+}
+void thread_call_free(unsigned c){assert(c && c<=allocations);++frees;}
 struct Controller {
     MsiDomain hesUfsDomain;
     Bus hesIts;
@@ -70,7 +75,7 @@ struct Controller {
     '    bool disarm(unsigned','    static void idle(') + r'''
 };
 int main(){
-    for(unsigned mode=0;mode<12;mode++){
+    for(unsigned mode=0;mode<14;mode++){
         Controller c(mode==2?12:0);
         auto &d=c.hesUfsDomain;
         if(mode)c.enable();
@@ -81,7 +86,16 @@ int main(){
         if(mode==7)c.r[0x384/4]=0x20000000;
         if(mode==8)c.r[0xe4/4]=5u<<28;
         if(mode==11)c.hesIts.blocked=5;
+        allocations=frees=0;failAt=mode>=12?mode-11:0;
         c.prepareEsi();
+        if(!c.esiReady){
+            assert(!c.laneWake[0] && !c.laneWake[1] && frees+(failAt!=0)==allocations);
+            if(mode==11)assert(c.hesIts.releases==1);
+            if(mode==2)assert(!c.hesIts.releases && c.hesIts.its.committed);
+        }else{
+            c.prepareEsi();assert(allocations==2 && !frees);
+        }
+        if(failAt){assert(!c.esiReady && !c.hesIts.writes);continue;}
         if(mode==6){
             assert(!c.esiReady && d.d.phase()==d.d.Isolated && !c.rd(0x384) && !c.rd(0x388));
             continue;
@@ -112,7 +126,7 @@ int main(){
 }
 '''
 with tempfile.TemporaryDirectory() as d:
-    subprocess.run(['clang++','-std=c++17','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all','-I',str(here),'-x','c++','-','-o',d+'/test'],
                    input=source,text=True,check=True)
     subprocess.run([d+'/test'],check=True,timeout=10)

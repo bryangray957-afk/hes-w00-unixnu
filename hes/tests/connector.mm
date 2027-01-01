@@ -38,6 +38,11 @@ int main(){
         }
         device.post(info.session,6);info.session=12;
         assert(device.fill(info) && !info.device);
+        info.result=0xc0108000;
+        assert([hesConnectorDevices(info) containsString:@"接管时"] &&
+               [hesConnectorDevices(info) containsString:@"C0108000"]);
+        info.result=0xc0108810;
+        assert([hesConnectorDevices(info) containsString:@"端点"]);
         info.result=0xc02d8000;
         assert([hesConnectorDevices(info) containsString:@"复位后状态"] &&
                [hesConnectorDevices(info) containsString:@"C02D8000"]);

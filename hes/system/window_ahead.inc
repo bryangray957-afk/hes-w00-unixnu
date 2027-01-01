@@ -134,7 +134,8 @@
                 memcpy(ahead_+victim*capacity_*4096,data,count*4096);
                 __atomic_add_fetch(hesAheadStats+2,count,__ATOMIC_RELAXED);
                 covered_=at+count;
-                s=Stream{};s.start=at;s.count=count;s.stamp=++clock_;
+                if(!++clock_)++clock_;
+                s=Stream{};s.start=at;s.count=count;s.stamp=clock_;
                 s.speculative=(1u<<count)-1;
             }
             IOLockUnlock(cacheLock_);

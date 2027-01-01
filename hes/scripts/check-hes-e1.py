@@ -14,7 +14,10 @@ if rev in ('E4','E5','E6','E7','E8','E9'):
     sys.path.insert(0,str(root/'upstream/kits/XnuPrelink'))
     from kc_image import Image
     assert 'com.apple.security.sandbox' in Image(kernel).entries
-    if rev in ('E7','E8','E9'): assert all(b'OD mkdir '+x+b' pid=' in kernel for x in b'path mac auth lookup create'.split())
+    if rev=='E9' and os.getenv('HES_DAILY')=='1':
+        assert b'OD mkdir ' not in kernel
+    elif rev in ('E7','E8') or b'OD mkdir ' in kernel:
+        assert all(b'OD mkdir '+x+b' pid=' in kernel for x in b'path mac auth lookup create'.split())
     if rev in ('E6','E7','E8','E9'): assert b'OD %d %s err=%d' in kernel
     if rev in ('E5','E6','E7','E8','E9'):
         subprocess.run([sys.executable, '-B', root/'hes/scripts/audit-hes-components.py', work/'kernel.macho'], check=True)

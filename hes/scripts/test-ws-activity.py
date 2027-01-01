@@ -1,4 +1,5 @@
 """Exercise the HES instrumentation in the generated Adreno dispatch and USB slot."""
+import os
 from pathlib import Path
 from runpy import run_path
 import subprocess
@@ -390,7 +391,7 @@ int main(){
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'activity'
     for flags in ([], ['-DHES_DPU']):
-        subprocess.run(['xcrun','clang++','-std=c++17','-fsanitize=address,undefined',
+        subprocess.run([os.environ.get('CXX','clang++'),'-std=c++17','-fsanitize=address,undefined',
                         '-I',root/'hes/package',*flags,'-x','c++','-','-o',exe],check=True,input=code,text=True)
         subprocess.run([exe],check=True)
 print('4096 rejected GPU opens without allocation, client cleanup, WS activity, watchdog and USB slots OK')

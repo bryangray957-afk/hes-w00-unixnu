@@ -38,8 +38,14 @@ bool hes_honor_wifi_link_run(const struct hes_honor_wifi_link_io *,
  * Supplies/mappings and the single startup owner remain retained. */
 bool hes_honor_wifi_hold_reset_low(const struct hes_honor_wifi_link_io *,
     const uint8_t *qmp, size_t bytes, struct hes_honor_wifi_link_result *);
+/* Next diagnostic checkpoint: after the same low prefix, release WLAN_EN,
+ * wait 50 ms and stop with PERST still low. No PCIe clocks/link/DMA. True
+ * denotes only this checkpoint, never a radio or network-ready result. */
+bool hes_honor_wifi_hold_wlan_released(const struct hes_honor_wifi_link_io *,
+    const uint8_t *qmp, size_t bytes, struct hes_honor_wifi_link_result *);
 /* Explicit opt-in startup: mode 1 normal, mode 2 bounded diagnostic output,
  * mode 3 traced reset-low prefix (intentional stop before WLAN release).
+ * Mode 4 traced WLAN release with PERST low (intentional pre-clock stop).
  * True reserves Wi-Fi startup even when
  * rejecting an invalid value, so the legacy Stage can never run beside it. */
 bool hes_honor_wifi_link_start(void);

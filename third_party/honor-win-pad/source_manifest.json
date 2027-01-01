@@ -89,7 +89,7 @@
       "change": "Retain composed rail values and acknowledged mode/voltage/enable order; validate all required resources before writes and use the production shared RSC/SPMI owners."
     },
     "package/HesWireless/HesHonorWifiLinkProto.c": {
-      "adapted_sha256": "f90eb683048958d6a5666776736126a5c2c9e04a6bc3684efd958eb7ea4d4c8f",
+      "adapted_sha256": "f9a7911d70cf1afbaa05e175e9a92126f1b47f65f890d030cb235bf5ef744b2d",
       "inputs": [
         {
           "repository": "xiangyongjun/UniXNU-Honor-Win-Pad",
@@ -111,10 +111,10 @@
         }
       ],
       "change": "Adapt composed power/PCIe link order to shared supplies, bounded explicit MMIO, checked reset/clock/PHY/config/BAR, revision-selected cached firmware, disabled DMA and exclusive opt-in startup. Private stock PHY data remains local.",
-      "diagnostic_change": "Explicit reset-low prefix shares the original supply/reset body and stops before WLAN release; no physical-link result or continuation."
+      "diagnostic_change": "Explicit reset-low and WLAN-high/PERST-low checkpoints share the original prefix and stop before PCIe clocks; no physical-link result or continuation."
     },
     "package/HesWireless/HesHonorWifiLink.cpp": {
-      "adapted_sha256": "87943e37178aa24dd5d4e58da3ba694bb4a7cb850d4219518651dfc4af6f8dd8",
+      "adapted_sha256": "7ec87ea73f2c662733b4296d294ddb3d0a0540b6f44c4c5bd778d410a16ca156",
       "inputs": [
         {
           "repository": "xiangyongjun/UniXNU-Honor-Win-Pad",
@@ -135,7 +135,8 @@
           "git_blob_sha256": "30f225e849d05c8a5ee575918d836ea98e92626d90ec8ccd4665aec49539bb2d"
         }
       ],
-      "change": "Adapt composed power/PCIe link order to shared supplies, bounded explicit MMIO, checked reset/clock/PHY/config/BAR, revision-selected cached firmware, disabled DMA and exclusive opt-in startup. Private stock PHY data remains local. Shared GCC vote updates join the retained GPU/touch/WLAN owner."
+      "change": "Adapt composed power/PCIe link order to shared supplies, bounded explicit MMIO, checked reset/clock/PHY/config/BAR, revision-selected cached firmware, disabled DMA and exclusive opt-in startup. Private stock PHY data remains local. Shared GCC vote updates join the retained GPU/touch/WLAN owner.",
+      "diagnostic_change": "Mode 4 retains supplies/maps and stops after WLAN release with PERST low, on success or uncertainty; no cleanup, firmware selection, fallthrough or retry."
     }
   }
 }

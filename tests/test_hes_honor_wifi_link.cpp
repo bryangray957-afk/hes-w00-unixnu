@@ -75,6 +75,10 @@ struct Mock {
         const hes_honor_wifi_link_io io{this,read,write,delay,supply};
         return hes_honor_wifi_hold_reset_low(&io,p,n,&r);
     }
+    bool releaseWlan(hes_honor_wifi_link_result &r,const uint8_t *p=qmp,size_t n=sizeof(qmp)) {
+        const hes_honor_wifi_link_io io{this,read,write,delay,supply};
+        return hes_honor_wifi_hold_wlan_released(&io,p,n,&r);
+    }
 };
 int main() {
     hes_honor_wifi_link_result r{};
@@ -93,6 +97,7 @@ int main() {
         if(e.write && (e.pa==wlan+4 || e.pa==perst+4))assert(e.value==0);
     }
     const unsigned prefixCount=held.ops;
+    assert(prefixCount==18);
     for(unsigned fail=1;fail<=prefixCount;++fail)for(bool after:{false,true}) {
         Mock m;m.fail=fail;m.afterWriteFailure=after;
         assert(!m.hold(r) && m.ops==fail && r.phase==HES_WIFI_LINK_RESET);
@@ -101,6 +106,34 @@ int main() {
     }
     for(unsigned which=1;which<=2;++which) {
         Mock m;m.failSupply=which;assert(!m.hold(r) && m.ops==0 && r.wrote);
+    }
+    Mock released; assert(released.releaseWlan(r));
+    assert(r.phase==HES_WIFI_LINK_RESET && r.wrote && !r.endpoint && !r.selector && !r.bar_bytes);
+    assert(released.supplies==2 && released.delayed==60000 && released.ops==20);
+    assert(released.regs[wlan+4]==2 && released.regs[perst+4]==0);
+    assert(released.events.size()==held.events.size()+2);
+    for(size_t i=0;i<held.events.size();++i) {
+        const auto &a=held.events[i], &b=released.events[i];
+        assert(a.pa==b.pa && a.value==b.value && a.write==b.write);
+    }
+    for(const auto &e:released.events) {
+        assert(e.pa>=HES_WCN_TLMM_BASE && e.pa<HES_WCN_TLMM_BASE+0x100000);
+        if(e.write && e.pa==perst+4)assert(e.value==0);
+    }
+    assert(released.events[prefixCount].write && released.events[prefixCount].pa==wlan+4 &&
+           released.events[prefixCount].value==2);
+    assert(!released.events.back().write && released.events.back().pa==wlan+4 &&
+           released.events.back().value==2);
+    for(unsigned fail=1;fail<=released.ops;++fail)for(bool after:{false,true}) {
+        Mock m;m.fail=fail;m.afterWriteFailure=after;
+        assert(!m.releaseWlan(r) && m.ops==fail && r.phase==HES_WIFI_LINK_RESET);
+        for(const auto &e:m.events) {
+            assert(e.pa>=HES_WCN_TLMM_BASE && e.pa<HES_WCN_TLMM_BASE+0x100000);
+            if(e.write && e.pa==perst+4)assert(e.value==0);
+        }
+    }
+    for(unsigned which=1;which<=2;++which) {
+        Mock m;m.failSupply=which;assert(!m.releaseWlan(r) && m.ops==0 && r.wrote);
     }
     for(unsigned fail=1;fail<=count;++fail)for(bool after:{false,true}) {
         Mock m; m.fail=fail; m.afterWriteFailure=after;
@@ -123,10 +156,13 @@ int main() {
     { Mock m; m.corrupt=true; assert(!m.run(r) && m.ops<10); }
     for(size_t n=0;n<sizeof(qmp);++n)if(n%4 || !n) {
         Mock m; r.phase=77; assert(!m.run(r,qmp,n)); assert(!m.supplies && !m.ops && r.phase==77);
+        Mock w; assert(!w.releaseWlan(r,qmp,n) && !w.supplies && !w.ops && r.phase==77);
     }
     const uint8_t bad[][4]={{0,0x20,1,0},{1,0,1,0},{0,0x14,0,0},{0x44,0x14,3,0}};
     for(auto &p:bad){Mock m;assert(!m.run(r,p,sizeof(p)) && !m.supplies);}
     for(auto &p:bad){Mock m;assert(!m.hold(r,p,sizeof(p)) && !m.supplies);}
+    for(auto &p:bad){Mock m;assert(!m.releaseWlan(r,p,sizeof(p)) && !m.supplies && !m.ops);}
+    std::printf("Honor Wi-Fi WLAN-released prefix: %u fault positions before/after writes; PERST low, no clocks, endpoint or DMA.\n",2*released.ops);
     std::printf("Honor Wi-Fi reset-low prefix: %u fault positions before/after writes; no WLAN release, clocks, endpoint or DMA.\n",2*prefixCount);
     std::printf("Honor Wi-Fi link: ordered PCIe/PHY, %u IO failures before/after side effects, timeouts, identity and no-DMA checks passed\n",2*count);
 }

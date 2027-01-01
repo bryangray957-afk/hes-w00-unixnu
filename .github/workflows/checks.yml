@@ -156,6 +156,17 @@ jobs:
             package/HesWireless/HesHonorWifiFirmware.c -o /tmp/hes-honor-wifi-firmware
           /tmp/hes-honor-wifi-firmware
 
+      - name: verify Honor WCN supply sequencing and runtime
+        working-directory: device
+        run: |
+          set -euo pipefail
+          gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -fno-omit-frame-pointer -Wframe-larger-than=2048 -Ipackage/HesWireless -Ipackage/HesTouch \
+            tests/test_hes_honor_wcn_power.c package/HesWireless/HesHonorWcnPowerProto.c \
+            package/HesTouch/HesQcomRpmh.c -o /tmp/hes-honor-wcn-power
+          /tmp/hes-honor-wcn-power
+          python3 -m unittest discover -s tests -p 'test_hes_honor_wcn_power_runtime.py' -v
+
       - name: host-test production battery freshness and cable state
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_battery_publication.py' -v

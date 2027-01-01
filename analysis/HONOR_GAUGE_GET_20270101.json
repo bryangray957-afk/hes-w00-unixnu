@@ -3,7 +3,7 @@
   "reference_path": "hes/daily/HesBattery.h",
   "host_validation": [
     {
-      "recorded_utc": "2027-01-01T12:37:18.885313+00:00",
+      "recorded_utc": "2027-01-01T12:41:12.804904+00:00",
       "compiler": "gcc",
       "sanitizers": true,
       "source_sha256_lf": {
@@ -12,9 +12,9 @@
         "package/HesPower/HesSoccpGlink.h": "6cebb8c71636b15b135ac74ae6db004072267b1b6b5a5a3e0821758ad1800dff",
         "package/HesPower/HesSoccpGlink.c": "83926a32d20cb36592427d2e596dd9787ed6fd14040e84a9d1c7d9f3c1f8cab7",
         "package/HesPower/HesPowerBoard.cpp": "9e425c29596f4ec0634e56a8e9f1aa7360dfbe3d514821117089792707a242ff",
-        "package/HesPower/HesPowerBattery.cpp": "2350d99cced42824f94a2b455faf12e7e57140bcd7212e59a97f8621ec75fb41",
+        "package/HesPower/HesPowerBattery.cpp": "444ffe90f63725c99b72cb2d0bef1f173886c3cf06be6e411f6678eee80b15cb",
         "tests/test_hes_honor_gauge.c": "592cd7f4ec52357c24c8a400b04c54b27c3fd2952aa32bfe2fab96e9c68d4af7",
-        "tests/test_hes_battery_publication.py": "22bd5ac0381329965f4b1d291beb50bc9b3e95170fc767f1224ff8668eb162dd",
+        "tests/test_hes_battery_publication.py": "06d2e57b96bd86743b03d9e7a544da7ff6bcf7d035d2822235e711f31a005ca5",
         "tests/test_hes_ram_menu.py": "382fbb8cce00f55e40c2da7ba07856eee3a669aaab60179b14d18331cd72aa05",
         "scripts/pack-m4-ram-chain.py": "9c83e0fdfdf0a2a0543f84304bf403b5a272c546cd1d24a8eb31c4cd67dd0042",
         ".github/workflows/checks.yml": "c2812abff8d6521979accd81c7b66f0f88b723362f1588b9ae093b59b4a9cb5a"
@@ -36,7 +36,7 @@
           ],
           "exit_code": 0,
           "log": "honor_gauge_gcc_publication.log",
-          "sha256": "17591a969d2ad641e8e63fcd04bd718bda98d7df3a50e43da7d437c550afd2f3"
+          "sha256": "44bba29a44410ec966e91d75d1c204aadc293764c3ab7f2e8c9276f5b3e89431"
         },
         {
           "name": "menus",
@@ -53,7 +53,7 @@
           ],
           "exit_code": 0,
           "log": "honor_gauge_gcc_menus.log",
-          "sha256": "0126f8dda4a58b28844db93ef14bb6beabea9bfdefe7d6d0cca00adfd5a1ea2a"
+          "sha256": "def4c616fea68855260a8be52fb0686d27ce8733a7da6b0c6695342c514ff595"
         },
         {
           "name": "gauge-build",
@@ -70,7 +70,7 @@
             "package/HesPower/HesPowerProto.c",
             "package/HesPower/HesSoccpGlink.c",
             "-o",
-            "/tmp/hes-honor-gauge-ip1frtoe/gauge"
+            "/tmp/hes-honor-gauge-ouryvx5e/gauge"
           ],
           "exit_code": 0,
           "log": "honor_gauge_gcc_gauge-build.log",
@@ -79,7 +79,7 @@
         {
           "name": "gauge",
           "command": [
-            "/tmp/hes-honor-gauge-ip1frtoe/gauge"
+            "/tmp/hes-honor-gauge-ouryvx5e/gauge"
           ],
           "exit_code": 0,
           "log": "honor_gauge_gcc_gauge.log",
@@ -105,7 +105,7 @@
             "package/HesPower/HesSleepProto.c",
             "package/HesPower/HesAdspBattProto.c",
             "-o",
-            "/tmp/hes-honor-gauge-ip1frtoe/power"
+            "/tmp/hes-honor-gauge-ouryvx5e/power"
           ],
           "exit_code": 0,
           "log": "honor_gauge_gcc_power-build.log",
@@ -114,7 +114,7 @@
         {
           "name": "power",
           "command": [
-            "/tmp/hes-honor-gauge-ip1frtoe/power"
+            "/tmp/hes-honor-gauge-ouryvx5e/power"
           ],
           "exit_code": 0,
           "log": "honor_gauge_gcc_power.log",
@@ -125,7 +125,7 @@
       "source_unchanged_during_review": true
     },
     {
-      "recorded_utc": "2027-01-01T12:37:18.885699+00:00",
+      "recorded_utc": "2027-01-01T12:41:12.805301+00:00",
       "compiler": "clang",
       "sanitizers": false,
       "source_sha256_lf": {
@@ -134,9 +134,9 @@
         "package/HesPower/HesSoccpGlink.h": "6cebb8c71636b15b135ac74ae6db004072267b1b6b5a5a3e0821758ad1800dff",
         "package/HesPower/HesSoccpGlink.c": "83926a32d20cb36592427d2e596dd9787ed6fd14040e84a9d1c7d9f3c1f8cab7",
         "package/HesPower/HesPowerBoard.cpp": "9e425c29596f4ec0634e56a8e9f1aa7360dfbe3d514821117089792707a242ff",
-        "package/HesPower/HesPowerBattery.cpp": "2350d99cced42824f94a2b455faf12e7e57140bcd7212e59a97f8621ec75fb41",
+        "package/HesPower/HesPowerBattery.cpp": "444ffe90f63725c99b72cb2d0bef1f173886c3cf06be6e411f6678eee80b15cb",
         "tests/test_hes_honor_gauge.c": "592cd7f4ec52357c24c8a400b04c54b27c3fd2952aa32bfe2fab96e9c68d4af7",
-        "tests/test_hes_battery_publication.py": "22bd5ac0381329965f4b1d291beb50bc9b3e95170fc767f1224ff8668eb162dd",
+        "tests/test_hes_battery_publication.py": "06d2e57b96bd86743b03d9e7a544da7ff6bcf7d035d2822235e711f31a005ca5",
         "tests/test_hes_ram_menu.py": "382fbb8cce00f55e40c2da7ba07856eee3a669aaab60179b14d18331cd72aa05",
         "scripts/pack-m4-ram-chain.py": "9c83e0fdfdf0a2a0543f84304bf403b5a272c546cd1d24a8eb31c4cd67dd0042",
         ".github/workflows/checks.yml": "c2812abff8d6521979accd81c7b66f0f88b723362f1588b9ae093b59b4a9cb5a"
@@ -158,7 +158,7 @@
           ],
           "exit_code": 0,
           "log": "honor_gauge_clang_publication.log",
-          "sha256": "d0dbd3cd1ed4117a81f2e92c4549bb0d7af55f1ebe661a67baf0d8267ead1d4c"
+          "sha256": "b9cc93419ab883a473635d249f2c73acfdb2f13e96369c34c05752ddc5672381"
         },
         {
           "name": "gauge-build",
@@ -174,7 +174,7 @@
             "package/HesPower/HesPowerProto.c",
             "package/HesPower/HesSoccpGlink.c",
             "-o",
-            "/tmp/hes-honor-gauge-ejrhh7wg/gauge"
+            "/tmp/hes-honor-gauge-6osewswv/gauge"
           ],
           "exit_code": 0,
           "log": "honor_gauge_clang_gauge-build.log",
@@ -183,7 +183,7 @@
         {
           "name": "gauge",
           "command": [
-            "/tmp/hes-honor-gauge-ejrhh7wg/gauge"
+            "/tmp/hes-honor-gauge-6osewswv/gauge"
           ],
           "exit_code": 0,
           "log": "honor_gauge_clang_gauge.log",
@@ -208,7 +208,7 @@
             "package/HesPower/HesSleepProto.c",
             "package/HesPower/HesAdspBattProto.c",
             "-o",
-            "/tmp/hes-honor-gauge-ejrhh7wg/power"
+            "/tmp/hes-honor-gauge-6osewswv/power"
           ],
           "exit_code": 0,
           "log": "honor_gauge_clang_power-build.log",
@@ -217,7 +217,7 @@
         {
           "name": "power",
           "command": [
-            "/tmp/hes-honor-gauge-ejrhh7wg/power"
+            "/tmp/hes-honor-gauge-6osewswv/power"
           ],
           "exit_code": 0,
           "log": "honor_gauge_clang_power.log",

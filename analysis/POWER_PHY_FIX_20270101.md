@@ -12,3 +12,5 @@ SOCCP失联、错误或15秒无新快照时，旧实现只清内部电源状态�
 后续无线接入已进一步固定参考：Ath12kWifi 61c3fac（来自用户参考仓库components.toml的版本）与Iceland d0016a4。只读取9份源码/ABI/依赖锁，原文在忽略目录，逐份哈希见JSON。现已定位完整ath12k的nw_board/lx_platform、收发及事件接口，以及PCIe供电/时钟实现。没有执行参考构建、设备脚本，也未导入其CB80 bypass、保留内存或电源写路径。当前工程仍需真实资源提供者、ITS/MSI、PCIe/GCC/BHI启动和WMI/HTT数据面；Stage.output仍为空。
 
 所有13项原始目标继续保留：充电/PD及扩展坞网卡/音频实测、自动温控、真休眠及整夜功耗、原厂ADSP电量通道、Wi-Fi/蓝牙HCI、旋屏/触觉、稳定后的脱机启动、内置音频/视频硬解/DP/摄像头均未因本次主机测试而视为完成。RAM-only、保留efisp及原寄存器/分区禁写边界不变。
+
+2027-01-01 #49完整构建失败：实际XNU保护成员为chargingKey，生产代码和原测试替身均误用了isChargingKey。已修正替身并复现旧代码编译失败，再修正生产代码；18项生产启动/发布、12项菜单及OEM/原有电源回归经GCC/G++ ASan/UBSan和Clang O2重新通过。没有#49内核/EFI成功产物，下一次完整构建绑定新源码。见BUILD_49_FAILURE_20270101.md/json，全部完整目标仍active。

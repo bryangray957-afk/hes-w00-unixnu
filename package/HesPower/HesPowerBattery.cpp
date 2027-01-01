@@ -64,7 +64,7 @@ public:
 		forget(currentCapacityKey);
 		forget(voltageKey);
 		forget(amperageKey);
-		forget(isChargingKey);
+		forget(chargingKey);
 		removeProperty("BatteryTemperatureDeciC");
 		updateUsb(usb);
 		setProperty("BatteryDataStale", true);

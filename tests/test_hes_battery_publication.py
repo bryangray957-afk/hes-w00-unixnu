@@ -45,7 +45,8 @@ struct IOService {
 struct IOPMPowerSource: IOService {
   OSDictionary dictionary; OSDictionary *properties=&dictionary;
   bool settingsChangedSinceUpdate=false;
-  const OSSymbol *externalConnectedKey="ExternalConnected", *isChargingKey="IsCharging";
+  // Match IOPMPowerSource's protected member, not the IORegistry key name.
+  const OSSymbol *externalConnectedKey="ExternalConnected", *chargingKey="IsCharging";
   const OSSymbol *currentCapacityKey="CurrentCapacity", *voltageKey="Voltage", *amperageKey="Amperage";
   void set(const char *key,uint64_t n) { dictionary.values[key]=n; settingsChangedSinceUpdate=true; }
   void setBatteryInstalled(bool n) { set("BatteryInstalled",n); }
@@ -54,7 +55,7 @@ struct IOPMPowerSource: IOService {
   void setCurrentCapacity(uint32_t n) { set(currentCapacityKey,n); }
   void setVoltage(uint32_t n) { set(voltageKey,n); }
   void setAmperage(int32_t n) { set(amperageKey,(uint64_t)(int64_t)n); }
-  void setIsCharging(bool n) { set(isChargingKey,n); }
+  void setIsCharging(bool n) { set(chargingKey,n); }
   void setExternalConnected(bool n) { set(externalConnectedKey,n); }
   void updateStatus() {
     for(auto &v:dictionary.values) registry.values[v.first]=v.second;

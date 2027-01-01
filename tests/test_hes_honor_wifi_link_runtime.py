@@ -44,11 +44,11 @@ struct IODeviceMemory {
     void release(){--descriptors;delete this;}
 };
 #define OSSafeReleaseNULL(x) do{if(x){(x)->release();(x)=nullptr;}}while(0)
-inline void IOSleep(unsigned ms){assert(ms==50);++sleeps;}
+inline void IOSleep(unsigned ms){assert(ms==10 || ms==50 || ms==100);++sleeps;}
 inline void IODelay(unsigned){assert(false);}
 inline bool PE_parse_boot_argn(const char *key,void *out,unsigned n){
     assert(n==4);auto *p=static_cast<unsigned *>(out);
-    if(!strcmp(key,"honorwifi")){if(mode==1)return false;*p=mode==2?0:mode==3?3:mode==13?2:1;return true;}
+    if(!strcmp(key,"honorwifi")){if(mode==1)return false;*p=mode==2?0:mode==3?4:mode>=14?3:mode==13?2:1;return true;}
     assert(!strcmp(key,"hes-wifi"));*p=mode==4?3:0;return mode==4;
 }
 inline int kernel_thread_start(void (*fn)(void *,int),void *arg,thread_t *out){
@@ -87,7 +87,16 @@ extern "C" bool hes_honor_wifi_link_run(const hes_honor_wifi_link_io *io,const u
     }
     assert(!io->supplies(io->ctx,0) && !io->supplies(io->ctx,1));
     out->phase=mode==11?HES_WIFI_LINK_BAR:HES_WIFI_LINK_READY;out->selector=2;out->wrote=true;
+    io->delay_us(io->ctx,50000);io->delay_us(io->ctx,100000);
     return mode!=11;
+}
+extern "C" bool hes_honor_wifi_hold_reset_low(const hes_honor_wifi_link_io *io,const uint8_t *p,size_t n,hes_honor_wifi_link_result *out){
+    assert(mode>=14);++runs;assert(p==qmp && n==4 && maps==15 && !descriptors);
+    assert(!io->supplies(io->ctx,0) && !io->supplies(io->ctx,1));
+    assert(io->write(io->ctx,0x0f110004,0) && io->write(io->ctx,0x0f166004,0));
+    out->phase=HES_WIFI_LINK_RESET;out->wrote=true;
+    io->delay_us(io->ctx,10000);
+    return mode!=15;
 }
 static unsigned latch(uint64_t pa){
     unsigned n=0;for(auto *p:retained)if(p->data && pa>=p->physical && pa-p->physical<p->bytes){
@@ -103,8 +112,8 @@ int main(int argc,char **argv){
     const bool sequenced=started && mode!=6 && mode!=7 && mode!=8 && mode!=9 && mode!=10 && !failMap;
     assert(runs==unsigned(sequenced));assert(!descriptors);
     if(sequenced){
-        assert(maps==15 && powerCalls==2 && pairCalls==unsigned(mode!=11));
-        const unsigned want=(mode==11 || mode==12)?0:2;
+        assert(maps==15 && powerCalls==2 && pairCalls==unsigned(mode!=11 && mode<14));
+        const unsigned want=(mode==11 || mode==12 || mode>=14)?0:2;
         assert(latch(0x0f110004)==want && latch(0x0f166004)==want);
     }else assert(!maps && !powerCalls && !pairCalls);
     if(mode==6)assert(sleeps==200);
@@ -130,16 +139,29 @@ class HonorWifiLinkRuntimeTests(unittest.TestCase):
                      str(root/'package/HesWireless/HesHonorWifiLink.cpp'),str(tmp/'harness.cpp'),'-o',str(binary)]
             compiled=subprocess.run(command,capture_output=True,text=True)
             self.assertEqual(compiled.returncode,0,compiled.stdout+compiled.stderr)
-            for mode,fail in [(n,0) for n in range(14)]+[(0,n) for n in range(1,16)]:
+            for mode,fail in ([(n,0) for n in range(16)]+
+                              [(mode,n) for mode in (0,14) for n in range(1,16)]):
                 with self.subTest(mode=mode,fail_map=fail):
                     ran=subprocess.run([str(binary),str(mode),str(fail)],capture_output=True,text=True)
                     self.assertEqual(ran.returncode,0,ran.stdout+ran.stderr)
-                    if mode == 13:
+                    if mode >= 14 and not fail:
+                        self.assertIn('HES WIFI TRACE: reset-low-prefix-before', ran.stdout)
+                        self.assertIn('HES WIFI HOLD: reached='+str(int(mode==14)), ran.stdout)
+                        self.assertNotIn('HES WIFI LINK: linked=', ran.stdout)
+                        self.assertNotIn('HES WIFI TRACE: sequence-before', ran.stdout)
+                        self.assertIn('delay-before a=10000 b=2', ran.stdout)
+                        self.assertIn('delay-after a=10000 b=2', ran.stdout)
+                    elif mode >= 14:
+                        self.assertNotIn('HES WIFI HOLD:', ran.stdout)
+                        self.assertNotIn('reset-low-prefix-before', ran.stdout)
+                    elif mode == 13:
                         self.assertIn('HES WIFI TRACE: startup-accepted', ran.stdout)
                         self.assertIn('HES WIFI TRACE: sequence-after', ran.stdout)
                         self.assertIn('op=read edge=before', ran.stdout)
                         self.assertIn('op=read edge=after', ran.stdout)
                         self.assertIn('op=write edge=after-ok', ran.stdout)
+                        self.assertIn('delay-before a=50000', ran.stdout)
+                        self.assertIn('delay-after a=100000', ran.stdout)
                     else:
                         self.assertNotIn('HES WIFI TRACE:', ran.stdout)
 

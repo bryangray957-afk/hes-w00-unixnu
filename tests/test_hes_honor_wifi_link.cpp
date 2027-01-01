@@ -71,6 +71,10 @@ struct Mock {
         const hes_honor_wifi_link_io io{this,read,write,delay,supply};
         return hes_honor_wifi_link_run(&io,p,n,&r);
     }
+    bool hold(hes_honor_wifi_link_result &r,const uint8_t *p=qmp,size_t n=sizeof(qmp)) {
+        const hes_honor_wifi_link_io io{this,read,write,delay,supply};
+        return hes_honor_wifi_hold_reset_low(&io,p,n,&r);
+    }
 };
 int main() {
     hes_honor_wifi_link_result r{};
@@ -80,6 +84,24 @@ int main() {
     assert(good.regs[dbi+0x20]==0x40504040 && !(good.regs[cfg+4]&4));
     assert(good.delayed>=165000 && good.delayed<1000000);
     const unsigned count=good.ops;
+    Mock held; assert(held.hold(r));
+    assert(r.phase==HES_WIFI_LINK_RESET && r.wrote && !r.endpoint && !r.selector && !r.bar_bytes);
+    assert(held.supplies==2 && held.delayed==10000);
+    assert(held.regs[wlan+4]==0 && held.regs[perst+4]==0);
+    for(const auto &e:held.events) {
+        assert(e.pa>=HES_WCN_TLMM_BASE && e.pa<HES_WCN_TLMM_BASE+0x100000);
+        if(e.write && (e.pa==wlan+4 || e.pa==perst+4))assert(e.value==0);
+    }
+    const unsigned prefixCount=held.ops;
+    for(unsigned fail=1;fail<=prefixCount;++fail)for(bool after:{false,true}) {
+        Mock m;m.fail=fail;m.afterWriteFailure=after;
+        assert(!m.hold(r) && m.ops==fail && r.phase==HES_WIFI_LINK_RESET);
+        for(const auto &e:m.events)
+            if(e.write && (e.pa==wlan+4 || e.pa==perst+4))assert(e.value==0);
+    }
+    for(unsigned which=1;which<=2;++which) {
+        Mock m;m.failSupply=which;assert(!m.hold(r) && m.ops==0 && r.wrote);
+    }
     for(unsigned fail=1;fail<=count;++fail)for(bool after:{false,true}) {
         Mock m; m.fail=fail; m.afterWriteFailure=after;
         assert(!m.run(r) && m.ops==fail && r.phase!=HES_WIFI_LINK_READY);
@@ -104,5 +126,7 @@ int main() {
     }
     const uint8_t bad[][4]={{0,0x20,1,0},{1,0,1,0},{0,0x14,0,0},{0x44,0x14,3,0}};
     for(auto &p:bad){Mock m;assert(!m.run(r,p,sizeof(p)) && !m.supplies);}
+    for(auto &p:bad){Mock m;assert(!m.hold(r,p,sizeof(p)) && !m.supplies);}
+    std::printf("Honor Wi-Fi reset-low prefix: %u fault positions before/after writes; no WLAN release, clocks, endpoint or DMA.\n",2*prefixCount);
     std::printf("Honor Wi-Fi link: ordered PCIe/PHY, %u IO failures before/after side effects, timeouts, identity and no-DMA checks passed\n",2*count);
 }

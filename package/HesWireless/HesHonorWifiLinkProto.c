@@ -82,8 +82,9 @@ static bool atu(struct run *s, unsigned off, uint64_t base, uint64_t target,
         wait_bits(s, p + 4, 0x80000000, 0x80000000, 10, 10);
 }
 
-bool hes_honor_wifi_link_run(const struct hes_honor_wifi_link_io *io,
-    const uint8_t *qmp, size_t bytes, struct hes_honor_wifi_link_result *out)
+static bool run_link(const struct hes_honor_wifi_link_io *io,
+    const uint8_t *qmp, size_t bytes, struct hes_honor_wifi_link_result *out,
+    bool hold_reset_low)
 {
     if (!out || !io || !io->read || !io->write || !io->delay_us || !io->supplies ||
         !hes_honor_wifi_qmp_valid(qmp, bytes)) return false;
@@ -103,6 +104,7 @@ bool hes_honor_wifi_link_run(const struct hes_honor_wifi_link_io *io,
         !bits(s, GPIO(18), 0x3c, 1u << 2) ||
         !bits(s, GPIO(19), 0x3c, 1u << 2)) return false;
     io->delay_us(io->ctx, 10000);
+    if (hold_reset_low) return true;
     if (!put(s, GPIO(16) + 4, 2, 2)) return false;
     io->delay_us(io->ctx, 50000);
 
@@ -197,4 +199,16 @@ bool hes_honor_wifi_link_run(const struct hes_honor_wifi_link_io *io,
         !get(s, BAR + 0x224, &v) || !hes_honor_wifi_selector(v, true, &out->selector)) return false;
     out->phase = HES_WIFI_LINK_READY;
     return true;
+}
+
+bool hes_honor_wifi_link_run(const struct hes_honor_wifi_link_io *io,
+    const uint8_t *qmp, size_t bytes, struct hes_honor_wifi_link_result *out)
+{
+    return run_link(io, qmp, bytes, out, false);
+}
+
+bool hes_honor_wifi_hold_reset_low(const struct hes_honor_wifi_link_io *io,
+    const uint8_t *qmp, size_t bytes, struct hes_honor_wifi_link_result *out)
+{
+    return run_link(io, qmp, bytes, out, true);
 }

@@ -127,8 +127,14 @@ bool write(void *, uint64_t pa, uint32_t value)
 }
 void delay(void *, unsigned us)
 {
+    // Only the three long sequencing delays are traced. Polling loops must
+    // remain bounded without adding one console record per poll.
+    const unsigned requested = us;
+    const bool log = us >= 10000;
+    if (log) trace("delay-before", requested, result.phase);
     if (us >= 1000) { IOSleep(us / 1000); us %= 1000; }
     if (us) IODelay(us);
+    if (log) trace("delay-after", requested, result.phase);
 }
 int supplies(void *, unsigned which)
 {
@@ -137,8 +143,9 @@ int supplies(void *, unsigned which)
     trace("supplies-after", which, static_cast<unsigned>(rc));
     return rc;
 }
-void worker(void *, wait_result_t)
+void worker(void *argument, wait_result_t)
 {
+    const bool holdResetLow = reinterpret_cast<uintptr_t>(argument) == 3;
     trace("worker-start");
     for (unsigned i = 0; i < 200 && !hes_display_first_flip_seen(); ++i) IOSleep(50);
     if (!hes_display_first_flip_seen()) {
@@ -156,6 +163,16 @@ void worker(void *, wait_result_t)
     }
     trace("qmp-and-maps-ready");
     const hes_honor_wifi_link_io io{nullptr, read, write, delay, supplies};
+    if (holdResetLow) {
+        trace("reset-low-prefix-before");
+        const bool held = hes_honor_wifi_hold_reset_low(&io, qmp, bytes, &result);
+        trace("reset-low-prefix-after", held ? 1u : 0u, result.phase);
+        printf("HES WIFI HOLD: reached=%u phase=%u (intentional reset-low stop; no PCIe clocks/link/DMA)\n",
+            held ? 1u : 0u, result.phase);
+        // An uncertain prefix retains all supplies/maps. Never continue into
+        // the full sequence or retry by releasing reset from this worker.
+        thread_terminate(current_thread()); return;
+    }
     trace("sequence-before");
     const bool linked = hes_honor_wifi_link_run(&io, qmp, bytes, &result);
     trace("sequence-after", linked ? 1u : 0u);
@@ -184,13 +201,14 @@ extern "C" bool hes_honor_wifi_link_start(void)
     // The explicit branch always consumes startup, even for value 0/error.
     if (__atomic_exchange_n(&started, 1u, __ATOMIC_ACQ_REL)) return true;
     (void)PE_parse_boot_argn("hes-wifi", &legacy, sizeof(legacy));
-    if ((mode != 1 && mode != 2) || legacy) {
-        printf("HES WIFI LINK: requires honorwifi=1/2 and legacy Stage disabled\n"); return true;
+    if ((mode != 1 && mode != 2 && mode != 3) || legacy) {
+        printf("HES WIFI LINK: requires honorwifi=1/2/3 and legacy Stage disabled\n"); return true;
     }
-    __atomic_store_n(&diagnostic, mode == 2, __ATOMIC_RELEASE);
+    __atomic_store_n(&diagnostic, mode != 1, __ATOMIC_RELEASE);
     trace("startup-accepted");
     thread_t thread = THREAD_NULL;
-    if (kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+    if (kernel_thread_start(worker, reinterpret_cast<void *>(static_cast<uintptr_t>(mode)), &thread) == KERN_SUCCESS)
+        thread_deallocate(thread);
     else printf("HES WIFI LINK: worker creation failed; no retry\n");
     return true;
 }

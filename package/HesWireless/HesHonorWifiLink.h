@@ -32,7 +32,14 @@ struct hes_honor_wifi_link_result {
 bool hes_honor_wifi_qmp_valid(const uint8_t *, size_t);
 bool hes_honor_wifi_link_run(const struct hes_honor_wifi_link_io *,
     const uint8_t *qmp, size_t bytes, struct hes_honor_wifi_link_result *);
-/* Explicit opt-in startup: mode 1 normal, mode 2 bounded diagnostic output.
+/* Diagnostic prefix only: both reset outputs stay low, no PCIe clocks,
+ * PHY, endpoint configuration or firmware selection. True means that the
+ * requested prefix completed; it never means that a physical link exists.
+ * Supplies/mappings and the single startup owner remain retained. */
+bool hes_honor_wifi_hold_reset_low(const struct hes_honor_wifi_link_io *,
+    const uint8_t *qmp, size_t bytes, struct hes_honor_wifi_link_result *);
+/* Explicit opt-in startup: mode 1 normal, mode 2 bounded diagnostic output,
+ * mode 3 traced reset-low prefix (intentional stop before WLAN release).
  * True reserves Wi-Fi startup even when
  * rejecting an invalid value, so the legacy Stage can never run beside it. */
 bool hes_honor_wifi_link_start(void);

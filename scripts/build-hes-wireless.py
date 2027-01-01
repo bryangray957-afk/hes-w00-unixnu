@@ -53,6 +53,7 @@ def main() -> None:
         wireless_dir / "HesWcn7850BtFw.c",
         wireless_dir / "HesWcn7850StageProto.c",
         wireless_dir / "HesWcn7850Tables.c",
+        wireless_dir / "HesOwnedWifiArena.cpp",
         wireless_dir / "HesWcn7850Stage.cpp",
         wireless_dir / "HesWirelessBoard.cpp",
     ]

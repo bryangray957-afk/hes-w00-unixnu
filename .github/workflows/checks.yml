@@ -126,6 +126,17 @@ jobs:
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_wcn7850_stage.py' -v
 
+      - name: verify owned Honor Wi-Fi memory and immutable translation tables
+        working-directory: device
+        run: |
+          set -euo pipefail
+          for unit in test_owned_wifi_pool test_owned_wifi_tables; do
+            g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+              -fno-omit-frame-pointer -Ipackage/HesWireless tests/$unit.cpp -o /tmp/$unit
+            /tmp/$unit
+          done
+          python3 -m unittest discover -s tests -p 'test_hes_owned_wifi_arena.py' -v
+
       - name: host-test production battery freshness and cable state
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_battery_publication.py' -v

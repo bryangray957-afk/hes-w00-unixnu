@@ -1,0 +1,165 @@
+{
+  "recorded_local": "2027-01-01T22:50:17+08:00",
+  "kernel_commit": "596cf2653b125ba4bf8d642b79a8cce345d66244",
+  "efi_sha256": "a0ac3882bb847afe2e2fb1bf486a1194fde0650a8a2ec4d9660c2f4041b2b509",
+  "issued_local": "2027-01-01T22:46:23+08:00",
+  "pwm_percent": 100,
+  "pwm_six_bit_count": 63,
+  "primary_window_ms": 3000,
+  "backup_deadline_ms": 5000,
+  "hardware_fan_trial": true,
+  "pretrial_temperature": {
+    "capture_seconds": 68.48,
+    "valid": 55,
+    "total": 55,
+    "hottest_mC": 38100
+  },
+  "pulses_per_revolution_assumed": 2,
+  "fg_samples": [
+    {
+      "valid": 1,
+      "edges": 0,
+      "samples": 643,
+      "elapsed_ms": 200,
+      "rpm": 0
+    },
+    {
+      "valid": 1,
+      "edges": 0,
+      "samples": 644,
+      "elapsed_ms": 200,
+      "rpm": 0
+    },
+    {
+      "valid": 1,
+      "edges": 0,
+      "samples": 643,
+      "elapsed_ms": 200,
+      "rpm": 0
+    },
+    {
+      "valid": 1,
+      "edges": 7,
+      "samples": 644,
+      "elapsed_ms": 200,
+      "rpm": 1050
+    },
+    {
+      "valid": 1,
+      "edges": 72,
+      "samples": 643,
+      "elapsed_ms": 200,
+      "rpm": 10800
+    },
+    {
+      "valid": 1,
+      "edges": 102,
+      "samples": 643,
+      "elapsed_ms": 200,
+      "rpm": 15300
+    },
+    {
+      "valid": 1,
+      "edges": 111,
+      "samples": 644,
+      "elapsed_ms": 200,
+      "rpm": 16650
+    },
+    {
+      "valid": 1,
+      "edges": 113,
+      "samples": 644,
+      "elapsed_ms": 200,
+      "rpm": 16950
+    },
+    {
+      "valid": 1,
+      "edges": 113,
+      "samples": 643,
+      "elapsed_ms": 200,
+      "rpm": 16950
+    }
+  ],
+  "fg_latter_half_positive_rpm_range": [
+    10800,
+    16950
+  ],
+  "rpm_source": "FG edge estimate using configured PPR=2; not external tachometer",
+  "start_to_confirmed_stop_ms": 2623,
+  "stop_rc": 0,
+  "stop_verified_mask": 15,
+  "backup_stop_observed": false,
+  "capture_seconds": 125.029,
+  "telemetry": [
+    {
+      "capture_seconds": 8.212,
+      "message": "census=matched; automatic policy stays disconnected"
+    },
+    {
+      "capture_seconds": 68.48,
+      "message": "begin pct=100 window_ms=3000 backup_ms=5000"
+    },
+    {
+      "capture_seconds": 68.48,
+      "message": "apply rc=0 recovery=0 output=2"
+    },
+    {
+      "capture_seconds": 68.587,
+      "message": "FG valid=1 edges=0 samples=643 elapsed_ms=200 rpm=0"
+    },
+    {
+      "capture_seconds": 68.914,
+      "message": "FG valid=1 edges=0 samples=644 elapsed_ms=200 rpm=0"
+    },
+    {
+      "capture_seconds": 69.241,
+      "message": "FG valid=1 edges=0 samples=643 elapsed_ms=200 rpm=0"
+    },
+    {
+      "capture_seconds": 69.572,
+      "message": "FG valid=1 edges=7 samples=644 elapsed_ms=200 rpm=1050"
+    },
+    {
+      "capture_seconds": 69.792,
+      "message": "FG valid=1 edges=72 samples=643 elapsed_ms=200 rpm=10800"
+    },
+    {
+      "capture_seconds": 70.119,
+      "message": "FG valid=1 edges=102 samples=643 elapsed_ms=200 rpm=15300"
+    },
+    {
+      "capture_seconds": 70.443,
+      "message": "FG valid=1 edges=111 samples=644 elapsed_ms=200 rpm=16650"
+    },
+    {
+      "capture_seconds": 70.777,
+      "message": "FG valid=1 edges=113 samples=644 elapsed_ms=200 rpm=16950"
+    },
+    {
+      "capture_seconds": 70.991,
+      "message": "FG valid=1 edges=113 samples=643 elapsed_ms=200 rpm=16950"
+    },
+    {
+      "capture_seconds": 71.103,
+      "message": "primary stop rc=0 verified=0xf output=1"
+    }
+  ],
+  "user_feedback": "没感觉到风扇转动，触控正常",
+  "user_desktop_confirmation": "user_reported_pass",
+  "user_touch_confirmation": "user_reported_pass",
+  "user_fan_audible_tactile_confirmation": "not_observed",
+  "full_speed_pwm_transaction_observed": true,
+  "automatic_thermal_control_tested": false,
+  "source_review": {
+    "fg_endpoint": "SPMI bus0 PPID0x391 (PMH0110 GPIO10), STATUS1 0x08 bit0",
+    "measurement": "250us polling, rising edges in measured 200ms windows",
+    "rpm_computed_from_pwm_duty": false,
+    "matches_saved_stock_devicetree_fg_pin": true,
+    "pre_apply_fg_baseline_sampled": false,
+    "post_stop_fg_sampled": false,
+    "saved_stock_target_rpm": 13000,
+    "limit": "Pin mapping and arithmetic agree with saved stock evidence; electrical edge counts do not independently verify physical motion or rated speed"
+  },
+  "partition_writes": 0,
+  "scope": "One bounded 100% PWM transaction; no long-term or automatic cooling claim"
+}

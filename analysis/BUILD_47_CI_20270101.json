@@ -439,7 +439,7 @@
   },
   "source_hashes_match_commit": true,
   "efi_built": true,
-  "hardware_booted": false,
+  "hardware_booted": true,
   "tablet_fault_root_cause": "undetermined",
   "complete_goal_status": "active",
   "finalized_local": "2027-01-01T18:37:02+08:00",
@@ -470,7 +470,7 @@
     "longest_entry": "xnu-daily-check",
     "longest_argument_bytes": 1020,
     "sleep_disabled": 1,
-    "hardware_booted": false,
+    "hardware_booted": true,
     "files_sha256": {
       "kernel.macho": "0d1cafe53f9efb307d101861661fd53b0f05aa255a28485bab73118a1db34441",
       "kernel.macho.adt": "06b8750f20a2fa4cd678e1ed13b0e3c7eb35746d997d897c4ba2654664ac4e7f",
@@ -478,6 +478,11 @@
       "kernel.macho.trustcache": "2f3eb416ced2585557ad2672e04d6f033624f29fa2d3b39928f372e09afdd478",
       "kernel.macho.gpuaddon": "4263a2fab72bf164ac30e1ec1cbfea75576afdcf2d52d1b5482781c79d9debd6",
       "scratch-data.img": "5a9daa4c392cdac8ed466f3bb1408204211111c3a18e61238450237ea94d6fde"
-    }
-  }
+    },
+    "attended_retest_evidence": "DAILY_47_ATTENDED_20270101.json",
+    "initial_touch_user_confirmed": true
+  },
+  "attended_retest_evidence": "DAILY_47_ATTENDED_20270101.json",
+  "initial_touch_user_confirmed": true,
+  "sustained_touch_state": "not_yet_verified; five-minute interaction check requested"
 }

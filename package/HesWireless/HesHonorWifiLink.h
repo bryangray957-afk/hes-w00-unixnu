@@ -32,7 +32,8 @@ struct hes_honor_wifi_link_result {
 bool hes_honor_wifi_qmp_valid(const uint8_t *, size_t);
 bool hes_honor_wifi_link_run(const struct hes_honor_wifi_link_io *,
     const uint8_t *qmp, size_t bytes, struct hes_honor_wifi_link_result *);
-/* Explicit opt-in startup branch; true reserves Wi-Fi startup even when
+/* Explicit opt-in startup: mode 1 normal, mode 2 bounded diagnostic output.
+ * True reserves Wi-Fi startup even when
  * rejecting an invalid value, so the legacy Stage can never run beside it. */
 bool hes_honor_wifi_link_start(void);
 #ifdef __cplusplus

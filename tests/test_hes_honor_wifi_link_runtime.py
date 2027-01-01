@@ -48,7 +48,7 @@ inline void IOSleep(unsigned ms){assert(ms==50);++sleeps;}
 inline void IODelay(unsigned){assert(false);}
 inline bool PE_parse_boot_argn(const char *key,void *out,unsigned n){
     assert(n==4);auto *p=static_cast<unsigned *>(out);
-    if(!strcmp(key,"honorwifi")){if(mode==1)return false;*p=mode==2?0:mode==3?2:1;return true;}
+    if(!strcmp(key,"honorwifi")){if(mode==1)return false;*p=mode==2?0:mode==3?3:mode==13?2:1;return true;}
     assert(!strcmp(key,"hes-wifi"));*p=mode==4?3:0;return mode==4;
 }
 inline int kernel_thread_start(void (*fn)(void *,int),void *arg,thread_t *out){
@@ -130,9 +130,17 @@ class HonorWifiLinkRuntimeTests(unittest.TestCase):
                      str(root/'package/HesWireless/HesHonorWifiLink.cpp'),str(tmp/'harness.cpp'),'-o',str(binary)]
             compiled=subprocess.run(command,capture_output=True,text=True)
             self.assertEqual(compiled.returncode,0,compiled.stdout+compiled.stderr)
-            for mode,fail in [(n,0) for n in range(13)]+[(0,n) for n in range(1,16)]:
+            for mode,fail in [(n,0) for n in range(14)]+[(0,n) for n in range(1,16)]:
                 with self.subTest(mode=mode,fail_map=fail):
                     ran=subprocess.run([str(binary),str(mode),str(fail)],capture_output=True,text=True)
                     self.assertEqual(ran.returncode,0,ran.stdout+ran.stderr)
+                    if mode == 13:
+                        self.assertIn('HES WIFI TRACE: startup-accepted', ran.stdout)
+                        self.assertIn('HES WIFI TRACE: sequence-after', ran.stdout)
+                        self.assertIn('op=read edge=before', ran.stdout)
+                        self.assertIn('op=read edge=after', ran.stdout)
+                        self.assertIn('op=write edge=after-ok', ran.stdout)
+                    else:
+                        self.assertNotIn('HES WIFI TRACE:', ran.stdout)
 
 if __name__=='__main__':unittest.main()

@@ -13,6 +13,7 @@ extern "C" {
 int hes_spmi_channel_info(uint32_t, uint32_t, uint32_t *, uint32_t *) __attribute__((weak_import));
 int baldur_spmi_read8(uint32_t, uint32_t, uint8_t, uint8_t *) __attribute__((weak_import));
 int baldur_spmi_write8(uint32_t, uint32_t, uint8_t, uint8_t) __attribute__((weak_import));
+void hes_honor_wifi_trace(const char *, unsigned, unsigned) __attribute__((weak_import));
 }
 
 namespace {
@@ -20,6 +21,10 @@ constexpr uint64_t kCmdDb = UINT64_C(0x81c60000);
 constexpr uint32_t kCmdDbBytes = 0x20000;
 IOLock *gLock;
 bool gSharedUp, gPhyUp, gBtUp, gQuarantined;
+void trace(const char *event, unsigned a = 0, unsigned b = 0)
+{
+    if (hes_honor_wifi_trace) hes_honor_wifi_trace(event, a, b);
+}
 IOLock *lockGet()
 {
     auto *lock = __atomic_load_n(&gLock, __ATOMIC_ACQUIRE);
@@ -34,8 +39,10 @@ IOLock *lockGet()
 
 int voteSupplies(hes_honor_wcn_supplies kind)
 {
+    trace("cmd-db-allocate", unsigned(kind));
     auto *copy = static_cast<uint8_t *>(IOMalloc(kCmdDbBytes));
     if (!copy) return -12;
+    trace("cmd-db-map-before", unsigned(kind));
     auto *memory = IODeviceMemory::withRange(kCmdDb, kCmdDbBytes);
     auto *mapping = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache | kIOMapReadOnly) : nullptr;
     OSSafeReleaseNULL(memory);
@@ -44,26 +51,34 @@ int voteSupplies(hes_honor_wcn_supplies kind)
         IOFree(copy, kCmdDbBytes);
         return -12;
     }
+    trace("cmd-db-map-after", unsigned(kind));
     const heshonor::Page<false> data(
         reinterpret_cast<volatile uint32_t *>(mapping->getVirtualAddress()), kCmdDbBytes / 4);
     for (uint32_t i = 0; i < kCmdDbBytes / 4; ++i) {
+        if (!(i & 0xfff)) trace("cmd-db-copy-before", unsigned(kind), i * 4);
         const uint32_t value = data[i];
         memcpy(copy + 4 * i, &value, 4);
     }
+    trace("cmd-db-copy-after", unsigned(kind), kCmdDbBytes);
     mapping->release();
     struct hes_honor_wcn_power_plan plan = {};
     const bool valid = hes_honor_wcn_power_plan(copy, kCmdDbBytes, kind, &plan);
+    trace("cmd-db-plan", unsigned(kind), valid ? 1u : 0u);
     IOFree(copy, kCmdDbBytes);
     if (!valid) return -13;
     for (unsigned i = 0; i < plan.count; ++i) {
         const auto &vote = plan.votes[i];
         // Preserve the pinned sequencer's acknowledged mode -> voltage ->
         // enable ordering; a multi-command TCS must not pipeline these writes.
-        for (unsigned j = 0; j < vote.count; ++j)
-            if (hes_apps_rsc_vote(vote.addresses + j, vote.values + j, 1) != HES_APPS_RSC_OK) {
+        for (unsigned j = 0; j < vote.count; ++j) {
+            trace("rsc-vote-before", unsigned(kind), i * 4 + j);
+            const auto rc = hes_apps_rsc_vote(vote.addresses + j, vote.values + j, 1);
+            trace("rsc-vote-after", unsigned(kind), unsigned(rc));
+            if (rc != HES_APPS_RSC_OK) {
                 gQuarantined = true;
                 return -5;
             }
+        }
         if (vote.wait_ms) IOSleep(vote.wait_ms);
     }
     return 0;

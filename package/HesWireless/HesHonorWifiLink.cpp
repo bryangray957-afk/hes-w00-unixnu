@@ -38,13 +38,30 @@ Window windows[] = {
     {HES_WCN_OBSERVED_EP_BASE + 0x224, 4},
 };
 unsigned started;
+bool diagnostic;
+unsigned ioSequence;
+uint64_t previousRead;
+bool previousWasRead;
 hes_honor_wifi_link_result result{};
 hes_honor_wifi_firmware firmware{};
 
+void trace(const char *event, unsigned a = 0, unsigned b = 0)
+{
+    if (__atomic_load_n(&diagnostic, __ATOMIC_ACQUIRE))
+        printf("HES WIFI TRACE: %s a=%u b=%u\n", event, a, b);
+}
+void traceIo(unsigned sequence, const char *operation, const char *edge, uint64_t pa)
+{
+    if (__atomic_load_n(&diagnostic, __ATOMIC_ACQUIRE))
+        printf("HES WIFI TRACE: io=%u op=%s edge=%s pa=%llx phase=%u\n",
+            sequence, operation, edge, static_cast<unsigned long long>(pa), result.phase);
+}
 bool mapWindows()
 {
     constexpr uint64_t mask = 0x3fff;
+    unsigned index = 0;
     for (auto &w : windows) {
+        trace("map-before", index);
         const uint64_t skew = w.physical & mask;
         const uint64_t span = (skew + w.bytes + mask) & ~mask;
         IODeviceMemory *memory = IODeviceMemory::withRange(w.physical & ~mask, span);
@@ -53,6 +70,7 @@ bool mapWindows()
         if (!w.map || w.map->getLength() < span || !w.map->getVirtualAddress()) return false;
         w.words = heshonor::Page<true>(reinterpret_cast<volatile uint32_t *>(
             w.map->getVirtualAddress() + skew), w.bytes / 4);
+        trace("map-after", index++);
     }
     return true;
 }
@@ -72,7 +90,15 @@ bool read(void *, uint64_t pa, uint32_t *value)
 {
     auto *w = window(pa);
     if (!w || !value) return false;
+    const unsigned sequence = ++ioSequence;
+    // Poll repeats retain the same address; record the first before/after
+    // pair only so a bounded hardware timeout cannot flood the console.
+    const bool log = !previousWasRead || previousRead != pa;
+    previousWasRead = true;
+    previousRead = pa;
+    if (log) traceIo(sequence, "read", "before", pa);
     *value = w->words[(pa - w->physical) / 4];
+    if (log) traceIo(sequence, "read", "after", pa);
     return true;
 }
 bool write(void *, uint64_t pa, uint32_t value)
@@ -85,14 +111,19 @@ bool write(void *, uint64_t pa, uint32_t value)
          pa != cfg + 0x10 && pa != cfg + 0x14)) return false;
     // The sequencer's read occurred outside the shared clock owner. Pass
     // only WLAN's requested bits; never replay its stale unowned bit values.
+    const unsigned sequence = ++ioSequence;
+    previousWasRead = false;
+    traceIo(sequence, "write", "before", pa);
+    bool ok;
     if (pa == HES_WCN_GCC_BASE + 0x52000)
-        return hes_apps_gcc_vote_or(0x52000, value & ((1u << 12) | (1u << 19) | (1u << 22)));
-    if (pa == HES_WCN_GCC_BASE + 0x52008)
-        return hes_apps_gcc_vote_or(0x52008, value & 0x7f);
-    if (pa == HES_WCN_GCC_BASE + 0x52018)
-        return hes_apps_gcc_vote_or(0x52018, value & (1u << 31));
-    w->words[(pa - w->physical) / 4] = value;
-    return true;
+        ok = hes_apps_gcc_vote_or(0x52000, value & ((1u << 12) | (1u << 19) | (1u << 22)));
+    else if (pa == HES_WCN_GCC_BASE + 0x52008)
+        ok = hes_apps_gcc_vote_or(0x52008, value & 0x7f);
+    else if (pa == HES_WCN_GCC_BASE + 0x52018)
+        ok = hes_apps_gcc_vote_or(0x52018, value & (1u << 31));
+    else { w->words[(pa - w->physical) / 4] = value; ok = true; }
+    traceIo(sequence, "write", ok ? "after-ok" : "after-refused", pa);
+    return ok;
 }
 void delay(void *, unsigned us)
 {
@@ -101,24 +132,33 @@ void delay(void *, unsigned us)
 }
 int supplies(void *, unsigned which)
 {
-    return which ? hes_honor_pcie0_phy_power_get() : hes_honor_wcn_power_get(0);
+    trace("supplies-before", which);
+    const int rc = which ? hes_honor_pcie0_phy_power_get() : hes_honor_wcn_power_get(0);
+    trace("supplies-after", which, static_cast<unsigned>(rc));
+    return rc;
 }
 void worker(void *, wait_result_t)
 {
+    trace("worker-start");
     for (unsigned i = 0; i < 200 && !hes_display_first_flip_seen(); ++i) IOSleep(50);
     if (!hes_display_first_flip_seen()) {
         printf("HES WIFI LINK: display not ready; no power/MMIO writes\n");
         thread_terminate(current_thread()); return;
     }
+    trace("display-ready");
     const uint8_t *qmp = nullptr; uint32_t bytes = 0;
+    trace("qmp-before");
     if (baldur_addon_fw_get_cached("wifi-qmp.bin", &qmp, &bytes) ||
         !hes_honor_wifi_qmp_valid(qmp, bytes) || !mapWindows()) {
         discardWindows();
         printf("HES WIFI LINK: private QMP or mapping unavailable; no power/MMIO writes\n");
         thread_terminate(current_thread()); return;
     }
+    trace("qmp-and-maps-ready");
     const hes_honor_wifi_link_io io{nullptr, read, write, delay, supplies};
+    trace("sequence-before");
     const bool linked = hes_honor_wifi_link_run(&io, qmp, bytes, &result);
+    trace("sequence-after", linked ? 1u : 0u);
     const bool paired = linked && hes_honor_wifi_firmware_load(
         result.selector, true, baldur_addon_fw_get_cached, &firmware);
     printf("HES WIFI LINK: linked=%u phase=%u ep=%08x rev=%u bar=%u ms=%u pair=%u (DMA disabled)\n",
@@ -133,6 +173,10 @@ void worker(void *, wait_result_t)
     thread_terminate(current_thread());
 }
 }
+extern "C" void hes_honor_wifi_trace(const char *event, unsigned a, unsigned b)
+{
+    trace(event, a, b);
+}
 extern "C" bool hes_honor_wifi_link_start(void)
 {
     unsigned mode = 0, legacy = 0;
@@ -140,9 +184,11 @@ extern "C" bool hes_honor_wifi_link_start(void)
     // The explicit branch always consumes startup, even for value 0/error.
     if (__atomic_exchange_n(&started, 1u, __ATOMIC_ACQ_REL)) return true;
     (void)PE_parse_boot_argn("hes-wifi", &legacy, sizeof(legacy));
-    if (mode != 1 || legacy) {
-        printf("HES WIFI LINK: requires honorwifi=1 and legacy Stage disabled\n"); return true;
+    if ((mode != 1 && mode != 2) || legacy) {
+        printf("HES WIFI LINK: requires honorwifi=1/2 and legacy Stage disabled\n"); return true;
     }
+    __atomic_store_n(&diagnostic, mode == 2, __ATOMIC_RELEASE);
+    trace("startup-accepted");
     thread_t thread = THREAD_NULL;
     if (kernel_thread_start(worker, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
     else printf("HES WIFI LINK: worker creation failed; no retry\n");

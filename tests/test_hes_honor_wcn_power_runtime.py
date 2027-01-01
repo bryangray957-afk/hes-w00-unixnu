@@ -77,6 +77,23 @@ HARNESS = r'''
 #include "HesAppsRscProto.h"
 #include <cstdio>
 static unsigned entries;
+#ifdef TEST_WIFI_TRACE
+static unsigned traceVotesBefore, traceVotesAfter;
+extern "C" void hes_honor_wifi_trace(const char *event, unsigned a, unsigned b){
+    assert(active==1);
+    if(!strcmp(event,"rsc-vote-before")){
+        assert(a<=1 && b<40 && traceVotesBefore==votes && traceVotesAfter==votes);
+        ++traceVotesBefore;
+    }else if(!strcmp(event,"rsc-vote-after")){
+        assert(a<=1 && b<=HES_APPS_RSC_RESPONSE && traceVotesBefore==votes);
+        assert(traceVotesAfter+1==votes);++traceVotesAfter;
+    }else if(!strcmp(event,"cmd-db-copy-before")){
+        assert(a<=1 && b<sizeof(database) && !(b&0x3fff));
+    }else if(!strcmp(event,"cmd-db-copy-after")){
+        assert(a<=1 && b==sizeof(database));
+    }
+}
+#endif
 static void u16(unsigned at,uint16_t v){auto *p=reinterpret_cast<uint8_t *>(database);p[at]=v;p[at+1]=v>>8;}
 static void u32(unsigned at,uint32_t v){u16(at,v);u16(at+2,v>>16);}
 static void add(const char *name,uint32_t address){
@@ -203,17 +220,18 @@ class HonorWcnPowerRuntimeTests(unittest.TestCase):
                 self.run_command([*shlex.split(os.environ.get('CC', 'gcc')),
                                   '-std=c11', *flags, '-c', str(source), '-o', str(obj)])
                 objects.append(str(obj))
-            for absent in (False, True):
-                exe = out / ('test-absent' if absent else 'test')
+            for absent, traced in ((False, False), (True, False), (False, True)):
+                exe = out / ('test-absent' if absent else 'test-traced' if traced else 'test')
                 self.run_command([*shlex.split(os.environ.get('CXX', 'g++')),
                                   '-std=c++17', *flags, '-pthread', '-Dweak_import=weak',
                                   *(['-DOMIT_SPMI'] if absent else []),
+                                  *(['-DTEST_WIFI_TRACE'] if traced else []),
                                   str(out / 'test.cpp'), str(wireless / 'HesHonorWcnPower.cpp'),
                                   *objects, '-o', str(exe)])
                 modes = [30] if absent else [0, *range(1, 7), 10, 11, 20, 21, 40,
                                              *range(100, 124), *range(200, 206), *range(300, 330)]
                 for mode in modes:
-                    with self.subTest(absent_spmi=absent, mode=mode):
+                    with self.subTest(absent_spmi=absent, traced=traced, mode=mode):
                         self.run_command([str(exe), str(mode)])
 
     def run_command(self, command):

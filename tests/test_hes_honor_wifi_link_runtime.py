@@ -45,11 +45,11 @@ struct IODeviceMemory {
     void release(){--descriptors;delete this;}
 };
 #define OSSafeReleaseNULL(x) do{if(x){(x)->release();(x)=nullptr;}}while(0)
-inline void IOSleep(unsigned ms){assert(ms==10 || ms==50 || ms==100);++sleeps;sleepDurations.push_back(ms);}
+inline void IOSleep(unsigned ms){assert(ms==1 || ms==10 || ms==50 || ms==100);++sleeps;sleepDurations.push_back(ms);}
 inline void IODelay(unsigned){assert(false);}
 inline bool PE_parse_boot_argn(const char *key,void *out,unsigned n){
     assert(n==4);auto *p=static_cast<unsigned *>(out);
-    if(!strcmp(key,"honorwifi")){if(mode==1)return false;*p=mode==2?0:mode==3?5:mode>=16?4:mode>=14?3:mode==13?2:1;return true;}
+    if(!strcmp(key,"honorwifi")){if(mode==1)return false;*p=mode==2?0:mode==3?6:mode>=18?5:mode>=16?4:mode>=14?3:mode==13?2:1;return true;}
     assert(!strcmp(key,"hes-wifi"));*p=mode==4?3:0;return mode==4;
 }
 inline int kernel_thread_start(void (*fn)(void *,int),void *arg,thread_t *out){
@@ -63,6 +63,7 @@ HARNESS = r'''
 #include "kernel_stub.h"
 #include "HesHonorWifiLink.h"
 #include "HesHonorWifiFirmware.h"
+#include "HesWcn7850Hw.h"
 static const uint8_t qmp[]={0x40,0x14,3,0};
 extern "C" bool hes_display_first_flip_seen(){return mode!=6;}
 extern "C" int baldur_addon_fw_get_cached(const char *name,const uint8_t **data,uint32_t *bytes){
@@ -109,6 +110,19 @@ extern "C" bool hes_honor_wifi_hold_wlan_released(const hes_honor_wifi_link_io *
     io->delay_us(io->ctx,50000);
     return mode!=17;
 }
+extern "C" bool hes_honor_wifi_hold_clocks_ready(const hes_honor_wifi_link_io *io,const uint8_t *p,size_t n,hes_honor_wifi_link_result *out){
+    assert(mode==18 || mode==19);++runs;assert(p==qmp && n==4 && maps==15 && !descriptors);
+    assert(!io->supplies(io->ctx,0) && !io->supplies(io->ctx,1));
+    assert(io->write(io->ctx,0x0f110004,0) && io->write(io->ctx,0x0f166004,0));
+    out->phase=HES_WIFI_LINK_RESET;out->wrote=true;
+    io->delay_us(io->ctx,10000);
+    assert(io->write(io->ctx,0x0f110004,2));
+    io->delay_us(io->ctx,50000);
+    out->phase=HES_WIFI_LINK_CLOCKS;
+    assert(io->write(io->ctx,HES_WCN_GCC_BASE+0x52008,0x6f));
+    io->delay_us(io->ctx,1000);
+    return mode!=19;
+}
 static unsigned latch(uint64_t pa){
     unsigned n=0;for(auto *p:retained)if(p->data && pa>=p->physical && pa-p->physical<p->bytes){
         n=*reinterpret_cast<uint32_t *>(p->data+pa-p->physical);if(n)return n;
@@ -126,7 +140,8 @@ int main(int argc,char **argv){
         assert(maps==15 && powerCalls==2 && pairCalls==unsigned(mode!=11 && mode<14));
         const unsigned want=(mode==11 || mode==12 || mode>=14)?0:2;
         assert(latch(0x0f110004)==(mode>=16?2:want) && latch(0x0f166004)==want);
-        if(mode>=16)assert(sleepDurations==std::vector<unsigned>({10,50}));
+        if(mode>=18)assert(sleepDurations==std::vector<unsigned>({10,50,1}));
+        else if(mode>=16)assert(sleepDurations==std::vector<unsigned>({10,50}));
         else if(mode>=14)assert(sleepDurations==std::vector<unsigned>({10}));
     }else assert(!maps && !powerCalls && !pairCalls);
     if(mode==6)assert(sleeps==200);
@@ -152,12 +167,22 @@ class HonorWifiLinkRuntimeTests(unittest.TestCase):
                      str(root/'package/HesWireless/HesHonorWifiLink.cpp'),str(tmp/'harness.cpp'),'-o',str(binary)]
             compiled=subprocess.run(command,capture_output=True,text=True)
             self.assertEqual(compiled.returncode,0,compiled.stdout+compiled.stderr)
-            for mode,fail in ([(n,0) for n in range(18)]+
-                              [(mode,n) for mode in (0,14,16) for n in range(1,16)]):
+            for mode,fail in ([(n,0) for n in range(20)]+
+                              [(mode,n) for mode in (0,14,16,18) for n in range(1,16)]):
                 with self.subTest(mode=mode,fail_map=fail):
                     ran=subprocess.run([str(binary),str(mode),str(fail)],capture_output=True,text=True)
                     self.assertEqual(ran.returncode,0,ran.stdout+ran.stderr)
-                    if mode >= 16 and not fail:
+                    if mode >= 18 and not fail:
+                        self.assertIn('HES WIFI TRACE: clocks-prefix-before', ran.stdout)
+                        self.assertIn('HES WIFI TRACE: clocks-prefix-after', ran.stdout)
+                        self.assertIn('HES WIFI CLOCK: reached='+str(int(mode==18))+' phase=3', ran.stdout)
+                        for forbidden in ('HES WIFI WLAN:', 'HES WIFI HOLD:',
+                                          'HES WIFI LINK: linked=', 'HES WIFI TRACE: sequence-before'):
+                            self.assertNotIn(forbidden, ran.stdout)
+                        for us in (10000,50000):
+                            self.assertIn('delay-before a='+str(us)+' b=2', ran.stdout)
+                            self.assertIn('delay-after a='+str(us)+' b=2', ran.stdout)
+                    elif mode >= 16 and not fail:
                         self.assertIn('HES WIFI TRACE: wlan-release-prefix-before', ran.stdout)
                         self.assertIn('HES WIFI TRACE: wlan-release-prefix-after', ran.stdout)
                         self.assertIn('HES WIFI WLAN: reached='+str(int(mode==16)), ran.stdout)
@@ -177,8 +202,10 @@ class HonorWifiLinkRuntimeTests(unittest.TestCase):
                     elif mode >= 14:
                         self.assertNotIn('HES WIFI HOLD:', ran.stdout)
                         self.assertNotIn('HES WIFI WLAN:', ran.stdout)
+                        self.assertNotIn('HES WIFI CLOCK:', ran.stdout)
                         self.assertNotIn('reset-low-prefix-before', ran.stdout)
                         self.assertNotIn('wlan-release-prefix-before', ran.stdout)
+                        self.assertNotIn('clocks-prefix-before', ran.stdout)
                     elif mode == 13:
                         self.assertIn('HES WIFI TRACE: startup-accepted', ran.stdout)
                         self.assertIn('HES WIFI TRACE: sequence-after', ran.stdout)

@@ -43,9 +43,16 @@ bool hes_honor_wifi_hold_reset_low(const struct hes_honor_wifi_link_io *,
  * denotes only this checkpoint, never a radio or network-ready result. */
 bool hes_honor_wifi_hold_wlan_released(const struct hes_honor_wifi_link_io *,
     const uint8_t *qmp, size_t bytes, struct hes_honor_wifi_link_result *);
+/* Clock-stage checkpoint: perform the same WLAN-high/PERST-low prefix,
+ * finish the bounded clock sequence, then stop before PHY or RCG work.
+ * Clock status readback is not a physical-link or networking result.
+ * Both success and failure retain mappings/votes without cleanup/retry. */
+bool hes_honor_wifi_hold_clocks_ready(const struct hes_honor_wifi_link_io *,
+    const uint8_t *qmp, size_t bytes, struct hes_honor_wifi_link_result *);
 /* Explicit opt-in startup: mode 1 normal, mode 2 bounded diagnostic output,
  * mode 3 traced reset-low prefix (intentional stop before WLAN release).
  * Mode 4 traced WLAN release with PERST low (intentional pre-clock stop).
+ * Mode 5 traced clock-stage stop with PERST low (before PHY/RCG work).
  * True reserves Wi-Fi startup even when
  * rejecting an invalid value, so the legacy Stage can never run beside it. */
 bool hes_honor_wifi_link_start(void);

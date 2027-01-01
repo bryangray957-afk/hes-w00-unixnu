@@ -147,6 +147,7 @@ void worker(void *argument, wait_result_t)
 {
     const bool holdResetLow = reinterpret_cast<uintptr_t>(argument) == 3;
     const bool holdWlanReleased = reinterpret_cast<uintptr_t>(argument) == 4;
+    const bool holdClocksReady = reinterpret_cast<uintptr_t>(argument) == 5;
     trace("worker-start");
     for (unsigned i = 0; i < 200 && !hes_display_first_flip_seen(); ++i) IOSleep(50);
     if (!hes_display_first_flip_seen()) {
@@ -184,6 +185,16 @@ void worker(void *argument, wait_result_t)
         // fallthrough, clock work, firmware selection, reset cleanup or retry.
         thread_terminate(current_thread()); return;
     }
+    if (holdClocksReady) {
+        trace("clocks-prefix-before");
+        const bool held = hes_honor_wifi_hold_clocks_ready(&io, qmp, bytes, &result);
+        trace("clocks-prefix-after", held ? 1u : 0u, result.phase);
+        printf("HES WIFI CLOCK: reached=%u phase=%u (intentional clock-stage stop; PERST low, no PHY/link/DMA)\n",
+            held ? 1u : 0u, result.phase);
+        // Keep all clock votes/maps and reset ownership after either outcome.
+        // Do not fall through into PHY, firmware selection, cleanup or retry.
+        thread_terminate(current_thread()); return;
+    }
     trace("sequence-before");
     const bool linked = hes_honor_wifi_link_run(&io, qmp, bytes, &result);
     trace("sequence-after", linked ? 1u : 0u);
@@ -212,8 +223,8 @@ extern "C" bool hes_honor_wifi_link_start(void)
     // The explicit branch always consumes startup, even for value 0/error.
     if (__atomic_exchange_n(&started, 1u, __ATOMIC_ACQ_REL)) return true;
     (void)PE_parse_boot_argn("hes-wifi", &legacy, sizeof(legacy));
-    if ((mode != 1 && mode != 2 && mode != 3 && mode != 4) || legacy) {
-        printf("HES WIFI LINK: requires honorwifi=1/2/3/4 and legacy Stage disabled\n"); return true;
+    if ((mode != 1 && mode != 2 && mode != 3 && mode != 4 && mode != 5) || legacy) {
+        printf("HES WIFI LINK: requires honorwifi=1/2/3/4/5 and legacy Stage disabled\n"); return true;
     }
     __atomic_store_n(&diagnostic, mode != 1, __ATOMIC_RELEASE);
     trace("startup-accepted");

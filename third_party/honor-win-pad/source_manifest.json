@@ -89,7 +89,7 @@
       "change": "Retain composed rail values and acknowledged mode/voltage/enable order; validate all required resources before writes and use the production shared RSC/SPMI owners."
     },
     "package/HesWireless/HesHonorWifiLinkProto.c": {
-      "adapted_sha256": "f9a7911d70cf1afbaa05e175e9a92126f1b47f65f890d030cb235bf5ef744b2d",
+      "adapted_sha256": "631682556f93db48b3f4d0c177ad8de6fc0d888da7f0c093e59834bf268498a2",
       "inputs": [
         {
           "repository": "xiangyongjun/UniXNU-Honor-Win-Pad",
@@ -111,10 +111,10 @@
         }
       ],
       "change": "Adapt composed power/PCIe link order to shared supplies, bounded explicit MMIO, checked reset/clock/PHY/config/BAR, revision-selected cached firmware, disabled DMA and exclusive opt-in startup. Private stock PHY data remains local.",
-      "diagnostic_change": "Explicit reset-low and WLAN-high/PERST-low checkpoints share the original prefix and stop before PCIe clocks; no physical-link result or continuation."
+      "diagnostic_change": "Explicit reset-low, WLAN-high/PERST-low and clock-stage checkpoints share the original full-run prefix. The clock stop precedes PHY/RCG work; no physical-link result or continuation."
     },
     "package/HesWireless/HesHonorWifiLink.cpp": {
-      "adapted_sha256": "7ec87ea73f2c662733b4296d294ddb3d0a0540b6f44c4c5bd778d410a16ca156",
+      "adapted_sha256": "20d8fe89e2f461c774a2c3674a8b8da49682de687db976c1232eb9616b74a4ca",
       "inputs": [
         {
           "repository": "xiangyongjun/UniXNU-Honor-Win-Pad",
@@ -136,7 +136,7 @@
         }
       ],
       "change": "Adapt composed power/PCIe link order to shared supplies, bounded explicit MMIO, checked reset/clock/PHY/config/BAR, revision-selected cached firmware, disabled DMA and exclusive opt-in startup. Private stock PHY data remains local. Shared GCC vote updates join the retained GPU/touch/WLAN owner.",
-      "diagnostic_change": "Mode 4 retains supplies/maps and stops after WLAN release with PERST low, on success or uncertainty; no cleanup, firmware selection, fallthrough or retry."
+      "diagnostic_change": "Modes3/4/5 retain supplies/maps on success and uncertainty; mode5 stops after bounded clocks with PERST low. No cleanup, firmware selection, fallthrough or retry."
     }
   }
 }

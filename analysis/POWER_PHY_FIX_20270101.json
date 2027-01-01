@@ -1,0 +1,231 @@
+{
+  "recorded_local": "2027-01-01T20:20:52+08:00",
+  "review_base_commit": "da587f4b34ed4d36a23f5616cb4b3be1a18b14d2",
+  "hardware_tested": false,
+  "new_efi_built": false,
+  "device_actions": 0,
+  "complete_project_goals": "active",
+  "battery_cases": 12,
+  "validation": {
+    "gcc_asan_ubsan": {
+      "recorded_local": "2027-01-01T20:19:45+08:00",
+      "source_sha256_lf": {
+        "package/HesPower/HesPowerBattery.cpp": "2350d99cced42824f94a2b455faf12e7e57140bcd7212e59a97f8621ec75fb41",
+        "package/HesPower/HesPowerBoard.cpp": "a4a1e91e3b0a3ffc9554b72daf7379e75552ab253fee2c58a8fd372e909d0659",
+        "package/HesWireless/HesWcn7850Hw.h": "8b9669589ca48d70671e1a3bc95f6af4f1c47caf72e8c290dfeef922919d97e5",
+        "package/HesWireless/HesWcn7850Pcie.c": "01ec5bd40ff05cabc76c858b89899bf43da70db6efb690255725edcf3d4dc90d",
+        "tests/test_hes_battery_publication.py": "100b9b1079de6ebf7428e371634914aacea3bc12f3efd730c7659cc8d1eacbe0",
+        "tests/test_hes_wcn7850_proto.c": "45d9cfa5943626e26368d6fd0493b5a238ca2a271f6b64878c5328564a497027"
+      },
+      "device_actions": 0,
+      "runs": [
+        {
+          "name": "battery",
+          "command": [
+            "python3",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "tests",
+            "-p",
+            "test_hes_battery_publication.py",
+            "-v"
+          ],
+          "exit_code": 0,
+          "log": "progress49_frozen_battery.log",
+          "sha256": "a6d0307fc0941760cfbca1ea49961f2e1e7970cc3f0988d7b6a2463e9abe369a"
+        },
+        {
+          "name": "proto-build",
+          "command": [
+            "gcc",
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-fsanitize=address,undefined",
+            "-fno-omit-frame-pointer",
+            "-DHES_TEST_DRIVERS",
+            "-Ipackage/HesWireless",
+            "tests/test_hes_wcn7850_proto.c",
+            "package/HesWireless/HesWcn7850Proto.c",
+            "package/HesWireless/HesWcn7850Pcie.c",
+            "package/HesWireless/HesWcn7850BtUart.c",
+            "package/HesWireless/HesWcn7850Qmi.c",
+            "package/HesWireless/HesWcn7850Fw.c",
+            "package/HesWireless/HesWcn7850BtFw.c",
+            "package/HesWireless/HesWcn7850StageProto.c",
+            "-o",
+            "/tmp/hes-progress49-8jcsk_9h/wcn-proto"
+          ],
+          "exit_code": 0,
+          "log": "progress49_frozen_proto-build.log",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "name": "proto",
+          "command": [
+            "/tmp/hes-progress49-8jcsk_9h/wcn-proto"
+          ],
+          "exit_code": 0,
+          "log": "progress49_frozen_proto.log",
+          "sha256": "5ec7db230c5100faef49ea8aaed64d7a6cfb3d8a73e6b29996040697c9c5ce1b"
+        }
+      ],
+      "passed": true,
+      "source_unchanged_during_review": true
+    },
+    "clang_o2": {
+      "recorded_local": "2027-01-01T20:19:45+08:00",
+      "source_sha256_lf": {
+        "package/HesPower/HesPowerBattery.cpp": "2350d99cced42824f94a2b455faf12e7e57140bcd7212e59a97f8621ec75fb41",
+        "package/HesPower/HesPowerBoard.cpp": "a4a1e91e3b0a3ffc9554b72daf7379e75552ab253fee2c58a8fd372e909d0659",
+        "package/HesWireless/HesWcn7850Hw.h": "8b9669589ca48d70671e1a3bc95f6af4f1c47caf72e8c290dfeef922919d97e5",
+        "package/HesWireless/HesWcn7850Pcie.c": "01ec5bd40ff05cabc76c858b89899bf43da70db6efb690255725edcf3d4dc90d",
+        "tests/test_hes_battery_publication.py": "100b9b1079de6ebf7428e371634914aacea3bc12f3efd730c7659cc8d1eacbe0",
+        "tests/test_hes_wcn7850_proto.c": "45d9cfa5943626e26368d6fd0493b5a238ca2a271f6b64878c5328564a497027"
+      },
+      "device_actions": 0,
+      "runs": [
+        {
+          "name": "battery",
+          "command": [
+            "python3",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "tests",
+            "-p",
+            "test_hes_battery_publication.py",
+            "-v"
+          ],
+          "exit_code": 0,
+          "log": "progress49_clang-frozen_battery.log",
+          "sha256": "c0b2488cad7cf81021d3267860ac4665ba46f3224d46289124b16de1d0c6701c"
+        },
+        {
+          "name": "proto-build",
+          "command": [
+            "clang",
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-O2",
+            "-DHES_TEST_DRIVERS",
+            "-Ipackage/HesWireless",
+            "tests/test_hes_wcn7850_proto.c",
+            "package/HesWireless/HesWcn7850Proto.c",
+            "package/HesWireless/HesWcn7850Pcie.c",
+            "package/HesWireless/HesWcn7850BtUart.c",
+            "package/HesWireless/HesWcn7850Qmi.c",
+            "package/HesWireless/HesWcn7850Fw.c",
+            "package/HesWireless/HesWcn7850BtFw.c",
+            "package/HesWireless/HesWcn7850StageProto.c",
+            "-o",
+            "/tmp/hes-progress49-aknw8t5t/wcn-proto"
+          ],
+          "exit_code": 0,
+          "log": "progress49_clang-frozen_proto-build.log",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "name": "proto",
+          "command": [
+            "/tmp/hes-progress49-aknw8t5t/wcn-proto"
+          ],
+          "exit_code": 0,
+          "log": "progress49_clang-frozen_proto.log",
+          "sha256": "5ec7db230c5100faef49ea8aaed64d7a6cfb3d8a73e6b29996040697c9c5ce1b"
+        }
+      ],
+      "passed": true,
+      "source_unchanged_during_review": true
+    }
+  },
+  "baseline": {
+    "report": "progress49_baseline.json",
+    "battery_cases": 11,
+    "battery_failures": 8,
+    "phy_regression_failed_at_full_aperture_read": true,
+    "source_changes_before_baseline": "tests only; production was da587f4"
+  },
+  "phy": {
+    "aperture_base": "0x01c06000",
+    "pcs_offset": "0x1000",
+    "status_pa": "0x01c07414",
+    "power_down_pa": "0x01c07440",
+    "hardware_validation_pending": true
+  },
+  "additional_read_only_reference_sources": [
+    {
+      "repository": "Ath12kWifi",
+      "commit": "61c3fac122ccfdc54c4adc70eae93c545918928c",
+      "path": "include/nw_abi.h",
+      "bytes": 7194,
+      "sha256": "6ad818f4ef42428d8d2dd344bf7075864a9204ed4478b8e434e514900732e0dc"
+    },
+    {
+      "repository": "Ath12kWifi",
+      "commit": "61c3fac122ccfdc54c4adc70eae93c545918928c",
+      "path": "src/nw_board.h",
+      "bytes": 124,
+      "sha256": "46cb36abcc6c492a89db609b1aabe3524864d70792fda1b2802f5aafbf51a71c"
+    },
+    {
+      "repository": "Ath12kWifi",
+      "commit": "61c3fac122ccfdc54c4adc70eae93c545918928c",
+      "path": "tools/source-lock.json",
+      "bytes": 1971,
+      "sha256": "f23882695f1c136c27b3f9cb36673bebad9ae1fc2af3fa787a98bd4add76c3c9"
+    },
+    {
+      "repository": "UniXNU-iceland",
+      "commit": "d0016a472981f94965dd5ac2896f0fd165b205b9",
+      "path": "package/wifi/IcelandWifiPcie.inc",
+      "bytes": 24762,
+      "sha256": "30f225e849d05c8a5ee575918d836ea98e92626d90ec8ccd4665aec49539bb2d"
+    },
+    {
+      "repository": "UniXNU-iceland",
+      "commit": "d0016a472981f94965dd5ac2896f0fd165b205b9",
+      "path": "package/wifi/IcelandWifiPower.inc",
+      "bytes": 9042,
+      "sha256": "efed3e516327f238b47794813fa783950970e712d29e54291823c0d8358c86a4"
+    },
+    {
+      "repository": "UniXNU-iceland",
+      "commit": "d0016a472981f94965dd5ac2896f0fd165b205b9",
+      "path": "package/wifi/IcelandWifiDma.inc",
+      "bytes": 10031,
+      "sha256": "e7e101700406d4c31202c3cda529f264d971219473d8ee575c0f4b50fafee293"
+    },
+    {
+      "repository": "UniXNU-iceland",
+      "commit": "d0016a472981f94965dd5ac2896f0fd165b205b9",
+      "path": "package/wifi/IcelandWifiRuntime.cpp",
+      "bytes": 27609,
+      "sha256": "58b800c587d4aa0495c65d688d99b15c2961b5b3977f819fd19306809360baf0"
+    },
+    {
+      "repository": "UniXNU-iceland",
+      "commit": "d0016a472981f94965dd5ac2896f0fd165b205b9",
+      "path": "package/wifi/build_wifi.py",
+      "bytes": 1625,
+      "sha256": "5de6e389c84fc7530fef21d8d5b8470bba35628924039f26e1c98b0a7bfbfef9"
+    },
+    {
+      "repository": "UniXNU-iceland",
+      "commit": "d0016a472981f94965dd5ac2896f0fd165b205b9",
+      "path": "package/power/IcelandWcnPower.cpp",
+      "bytes": 44109,
+      "sha256": "ee1594509efefee90bea3f402f612cc93a4cb5d097ec613a87b008128f4761c0"
+    }
+  ],
+  "reference_scripts_executed": false,
+  "reference_code_imported_into_production": false,
+  "firmware_committed": false,
+  "physical_tablet": "Separate #47 RAM boot; user-reported short touch/display check passed. No new device action."
+}

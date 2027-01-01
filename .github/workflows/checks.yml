@@ -91,6 +91,10 @@ jobs:
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_wcn7850_stage.py' -v
 
+      - name: host-test production battery freshness and cable state
+        working-directory: device
+        run: python3 -m unittest discover -s tests -p 'test_hes_battery_publication.py' -v
+
       - name: bound optimized production wireless C stack frames
         working-directory: device
         run: |

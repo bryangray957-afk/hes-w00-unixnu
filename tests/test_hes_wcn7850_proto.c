@@ -516,8 +516,10 @@ static bool fake_pcie_read(void *ctx, uint64_t pa, uint32_t *out)
 	case HES_WCN_GCC_PCIE + 0x030: *out = f->master; return true;
 	case HES_WCN_GCC_PCIE + 0x020: *out = f->slave; return true;
 	case HES_WCN_GCC_PCIE + 0x01c: *out = f->q2a; return true;
-	case HES_WCN_PHY_BASE + HES_WCN_PHY_STATUS: *out = f->phy_status; return true;
-	case HES_WCN_PHY_BASE + HES_WCN_PHY_POWER_DOWN: *out = f->phy_power_down; return true;
+	/* Independent full-PHY addresses from the SM8850P PCS window. Using
+	 * the production offsets here would let a missing PCS +0x1000 pass. */
+	case UINT64_C(0x01c07414): *out = f->phy_status; return true;
+	case UINT64_C(0x01c07440): *out = f->phy_power_down; return true;
 	case HES_WCN_PARF_BASE + 0x000: *out = f->parf_sys; return true;
 	case HES_WCN_PARF_BASE + 0x040: *out = f->parf_phy; return true;
 	case HES_WCN_PARF_BASE + 0x1b0: *out = f->parf_ltssm; return true;

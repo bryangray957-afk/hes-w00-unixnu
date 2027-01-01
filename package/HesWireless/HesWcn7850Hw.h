@@ -29,9 +29,13 @@
 #define HES_WCN_MEM32_SIZE             0x03d00000U
 #define HES_WCN_PREF64_BASE            UINT64_C(0x410100000)
 #define HES_WCN_PREF64_SIZE            UINT64_C(0x2eff00000)
-#define HES_WCN_PHY_STATUS             0x414U
+/* Full PHY aperture: the PCS block starts at +0x1000. The register
+ * offsets 0x414/0x440 are PCS-relative, not PHY-base-relative. Provenance:
+ * analysis/POWER_PHY_FIX_20270101.md. */
+#define HES_WCN_PHY_PCS                0x1000U
+#define HES_WCN_PHY_STATUS             (HES_WCN_PHY_PCS + 0x414U)
 #define HES_WCN_PHY_STATUS_BIT         7U
-#define HES_WCN_PHY_POWER_DOWN         0x440U
+#define HES_WCN_PHY_POWER_DOWN         (HES_WCN_PHY_PCS + 0x440U)
 #define HES_WCN_PCIE_GEN_TARGET        3U
 #define HES_WCN_GCC_BASE               UINT64_C(0x00100000)
 #define HES_WCN_GCC_CORE_RESET         6U

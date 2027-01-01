@@ -39,6 +39,7 @@ bool hes_power_usb_vbus_sample(bool *online_out, uint32_t *mv_out, uint32_t *ma_
 }
 
 void hes_battery_publish(const hes_battery &, const hes_usb_input *);
+void hes_battery_invalidate(const hes_usb_input *);
 
 namespace {
 uint32_t started, level = 1;
@@ -678,11 +679,17 @@ void battery(const hes_power_poll &poll)
 			placeholderLogged = true;
 			printf("HES POWER: placeholder gauge (cap=5000); suppressing fake 50%% publication\n");
 		}
+		ocvState = {};
+		hes_battery_invalidate(usbOK ? &usb : nullptr);
 		return;
 	}
 	ocvState = {};
-	if (level == 3 && hes_power_read_battery(&poll, &format, &bat))
+	if (level == 3 && hes_power_read_battery(&poll, &format, &bat)) {
 		hes_battery_publish(bat, usbOK ? &usb : nullptr);
+		return;
+	}
+	if (level == 3)
+		hes_battery_invalidate(usbOK ? &usb : nullptr);
 }
 
 void worker(void *, wait_result_t)
@@ -760,11 +767,15 @@ void worker(void *, wait_result_t)
 				       static_cast<int>(rc));
 			if (rc == HES_SOCCP_SAMPLE) {
 				battery(poll);
+				// This deadline covers both independent validity domains.
+				// battery() already withdrew any rejected gauge; a valid
+				// USB observation must still expire if no new sweep arrives.
 				expiry = now + 15000;
 			} else if (rc == HES_SOCCP_ERROR || rc == HES_SOCCP_LOST || (expiry && now >= expiry)) {
 				ocvState = {};
 				__atomic_store_n(&source, -1, __ATOMIC_RELEASE);
 				__atomic_store_n(&usbVbusValid, 0U, __ATOMIC_RELEASE);
+				hes_battery_invalidate(nullptr);
 				expiry = 0;
 				if (rc == HES_SOCCP_ERROR) {
 					printf("HES POWER: corrupt SOCCP link, stopping IPC\n");

@@ -40,6 +40,8 @@ struct StageContext {
 	uint8_t mac[6];
 	uint64_t se5RootHz;
 	bool ownerBound;
+	bool wifiBound;
+	bool btBound;
 	bool claimed;
 	bool quarantined;
 	bool wifiReady;
@@ -363,9 +365,20 @@ bool setUartRate(const hes_wcn_bt_io *io, uint32_t baud)
 
 extern "C" bool hes_wcn_stage_bind(const struct hes_wcn_stage_owner *owner)
 {
-	if (!owner || !owner->reserve || !owner->launch || !owner->transition ||
-	    !owner->doorbell || !owner->producer || !owner->shutdown ||
+	if (!owner ||
 	    (owner->msi_target && owner->msi_target != HES_WCN_MSI_TARGET))
+		return false;
+	const bool wifi = owner->reserve && owner->launch && owner->transition &&
+	                  owner->doorbell && owner->producer && owner->shutdown;
+	const bool anyWifi = owner->reserve || owner->launch || owner->transition ||
+	                     owner->doorbell || owner->producer || owner->shutdown;
+	uint32_t initialCfg = 0, downloadCfg = 0;
+	const bool bt = owner->bt_uart_stop && owner->bt_uart_restart &&
+	                hes_wcn_uart_divider(owner->se5_root_hz, HES_BT_BAUD_INITIAL, &initialCfg) &&
+	                hes_wcn_uart_divider(owner->se5_root_hz, HES_BT_BAUD_DOWNLOAD, &downloadCfg);
+	/* BT-only providers need no DMA callbacks. A partial Wi-Fi handoff is
+	 * still a configuration error, never silently downgraded to BT-only. */
+	if ((!wifi && !bt) || (anyWifi && !wifi))
 		return false;
 	if (__atomic_exchange_n(&gBusy, 1U, __ATOMIC_ACQ_REL))
 		return false;
@@ -375,6 +388,8 @@ extern "C" bool hes_wcn_stage_bind(const struct hes_wcn_stage_owner *owner)
 	}
 	gCtx.owner = *owner;
 	gCtx.se5RootHz = owner->se5_root_hz;
+	gCtx.wifiBound = wifi;
+	gCtx.btBound = bt;
 	gCtx.ownerBound = true;
 	__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
 	return true;
@@ -384,7 +399,8 @@ extern "C" struct hes_wcn_wifi_stage *hes_wcn_staged_kiwi_v2(void)
 {
 	if (__atomic_exchange_n(&gBusy, 1U, __ATOMIC_ACQ_REL))
 		return nullptr;
-	if (!gCtx.ownerBound || gCtx.owner.msi_target != HES_WCN_MSI_TARGET) {
+	if (!gCtx.ownerBound || !gCtx.wifiBound ||
+	    gCtx.owner.msi_target != HES_WCN_MSI_TARGET) {
 		__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
 		return nullptr;
 	}
@@ -482,8 +498,16 @@ extern "C" struct hes_wcn_wifi_stage *hes_wcn_staged_kiwi_v2(void)
 
 extern "C" const struct hes_wcn_bt_stage *hes_wcn_staged_hmtbtfw20(void)
 {
-	if (!gCtx.ownerBound || !gCtx.se5RootHz)
+	if (__atomic_exchange_n(&gBusy, 1U, __ATOMIC_ACQ_REL))
 		return nullptr;
+	if (!gCtx.ownerBound || !gCtx.btBound) {
+		__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
+		return nullptr;
+	}
+	if (gCtx.btReady) {
+		__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
+		return &gCtx.bt; /* Never rewrite a handoff already in use. */
+	}
 	const uint8_t *btData = nullptr, *nvmData = nullptr;
 	uint32_t btLen = 0, nvmLen = 0;
 	if (!gCtx.owner.bt_uart_stop || !gCtx.owner.bt_uart_restart ||
@@ -493,6 +517,7 @@ extern "C" const struct hes_wcn_bt_stage *hes_wcn_staged_hmtbtfw20(void)
 	    !hes_wcn_stage_blob(HES_WCN_BT_NVM, nvmData, nvmLen)) {
 		memset(&gCtx.bt, 0, sizeof(gCtx.bt));
 		gCtx.btReady = false;
+		__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
 		return nullptr;
 	}
 	gCtx.bt.file = btData;
@@ -504,5 +529,6 @@ extern "C" const struct hes_wcn_bt_stage *hes_wcn_staged_hmtbtfw20(void)
 	gCtx.bt.lifecycle.stop = gCtx.owner.bt_uart_stop;
 	gCtx.bt.lifecycle.restart = gCtx.owner.bt_uart_restart;
 	gCtx.btReady = true;
+	__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
 	return &gCtx.bt;
 }

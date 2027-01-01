@@ -68,6 +68,8 @@ static uint32_t btStatus=1U<<12, btM=0x11, btS=0x11, btTxFifo, btRxFifo;
 static uint8_t btTx[4+255], btRx[32];
 static size_t btTxLen, btTxPos, btRxLen, btRxPos;
 static bool btSeOff;
+static hes_wcn_bt_uart_session btUartState;
+static uint32_t btCtrl, btRfr, btIrq;
 static void owner_release(void *,const hes_wcn_qmi_mem_grant *) { ++ownerReleases; }
 static const hes_wcn_qmi_mem_owner mem_owner={nullptr,nullptr,owner_release};
 extern "C" int baldur_addon_fw_get_cached(const char *name,const uint8_t **p,uint32_t *n) {
@@ -139,9 +141,13 @@ static bool btRead(void *ctx,uint64_t pa,uint32_t *v) {
   case 0x264: case 0x288: *v=0xc3e0e; return true;
   case 0x268: case 0x28c: *v=8; return true;
   case 0x630: *v=1U<<27; return true;
+  case 0x604: *v=0; return true;
+  case 0x634: *v=btCtrl; return true;
+  case 0x2ac: *v=btRfr; return true;
+  case 0x640: *v=btIrq; return true;
   case 0x800: *v=btTxFifo; return true;
   case 0x64: case 0x258: case 0x25c: case 0x26c: case 0x280:
-  case 0x610: case 0x640: *v=0; return true;
+  case 0x610: *v=0; return true;
   case 0x804: {
     if(btRxFifo) { *v=btRxFifo; return true; }
     size_t bytes=btRxLen-btRxPos;
@@ -170,6 +176,14 @@ static bool btWrite(void *ctx,uint64_t pa,uint32_t v) {
   switch(pa-HES_WCN_BT_UART_BASE) {
   case 0x48: ++btWrites; btM=v; return true;
   case 0x4c: ++btWrites; btS=v; return true;
+  case 0x2ac: btRfr=v; return true;
+  case 0x634:
+    assert(v==4 && btRfr==0x80000002U && !btTxFifo && !btRxFifo);
+    ++btStops; btStatus=0; btCtrl=0; btIrq|=1U<<4; return true;
+  case 0x648: btIrq&=~v; return true;
+  case 0x630:
+    assert(v==(1U<<27) && btRfr==0x80000002U && !btStatus && !btCtrl);
+    ++btRests; btStatus=1U<<12; return true;
   case 0x270:
     assert(v && v<=sizeof(btTx) && btTxPos==btTxLen);
     btTxLen=v; btTxPos=0; return true;
@@ -237,10 +251,63 @@ int main(int argc,char **argv) {
   buildBtBlobs();
   hes_wcn_stage_owner o={nullptr,0,reserve,launch,transition,db,prod,shutdown,
                           HES_WCN_MSI_TARGET,btStop,btRestart};
+  if((mode>=32 && mode<=36) || mode==38) {
+    const hes_wcn_stage_owner btOnly={nullptr,48000000ULL,nullptr,nullptr,
+        nullptr,nullptr,nullptr,nullptr,0,btStop,btRestart};
+    if(mode==33) {
+      /* All 62 partial Wi-Fi groups must fail even with complete BT. */
+      for(unsigned mask=1;mask<63;++mask) {
+        auto partial=btOnly;
+        if(mask&1) partial.reserve=reserve;
+        if(mask&2) partial.launch=launch;
+        if(mask&4) partial.transition=transition;
+        if(mask&8) partial.doorbell=db;
+        if(mask&16) partial.producer=prod;
+        if(mask&32) partial.shutdown=shutdown;
+        assert(!hes_wcn_stage_bind(&partial) && !gCtx.ownerBound);
+      }
+    }
+    if(mode==34) {
+      assert(!hes_wcn_stage_bind(nullptr));
+      hes_wcn_stage_owner empty={};
+      assert(!hes_wcn_stage_bind(&empty));
+      auto partial=btOnly; partial.se5_root_hz=0;
+      assert(!hes_wcn_stage_bind(&partial));
+      partial=btOnly; partial.bt_uart_stop=nullptr;
+      assert(!hes_wcn_stage_bind(&partial));
+      partial=btOnly; partial.bt_uart_restart=nullptr;
+      assert(!hes_wcn_stage_bind(&partial));
+    }
+    if(mode==38) {
+      const uint64_t roots[]={1ULL,7372800ULL,1000000000000ULL};
+      for(uint64_t hz: roots) {
+        auto bad=btOnly; bad.se5_root_hz=hz;
+        assert(!hes_wcn_stage_bind(&bad) && !gCtx.ownerBound);
+      }
+    }
+    o=btOnly;
+    if(mode==35) o.msi_target=HES_WCN_MSI_TARGET;
+    assert(hes_wcn_stage_bind(&o) && !hes_wcn_stage_bind(&o));
+    assert(!hes_wcn_staged_kiwi_v2() && !hostAttempts && !callbacks && !shutdowns);
+    if(mode==36) {
+      __atomic_store_n(&gBusy,1U,__ATOMIC_RELEASE);
+      assert(!hes_wcn_staged_hmtbtfw20() && !gCtx.btReady);
+      __atomic_store_n(&gBusy,0U,__ATOMIC_RELEASE);
+    }
+    const auto *bt=hes_wcn_staged_hmtbtfw20();
+    assert(bt && bt->file==btPatch && bt->nvm==btNvm && bt->set_rate);
+    assert(bt->lifecycle.stop==btStop && bt->lifecycle.restart==btRestart);
+    /* Once published, the handoff is stable even if the cache changes. */
+    btPatchAvailable=btNvmAvailable=false;
+    assert(hes_wcn_staged_hmtbtfw20()==bt && gCtx.btReady);
+    assert(bt->file==btPatch && bt->nvm==btNvm);
+    assert(!hostAttempts && !callbacks && !shutdowns);
+    return 0;
+  }
   if(mode==17) { o.msi_target=0x08000000; assert(!hes_wcn_stage_bind(&o)); o.msi_target=HES_WCN_MSI_TARGET; }
   if(mode==21) { o.msi_target=0x17050000; assert(!hes_wcn_stage_bind(&o)); o.msi_target=HES_WCN_MSI_TARGET; }
   if(mode==16) o.msi_target=0;
-  if(mode>=22 && mode<=28) {
+  if((mode>=22 && mode<=28) || mode==37 || mode==39) {
     o.se5_root_hz=48000000ULL;
     if(mode==23) btNvmAvailable=false;
     if(mode==24) btPatchAvailable=false;
@@ -248,17 +315,27 @@ int main(int argc,char **argv) {
     if(mode==26) btPatch[14]=4;
     if(mode==27) { o.bt_uart_stop=nullptr; o.bt_uart_restart=nullptr; }
     if(mode==28) o.se5_root_hz=0;
+    if(mode==39) o.se5_root_hz=7372800ULL;
+    if(mode==37) {
+      const hes_wcn_bt_io io={nullptr,btRead,btWrite,btSleep};
+      assert(hes_wcn_bt_uart_init(&btUartState,&io));
+      o.ctx=&btUartState;
+      o.bt_uart_stop=hes_wcn_bt_uart_stop;
+      o.bt_uart_restart=hes_wcn_bt_uart_restart;
+      o.reserve=nullptr; o.launch=nullptr; o.transition=nullptr;
+      o.doorbell=nullptr; o.producer=nullptr; o.shutdown=nullptr; o.msi_target=0;
+    }
   }
   assert(hes_wcn_stage_bind(&o)); assert(!hes_wcn_stage_bind(&o));
   if(mode==18) o.msi_target=0; /* Caller cannot change the copied grant. */
-  if(mode>=22 && mode<=28) {
-    if(mode==22) {
+  if((mode>=22 && mode<=28) || mode==37 || mode==39) {
+    if(mode==22 || mode==37) {
       const hes_wcn_bt_stage *bt=hes_wcn_staged_hmtbtfw20();
       assert(bt==&gCtx.bt && bt && gCtx.btReady);
       assert(bt->file==btPatch && bt->size==btPatchLen);
       assert(bt->nvm==btNvm && bt->nvm_size==btNvmLen);
-      assert(bt->set_rate && bt->lifecycle.ctx==nullptr);
-      assert(bt->lifecycle.stop==btStop && bt->lifecycle.restart==btRestart);
+      assert(bt->set_rate && bt->lifecycle.ctx==o.ctx);
+      assert(bt->lifecycle.stop==o.bt_uart_stop && bt->lifecycle.restart==o.bt_uart_restart);
       struct hes_wcn_bt_setup setup={};
       assert(hes_wcn_bt_setup_init(&setup,bt->file,bt->size,
                                    bt->nvm,bt->nvm_size));
@@ -271,6 +348,12 @@ int main(int argc,char **argv) {
       assert(btStops==1 && btRests==1 && btWrites==2 && btSleeps==20);
       assert(btStatus==(1U<<12) && btM==0x11 && btS==0x11);
       assert(bt->file==btPatch && btPatch[14]==2); /* input never rewritten */
+      if(mode==37) {
+        assert(btUartState.phase==HES_BT_UART_RUNNING && !btUartState.quiesced);
+        assert(!btRfr && !btCtrl && !btIrq);
+        assert(!hes_wcn_staged_kiwi_v2() && !hostAttempts && !callbacks && !shutdowns);
+        return 0;
+      }
       btStatus=1U<<12; btM=btS=0x11; btTxFifo=btRxFifo=0; btSeOff=false;
       btStops=btRests=btWrites=btCmds=btSleeps=0;
       btTxLen=btTxPos=btRxLen=btRxPos=0;
@@ -451,6 +534,16 @@ for number, label in enumerate((
         'live_qmi_reset_quarantines', 'finish_retires_after_shutdown',
         'failed_shutdown_retains_qmi_grants'), start=29):
     setattr(StageLifetime, 'test_' + label, stage_case(number))
+for number, label in enumerate((
+        'bt_only_without_wifi_callbacks_or_dma',
+        'bt_does_not_mask_partial_wifi_callbacks',
+        'empty_or_incomplete_bt_owner_rejected',
+        'bt_only_cannot_allocate_wifi_from_msi_field',
+        'bt_busy_getter_retry_and_immutable_handoff'), start=32):
+    setattr(StageLifetime, 'test_' + label, stage_case(number))
+setattr(StageLifetime, 'test_bt_only_full_setup_uses_production_geni_lifecycle', stage_case(37))
+setattr(StageLifetime, 'test_bt_only_requires_both_representable_setup_bauds', stage_case(38))
+setattr(StageLifetime, 'test_wifi_owner_with_unsupported_bt_root_cannot_publish_bt', stage_case(39))
 
 
 if __name__ == '__main__':

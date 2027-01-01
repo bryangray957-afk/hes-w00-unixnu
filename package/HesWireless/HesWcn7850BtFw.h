@@ -76,10 +76,12 @@ bool hes_wcn_bt_download(struct hes_wcn_bt_fw *fw, const struct hes_wcn_bt_io *i
 /* Required owner lifecycle around the one local rate change in the combined
  * WCN7850 setup. A ready inherited SE5 UART has S_ACTIVE RX set, while the
  * clock divider may only change with both active bits clear and FIFOs empty.
- * stop must disable issue, drain both FIFOs and make the UART inactive
+ * stop must disable issue, confirm empty FIFOs and make the UART inactive
  * without changing clocks. restart must restore the inherited UART
  * configuration at the new rate and confirm the ready active state. On a
- * failure after stop, the UART remains quiesced for the owner to recover. */
+ * failure after stop, setup issues no more commands; the owner must confirm
+ * quiescence and recover. Unexpected RX bytes must never be discarded to
+ * make a rate switch appear successful. */
 struct hes_wcn_bt_uart_lifecycle {
 	void *ctx;
 	bool (*stop)(void *ctx);

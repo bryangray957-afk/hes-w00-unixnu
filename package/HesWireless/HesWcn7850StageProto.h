@@ -62,7 +62,10 @@ bool hes_wcn_uart_divider(uint64_t root_hz, uint32_t baud, uint32_t *cfg);
 #ifdef KERNEL
 /* Optional, kernel-lifetime handoff from the exclusive platform owner.
  * No MMIO addresses, firmware pointers or clock rates from boot arguments.
- * Wi-Fi and BT can be provisioned independently. */
+ * Wi-Fi and BT can be provisioned independently. Supply all six Wi-Fi
+ * callbacks or none; BT-only binding requires a verified fixed root supporting
+ * both setup baud rates and both lifecycle hooks. A complete Wi-Fi owner may
+ * omit BT resources; unsupported BT roots cannot publish a BT stage. */
 struct hes_wcn_wifi_stage;
 struct hes_wcn_stage_grant {
 	struct hes_wcn_reservation reservation;
@@ -108,11 +111,14 @@ struct hes_wcn_stage_owner {
 	uint64_t msi_target;
 	/* Optional BT UART lifecycle hooks, required for staged BT setup.
 	 * They bracket Stage's single local SE5 rate change: stop must disable
-	 * issue, drain both FIFOs and clear both GENI active bits without
+	 * issue, require both FIFOs empty and clear both GENI active bits without
 	 * changing clocks; restart must restore the inherited UART at the new
 	 * rate and confirm the ready active state. A ready inherited SE5 UART
 	 * has S_ACTIVE RX set, so Stage's setUartRate guard cannot succeed
-	 * without stop; failure after stop leaves recovery to the owner. */
+	 * without stop; unknown RX bytes must not be discarded. Failure after
+	 * stop leaves recovery to the owner. HesWcn7850BtUart provides bounded
+	 * hooks for an already owned, configured FIFO UART; it cannot supply the
+	 * platform's clock or interrupt ownership. */
 	bool (*bt_uart_stop)(void *);
 	bool (*bt_uart_restart)(void *);
 };

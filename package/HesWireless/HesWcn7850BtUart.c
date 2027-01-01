@@ -10,10 +10,23 @@ enum {
 	TX_BITS = 0x268, TX_STOP = 0x26c, TX_LEN = 0x270,
 	RX_CFG = 0x280, RX_PACK0 = 0x284, RX_PACK1 = 0x288, RX_BITS = 0x28c,
 	M_CMD = 0x600, M_IRQ = 0x610, S_CMD = 0x630, S_IRQ = 0x640,
+	M_CTRL = 0x604, S_CTRL = 0x634, S_IRQ_CLEAR = 0x648, MANUAL_RFR = 0x2ac,
 	TX_DATA = 0x700, RX_DATA = 0x780, TX_STATUS = 0x800, RX_STATUS = 0x804,
 	M_ACTIVE = 1U, S_ACTIVE = 1U << 12, UART_START = 1U << 27,
 	TX_POLLS = 20, RX_POLLS = 100
 };
+
+/* Register facts: Linux v6.12 geni-se.h and qcom_geni_serial.c. This
+ * polling lifecycle is independent of Linux's IRQ-driven tty implementation. */
+#define RFR_BLOCK (UINT32_C(0x80000000) | 2U)
+#define RFR_MASK (UINT32_C(0x80000000) | 3U)
+#define CMD_CANCEL 4U
+#define CMD_ABORT 2U
+#define IRQ_CANCEL (1U << 4)
+#define IRQ_ABORT (1U << 5)
+#define RX_ERRORS 0x0300000eU
+#define RX_ACK (1U | IRQ_CANCEL | IRQ_ABORT)
+#define FIFO_WORDS 0x01ffffffU
 
 size_t
 hes_wcn_bt_wake(uint8_t *dst, size_t cap)
@@ -130,6 +143,178 @@ hes_wcn_bt_census_read(const struct hes_wcn_bt_io *io, struct hes_wcn_bt_census 
 	}
 	*out = c;
 	return true;
+}
+
+static bool
+se_write(const struct hes_wcn_bt_io *io, unsigned offset, uint32_t v)
+{
+	return io->write(io->ctx, HES_WCN_BT_UART_BASE + offset, v);
+}
+
+static bool
+rfr_block(const struct hes_wcn_bt_io *io)
+{
+	uint32_t v;
+	return se_write(io, MANUAL_RFR, RFR_BLOCK) &&
+	       se_read(io, MANUAL_RFR, &v) && v == RFR_BLOCK;
+}
+
+static bool
+uart_quiet(const struct hes_wcn_bt_io *io)
+{
+	struct hes_wcn_bt_census c = {0};
+	uint32_t status, mctrl, sctrl, tx, rx;
+	return clocks(io, &c) && c.se_on &&
+	       se_read(io, SE_STATUS, &status) && !(status & (M_ACTIVE | S_ACTIVE)) &&
+	       se_read(io, M_CTRL, &mctrl) && !mctrl &&
+	       se_read(io, S_CTRL, &sctrl) && !sctrl &&
+	       se_read(io, TX_STATUS, &tx) && !(tx & FIFO_WORDS) &&
+	       se_read(io, RX_STATUS, &rx) && !(rx & FIFO_WORDS);
+}
+
+/* Require the requested completion, inactive RX and a retired command, all
+ * observed in the same bounded poll. A late cancel cannot complete an abort.
+ * Do not read RX_DATA: unexpected bytes remain for owner recovery. */
+static bool
+rx_complete(const struct hes_wcn_bt_io *io, uint32_t completion)
+{
+	for (unsigned i = 0; i < TX_POLLS; ++i) {
+		struct hes_wcn_bt_census c = {0};
+		uint32_t irq, ctrl, status;
+		if (!clocks(io, &c) || !c.se_on ||
+		    !se_read(io, S_IRQ, &irq) || (irq & RX_ERRORS) ||
+		    !se_read(io, S_CTRL, &ctrl) || !se_read(io, SE_STATUS, &status))
+			return false;
+		if ((irq & completion) && !ctrl &&
+		    !(status & S_ACTIVE))
+			return true;
+		io->sleep_ms(io->ctx, 1);
+	}
+	return false;
+}
+
+static bool
+rx_ack(const struct hes_wcn_bt_io *io)
+{
+	uint32_t irq;
+	if (!se_read(io, S_IRQ, &irq) || (irq & RX_ERRORS))
+		return false;
+	/* Acknowledge only lifecycle status that was actually observed. FIFO
+	 * and error status belong to their consumer and are never cleared here. */
+	if ((irq & RX_ACK) && !se_write(io, S_IRQ_CLEAR, irq & RX_ACK))
+		return false;
+	return se_read(io, S_IRQ, &irq) && !(irq & (RX_ACK | RX_ERRORS));
+}
+
+static void
+rx_contain(struct hes_wcn_bt_uart_session *uart)
+{
+	uart->quiesced = false;
+	struct hes_wcn_bt_census c = {0};
+	/* Never touch an inaccessible/clock-gated engine. Keep the failed
+	 * session poisoned even if containment later confirms an idle UART. */
+	if (!clocks(&uart->io, &c) || !c.se_on || !rfr_block(&uart->io))
+		return;
+	if (se_write(&uart->io, S_CTRL, CMD_ABORT) &&
+	    rx_complete(&uart->io, IRQ_ABORT)) {
+		(void)rx_ack(&uart->io);
+		uart->quiesced = uart_quiet(&uart->io);
+	}
+}
+
+bool
+hes_wcn_bt_uart_init(struct hes_wcn_bt_uart_session *uart, const struct hes_wcn_bt_io *io)
+{
+	struct hes_wcn_bt_census c;
+	uint32_t rfr, cmd, mctrl, sctrl;
+	if (!uart || uart->phase != HES_BT_UART_UNINIT || !io || !io->read ||
+	    !io->write || !io->sleep_ms || !hes_wcn_bt_census_read(io, &c) || !c.ready ||
+	    !se_read(io, M_CTRL, &mctrl) || mctrl ||
+	    !se_read(io, S_CTRL, &sctrl) || sctrl ||
+	    !se_read(io, MANUAL_RFR, &rfr) || (rfr & ~RFR_MASK) ||
+	    ((rfr & (1U << 31)) && (rfr & 3U) != 1U) ||
+	    !se_read(io, S_CMD, &cmd))
+		return false;
+	uart->io = *io;
+	uart->rx_command = cmd;
+	uart->rfr = rfr;
+	uart->quiesced = false;
+	uart->phase = HES_BT_UART_RUNNING;
+	return true;
+}
+
+bool
+hes_wcn_bt_uart_stop(void *ctx)
+{
+	struct hes_wcn_bt_uart_session *uart = ctx;
+	struct hes_wcn_bt_census c;
+	uint32_t mctrl, sctrl, rfr, command;
+	if (!uart || uart->phase != HES_BT_UART_RUNNING)
+		return false;
+	uart->phase = HES_BT_UART_FAILED;
+	uart->quiesced = false;
+	const struct hes_wcn_bt_io *io = &uart->io;
+	/* setup's send already waited for TX drain. Refuse concurrent issue,
+	 * pending data and stale cancel/abort state before making any writes. */
+	if (!hes_wcn_bt_census_read(io, &c) || !c.ready ||
+	    !se_read(io, M_CTRL, &mctrl) || mctrl ||
+	    !se_read(io, S_CTRL, &sctrl) || sctrl ||
+	    !se_read(io, MANUAL_RFR, &rfr) || rfr != uart->rfr ||
+	    !se_read(io, S_CMD, &command) || command != uart->rx_command)
+		return false;
+	if (!rfr_block(io) || !se_write(io, S_CTRL, CMD_CANCEL) ||
+	    !rx_complete(io, IRQ_CANCEL)) {
+		rx_contain(uart);
+		return false;
+	}
+	/* Cancellation may expose a final partial FIFO word. Preserve it and
+	 * refuse the clock change instead of flushing an unknown H4 prefix. */
+	if (!uart_quiet(io) || !rx_ack(io) || !uart_quiet(io))
+		return false;
+	uart->quiesced = true;
+	uart->phase = HES_BT_UART_STOPPED;
+	return true;
+}
+
+bool
+hes_wcn_bt_uart_restart(void *ctx)
+{
+	struct hes_wcn_bt_uart_session *uart = ctx;
+	if (!uart || uart->phase != HES_BT_UART_STOPPED || !uart->quiesced)
+		return false;
+	uart->phase = HES_BT_UART_FAILED;
+	uart->quiesced = false;
+	const struct hes_wcn_bt_io *io = &uart->io;
+	struct hes_wcn_bt_census initial;
+	uint32_t rfr;
+	if (!uart_quiet(io) || !hes_wcn_bt_census_read(io, &initial) || !initial.uart ||
+	    (initial.dma & 1U) || !(initial.m_clk & 1U) ||
+	    !(initial.m_clk & 0xfff0U) || initial.m_clk != initial.s_clk || !uart_format(io) ||
+	    !se_read(io, MANUAL_RFR, &rfr) || rfr != RFR_BLOCK)
+		return false;
+	uart->quiesced = false;
+	if (se_write(io, S_CMD, uart->rx_command)) {
+		for (unsigned i = 0; i < TX_POLLS; ++i) {
+			struct hes_wcn_bt_census c;
+			if (!hes_wcn_bt_census_read(io, &c) || !c.se_on)
+				break;
+			if ((c.status & (M_ACTIVE | S_ACTIVE)) == S_ACTIVE) {
+				/* Once RX is active, a bad format/FIFO/IRQ observation is a
+				 * failure, not a startup delay that can be polled away. */
+				if (!c.ready)
+					break;
+				/* RX must be ready at the new divider before RFR is released. */
+				if (!se_write(io, MANUAL_RFR, uart->rfr) ||
+				    !se_read(io, MANUAL_RFR, &rfr) || rfr != uart->rfr)
+					break;
+				uart->phase = HES_BT_UART_RUNNING;
+				return true;
+			}
+			io->sleep_ms(io->ctx, 1);
+		}
+	}
+	rx_contain(uart);
+	return false;
 }
 
 static enum hes_wcn_bt_result

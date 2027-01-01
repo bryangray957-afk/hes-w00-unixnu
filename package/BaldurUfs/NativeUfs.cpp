@@ -13,6 +13,7 @@
 #include <sys/systm.h>
 #endif
 #include "BaldurUfsIdentity.h"
+#include "../BaldurMacos27Services/HesAppsSmmu.h"
 #include <libkern/c++/OSSymbol.h>
 static unsigned gRootLun = 0;
 #include <IOKit/IOPlatformExpert.h>
@@ -457,6 +458,8 @@ static unsigned gExtraBank;
 static void smmuBypassStream (uint16_t stream, OSSharedPtr<IOMemoryMap> &keep, uint32_t *report,
                               uint64_t dma, uint64_t bytes)
 {
+  HesAppsSmmuGuard owner;
+  if (!owner) panic ("NATIVE_UFS smmu: shared lock unavailable");
   uintptr_t smmu = mapPhys (0x15000000ULL, kUfsSmmuMapBytes, keep);
   if (!smmu) {
     panic ("NATIVE_UFS smmu: map failed");

@@ -13,6 +13,7 @@
 #include "HesUcsiProto.h"
 #include "HesUsbHostApple.h"
 #include "HesUsbHostXhci.h"
+#include "../BaldurMacos27Services/HesAppsSmmu.h"
 
 extern "C" {
 bool hes_display_first_flip_seen(void);
@@ -186,6 +187,8 @@ void phyCensus()
 // another driver's translation state. Zero means no proven physical DMA.
 uint64_t smmuDmaMask()
 {
+	HesAppsSmmuGuard owner;
+	if (!owner) return 0;
 	Window smmu;
 	if (!mapWindow(smmu, HES_USB_SMMU_BASE, HES_USB_SMMU_BYTES)) {
 		printf("HES USBHOST: SMMU map failed\n");
@@ -446,6 +449,11 @@ bool enableHostClocks()
 
 bool setupCoherentSmmu()
 {
+	HesAppsSmmuGuard owner;
+	if (!owner) {
+		printf("HES USBHOST: shared SMMU lock unavailable\n");
+		return false;
+	}
 	if (!mapWindow(gHostSmmu, HES_USB_SMMU_BASE, HES_USB_SMMU_BYTES, true)) {
 		printf("HES USBHOST: SMMU rw map failed\n");
 		return false;

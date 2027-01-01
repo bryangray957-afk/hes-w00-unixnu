@@ -126,6 +126,10 @@ jobs:
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_wcn7850_stage.py' -v
 
+      - name: verify shared Apps SMMU lock
+        working-directory: device
+        run: python3 -m unittest discover -s tests -p 'test_hes_apps_smmu.py' -v
+
       - name: verify owned Honor Wi-Fi memory and immutable translation tables
         working-directory: device
         run: |

@@ -1,0 +1,7 @@
+# Shared Apps SMMU serialization
+
+USB host now holds one retained, sleepable lock from its stream/context snapshot through programming and readback. The UFS stream takeover uses the same guard, including the inherited-mapping validation path. The existing staged wireless Stage-1 setup takes that guard only while validating routes and programming its context; firmware boot runs after release. Allocation failure refuses the operation, and competing first callers free every unpublished candidate lock. The implementation is compiled once into the platform-services archive.
+
+The host test compiles that production implementation against IOKit substitutes, forces eight simultaneous first allocations, and exercises 16,000 contending snapshot/slot/context transactions. A separate process covers allocation failure, retry and automatic release on return. Sanitizers check host memory behavior. These checks do not establish hardware correctness or interrupt-context suitability.
+
+This is serialization, not a resource reservation registry. A future Honor radio owner must hold the same guard while validating and reserving its exact streams, bank and ASID, and retain those claims through confirmed quiescence. CDC/host role exclusion and existing DPU/touch owners still require their own lifecycle checks. No Honor radio startup caller, power sequence, bypass mapping, new register operation or Wi-Fi scan is enabled here. Complete-kernel compilation and hardware regression remain pending.

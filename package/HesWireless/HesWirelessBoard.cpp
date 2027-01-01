@@ -13,6 +13,7 @@
 #include "HesWcn7850Fw.h"
 #include "HesWcn7850Qmi.h"
 #include "HesWcn7850Stage.h"
+#include "../BaldurMacos27Services/HesAppsSmmu.h"
 
 extern "C" bool hes_display_first_flip_seen(void);
 extern "C" void baldur_wifi_start(void);
@@ -249,11 +250,14 @@ bool wifiBoot(hes_wcn_wifi_stage &stage)
 	// then uses only CB_TLBIASID, CB_TLBSYNC and bounded CB_TLBSTATUS polling.
 	Windows bus;
 	const hes_wcn_pcie_io io = {&bus, Windows::read, Windows::write};
-	if (!bus.mapWindow(HES_WCN_SMMU_BASE, HES_WCN_SMMU_SIZE, true) ||
-	    !hes_wcn_smmu_stage1(&io, &stage.translation)) {
-		printf("HES WIFI: Apps SMMU Stage-1 rejected bank=%u ASID=%u\n",
-		       stage.translation.bank, stage.translation.asid);
-		return false;
+	{
+		HesAppsSmmuGuard owner;
+		if (!owner || !bus.mapWindow(HES_WCN_SMMU_BASE, HES_WCN_SMMU_SIZE, true) ||
+		    !hes_wcn_smmu_stage1(&io, &stage.translation)) {
+			printf("HES WIFI: Apps SMMU Stage-1 rejected bank=%u ASID=%u\n",
+			       stage.translation.bank, stage.translation.asid);
+			return false;
+		}
 	}
 	const size_t server = stage.boot(stage.ipcr.ctx, &plan, &stage.runtime);
 	if (!server || server > stage.ipcr.rx_cap) {

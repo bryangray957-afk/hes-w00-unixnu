@@ -16,7 +16,7 @@ int sheng_qrtr_send_data(uint32_t,uint32_t,uint32_t,const uint8_t *,uint32_t);
 extern unsigned hes_panel_dark;
 extern volatile int32_t native_fastrpc_stats[16];
 extern volatile int32_t native_tftp_stats[8];
-extern unsigned hes_sensor_io[4];
+extern unsigned hes_sensor_io[12];
 bool hes_motion_hid(unsigned,const void *,unsigned);
 void hes_record(const char *);
 }
@@ -25,7 +25,18 @@ using namespace hes::motion;
 Group state;
 IOSimpleLock *motionGate;
 unsigned ticket,display,frames[Count],failed[Count],bad,registered;
+unsigned rejects[unsigned(Reject::Count)]{};
 unsigned driving;
+struct ImuEvents {
+    unsigned configs,empty,notices,faults,rejected,last,stale,inactive;
+    void count(const Message &m){
+        configs+=m.configs;empty+=unsigned(m.empty);notices+=m.notices;
+        if(m.fault){
+            if(m.response)++rejected;else ++faults;
+            last=m.code;
+        }
+    }
+} imu;
 bool motionPorts;
 uint64_t millis(){
     uint64_t ns=0;
@@ -49,13 +60,21 @@ void receive(void *,QcomQrtr *,uint32_t port,uint32_t node,uint32_t remote,const
     unsigned k=port-basePort;
     if(k>=Count)return;
     Message m{};
-    if(!decode(k,data,length,m)){
+    Reject why=Reject::Envelope;
+    if(!decode(k,data,length,m,&why)){
+        if(why!=Reject::Count)__atomic_add_fetch(&rejects[unsigned(why)],1u,__ATOMIC_RELAXED);
         __atomic_add_fetch(&bad,1u,__ATOMIC_RELAXED);
         return;
     }
     uint64_t now=millis();
     IOSimpleLockLock(motionGate);
     bool notify=state.rx(k,node,remote,m,now);
+    if(notify){
+        imu.count(m);
+        const Channel &c=state.ch[k];
+        if(m.ready && !same(c.id,m.src))++imu.stale;
+        else if(m.ready && (!c.active || c.pending==Op::Stop))++imu.inactive;
+    }
     IOSimpleLockUnlock(motionGate);
     if(notify)wakeMotion();
 }
@@ -67,6 +86,7 @@ void handle(unsigned k){
     if(!state.online){IOSimpleLockUnlock(motionGate);return;}
     Channel &c=state.ch[k];
     const unsigned node=state.node,port=state.port,epoch=state.epoch;
+    const auto source=c.id;
     bool report=c.take(dark,sample);
     Action a=c.step(now,dark);
     IOSimpleLockUnlock(motionGate);
@@ -83,12 +103,17 @@ void handle(unsigned k){
     }
     if(!report)return;
     IOSimpleLockLock(motionGate);
-    const bool live=state.online && epoch==state.epoch;
+    const bool live=state.online && epoch==state.epoch && same(c.id,source) && !c.replacing;
     IOSimpleLockUnlock(motionGate);
-    if(live && !__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE)){
-        bool delivered=hes_motion_hid(k,&sample,sizeof sample);
-        __atomic_add_fetch(delivered?frames+k:failed+k,1u,__ATOMIC_RELAXED);
+    if(!live)return;
+    bool ok=false;
+    if(!__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE)){
+        ok=hes_motion_hid(k,&sample,sizeof sample);
+        __atomic_add_fetch(ok?frames+k:failed+k,1u,__ATOMIC_RELAXED);
     }
+    IOSimpleLockLock(motionGate);
+    if(epoch==state.epoch && same(c.id,source) && !c.replacing)c.delivered(ok,now);
+    IOSimpleLockUnlock(motionGate);
 }
 void drive(void *,wait_result_t){
     for(;;){
@@ -96,7 +121,7 @@ void drive(void *,wait_result_t){
         if(motionPorts)for(unsigned k=0;k<Count;k++)handle(k);
         handleRgb();
         // Once enumeration and the one-sample probe finish, there is no
-        // motion timer. Display transitions and client requests rearm us.
+        // motion timer. The service tick handles bounded recovery.
         bool timed=false,rgbTimed=false;
         unsigned waitMs=250;
         IOSimpleLockLock(motionGate);
@@ -128,6 +153,26 @@ extern "C" unsigned hes_motion_interval(unsigned k,unsigned value,bool set){
     IOSimpleLockUnlock(motionGate);
     if(changed)wakeMotion();
     return requested;
+}
+extern "C" uint64_t hes_motion_counts(){
+    const uint32_t a=__atomic_load_n(frames,__ATOMIC_RELAXED);
+    const uint32_t g=__atomic_load_n(frames+1,__ATOMIC_RELAXED);
+    return (uint64_t(g)<<32)|a;
+}
+extern "C" bool hes_motion_test(){
+    if(!__atomic_load_n(&registered,__ATOMIC_ACQUIRE) || !motionPorts ||
+       __atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE))return false;
+    static uint64_t nextTest;
+    const uint64_t now=millis();
+    IOSimpleLockLock(motionGate);
+    const bool ok=state.online && now>=nextTest;
+    if(ok){
+        nextTest=now+6000;
+        for(auto &c:state.ch)c.test(now);
+    }
+    IOSimpleLockUnlock(motionGate);
+    if(ok)wakeMotion();
+    return ok;
 }
 extern "C" void hes_motion_offline(){
     if(!__atomic_load_n(&registered,__ATOMIC_ACQUIRE))return;
@@ -173,10 +218,16 @@ extern "C" void hes_motion_tick(unsigned second){
     if(!__atomic_load_n(&registered,__ATOMIC_ACQUIRE))return;
     if(!__atomic_load_n(&driving,__ATOMIC_ACQUIRE))startMotionWorker();
     const unsigned dark=__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE);
+    const uint64_t now=millis();
+    bool retry=false;
+    ImuEvents events{};
     unsigned mask=0,rx[2]={},errors=0;
     IOSimpleLockLock(motionGate);
     const bool changed=display!=dark;
     display=dark;
+    if(motionPorts && state.online && !dark)
+        for(auto &c:state.ch)retry|=c.rearm(now,false,changed);
+    if(second%30==22)events=imu;
     if(second%30==20){
         mask=unsigned(state.online);
         for(unsigned k=0;k<hes::motion::Count;k++){
@@ -187,10 +238,31 @@ extern "C" void hes_motion_tick(unsigned second){
         }
     }
     IOSimpleLockUnlock(motionGate);
-    if(changed)wakeMotion();
+    if(changed || retry)wakeMotion();
     tickRgb(second,dark!=0);
+    const auto io=[](unsigned ix){return __atomic_load_n(hes_sensor_io+ix,__ATOMIC_RELAXED);};
+    if(second%30==22){
+        const auto counter=[](unsigned *p){return __atomic_load_n(p,__ATOMIC_RELAXED);};
+        char row[128];
+        snprintf(row,sizeof row,"MARK DAILY IMUEVENT %u %u %u %u %u %u %u %u",
+            events.configs,events.empty,events.notices,events.faults,events.rejected,
+            events.last,counter(&bad),counter(failed)+counter(failed+1));
+        hes_record(row);
+        if(counter(&bad) || events.stale || events.inactive){
+            static_assert(unsigned(Reject::Count)==6,"update IMUDROP for new reject categories");
+            snprintf(row,sizeof row,"MARK DAILY IMUDROP %u %u %u %u %u %u %u %u",
+                counter(rejects),counter(rejects+1),counter(rejects+2),counter(rejects+3),
+                counter(rejects+4),counter(rejects+5),events.stale,events.inactive);
+            hes_record(row);
+        }
+    }
+    if(second%30==23){
+        char row[128];
+        snprintf(row,sizeof row,"MARK DAILY SENSOPEN %u %u %u %u %u %u %u %u",
+                 io(4),io(5),io(6),io(7),io(8),io(9),io(10),io(11));
+        hes_record(row);
+    }
     if(second%30==24){
-        const auto io=[](unsigned ix){return __atomic_load_n(hes_sensor_io+ix,__ATOMIC_RELAXED);};
         char row[128];
         snprintf(row,sizeof row,"MARK DAILY SENSORFS %u %u %u %u %u %u %u %u",
                  unsigned(native_fastrpc_stats[4]),unsigned(native_fastrpc_stats[5]),

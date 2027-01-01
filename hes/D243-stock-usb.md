@@ -4,8 +4,8 @@
 
 用屏幕标题 **D243 BF** 确认版本。USB 数据线从启动前接到 Mac，测试期间保持同一端口和连接方式。BF 保留软件会话有效位，不检测真实拔插，不改变外部 VBUS 供电策略。这个版本仍是带倒计时的 RAM 诊断镜像。
 
-- BF 测试镜像（本地记录） 共 40,902,656 字节。校验文件（本地记录） 与镜像同目录。
-- BE 对照镜像（本地记录） 和原 SHA256SUMS 已单独保存。上轮 BE 真机记录为 `A5031385 / BDC16C16`。
+- [BF 测试镜像](../private/d243-work/BF/hes-w00-d243-bf-debug-v4.img) 共 40,902,656 字节。[校验文件](../private/d243-work/BF/SHA256SUMS) 与镜像同目录。
+- [BE 对照镜像](../private/d243-work/BE/hes-w00-d243-debug-v4.img) 和原 SHA256SUMS 已单独保存。上轮 BE 真机记录为 `A5031385 / BDC16C16`。
 - BF 已完成一次实机启动，实测记录见下文。表格列出可能的读数。
 
 先记录完整屏幕，尤其是 A 行右侧、E 行左侧、二维码和底部日志。保留 Mac 对应端口的设备变化。优先按下面的顺序区分故障。
@@ -71,7 +71,7 @@ C0、C1 后的字节是步骤号，再一位十六进制数为原因，其余 12
 bash hes/scripts/verify-usb243.sh
 ```
 
-第一项需要本地原厂模块和 Unicorn，第二项针对当前 D243 构建目录，现为 C4。已验证 20 组指令回放、10 组原生复位回调、26 组启动回放、2048 组 BF 字段组合，以及最终链接内核中的两份 11 项寄存器表。旧版 BE 原照片用新解码器重读，JSON 与原记录一致。旧版 BF 日志位于 原厂回放（本地记录） 和 主机回归（本地记录）。
+第一项需要本地原厂模块和 Unicorn，第二项针对当前 D243 构建目录，现为 C4。已验证 20 组指令回放、10 组原生复位回调、26 组启动回放、2048 组 BF 字段组合，以及最终链接内核中的两份 11 项寄存器表。旧版 BE 原照片用新解码器重读，JSON 与原记录一致。旧版 BF 日志位于 [原厂回放](../private/d243-work/stock-replay-bf.log) 和 [主机回归](../private/d243-work/verify-bf.log)。
 
 ## 2026-12-15 · BF 实测与手动返回
 
@@ -81,15 +81,15 @@ bash hes/scripts/verify-usb243.sh
 
 本轮刷写前没有采集 A 槽重试次数。手动返回后两次复核均为 0，successful 和 unbootable 均为 no。没有执行清计数或切槽。不能据此认定 BF 消耗了多少次重试，或将计数状态判定为重启原因。下次启动前用 `python3.14 hes/scripts/precheck243.py --serial "$HES_SERIAL"` 只读复查，计数为 0 返回状态码 2。该工具仅调用 devices 和 getvar。
 
-实机二维码（本地记录） · Fastboot 日志（本地记录） · USB 观察（本地记录） · 手动返回说明（本地记录） · 槽位复核（本地记录）
+[实机二维码](../private/d243-work/bf-trial-67unm89q/photo-c2-reader.json) · [Fastboot 日志](../private/d243-work/bf-trial-67unm89q/fastboot.log) · [USB 观察](../private/d243-work/bf-trial-67unm89q/usb.jsonl) · [手动返回说明](../private/d243-work/bf-trial-67unm89q/manual-fastboot.json) · [槽位复核](../private/d243-work/bf-trial-67unm89q/slot-recheck.json)
 
 ### 2026-12-15 · BF 测试后恢复计数
 
-在用户手动进入的 Fastboot 中核对了序列号、机型和 A 槽。KBL 三次清除均返回 `KBL-owned errorcount cleared and verified`。清除前后 A 槽重试次数均为 0。连续切到 B 槽再切回 A 槽，两条命令均成功，随后两次回读均为 A 槽、剩余 7 次。期间未刷写或重启，自动返回 Fastboot 仍待验证。见计数恢复日志（本地记录）。
+在用户手动进入的 Fastboot 中核对了序列号、机型和 A 槽。KBL 三次清除均返回 `KBL-owned errorcount cleared and verified`。清除前后 A 槽重试次数均为 0。连续切到 B 槽再切回 A 槽，两条命令均成功，随后两次回读均为 A 槽、剩余 7 次。期间未刷写或重启，自动返回 Fastboot 仍待验证。见[计数恢复日志](../private/d243-work/bf-refresh-qt1eopuu/counter.jsonl)。
 
 ## D243 C2 · 启动阶段标记
 
-C2 镜像（本地记录） 已完成一次实机测试。保留 BF 的 USB 时钟、PHY、控制器配置和原倒计时策略。发布前二维码中 E 左低 12 位改用 `00A`。照片需要包含标题右侧的两排十六进制数字，数字独立累积，不要求连续。二维码只记录画面生成时刻，标题可以继续更新。若条件允许，录下从标题出现到重启的一段视频更容易辨认最后的状态。
+[C2 镜像](../private/d243-work/C2/hes-w00-d243-c2-debug-v4.img) 已完成一次实机测试。保留 BF 的 USB 时钟、PHY、控制器配置和原倒计时策略。发布前二维码中 E 左低 12 位改用 `00A`。照片需要包含标题右侧的两排十六进制数字，数字独立累积，不要求连续。二维码只记录画面生成时刻，标题可以继续更新。若条件允许，录下从标题出现到重启的一段视频更容易辨认最后的状态。
 
 | 标记 | 代表已执行到的位置 |
 |---|---|
@@ -112,7 +112,7 @@ C2 镜像（本地记录） 已完成一次实机测试。保留 BF 的 USB 时�
 - 照片上有 `01–07`、`0E–11`，倒计时剩 6 秒。二维码通过 CRC 校验。A 右 `A5030085`、E 左 `BFBFF000` 表示 HS 路径发布前的读回检查通过，尚未记录原生复位。B 左 `A4C812C7` 表示原生 start 成功返回。
 - C 行为 `E3820820 93939393`。0、100、1000、3000 毫秒四次均已注册且匹配，客户端数为零，控制器停机，EP0 掩码为零。末次 ConfigurationType 为其他字符串。100 毫秒未调用 makeUsable，未观察到原生电源、IRQ 请求或复位回调。该帧无法确定最初的配置字符串或原有配置补写是否被跳过。
 
-照片解码（本地记录） · USB 端口记录（本地记录） · 写入和重启记录（本地记录） · 人工确认与结果（本地记录）
+[照片解码](../private/d243-work/c2-trial-z5ysq_x2/photo.json) · [USB 端口记录](../private/d243-work/c2-trial-z5ysq_x2/usb.jsonl) · [写入和重启记录](../private/d243-work/c2-trial-z5ysq_x2/trial.jsonl) · [人工确认与结果](../private/d243-work/c2-trial-z5ysq_x2/result.json)
 
 ## D243 C3 · 在注册前提供 USB 配置
 
@@ -122,7 +122,7 @@ C3 在上级设备挂接之前设置含末尾零字节的 `standardBringup`，�
 
 原生 start 已成功且没有记录复位时，E 左 BF 记录低 12 位的 `400–7FF` 用于保存配置。读图工具输出 `stock_usb.configuration_at_publish`，记录原生 start 返回后、补写前的配置与服务状态，以及补写尝试、返回值和读回结果。复位采样、失败记录和发布前的 `00A` 仍优先保留。若进入复位回调，则检查标题的 `08`、`09` 及 `0A–0D` 和 A、E 两行。
 
-C3 镜像（本地记录） · SHA-256（本地记录） · 主机验证（本地记录） · 原厂 USB 回放（本地记录）。本地构建通过，已在平板上测试一轮。
+[C3 镜像](../private/d243-work/C3/hes-w00-d243-c3-debug-v4.img) · [SHA-256](../private/d243-work/C3/SHA256SUMS) · [主机验证](../private/d243-work/C3/verify-c3.log) · [原厂 USB 回放](../private/d243-work/C3/stock-replay.log)。本地构建通过，已在平板上测试一轮。
 
 ## 2026-12-15 · C3 实测
 
@@ -132,7 +132,7 @@ C3 镜像（本地记录） · SHA-256（本地记录） · 主机验证（本�
 - 照片的标题标记为 `01–09、0B、0C、0E`。结合发布前 E 左 `BFBFF00A`，确认 HS UTMI 交接，原生 USB 控制器复位返回成功，板级收尾成功，AppleUSBXDCI 的 start 调用已返回。0E 不编码 start 返回的布尔值。0C 出现在复位后的第二次采样之前。
 - 二维码校验通过，对应发布前存留的画面。此时显示的 15 秒无法证明倒计时已开始。没有后续二维码，无法直接核实配置值、客户端、复位后读回结果、中断启用或端点 0 状态。主机未观察到 XNU 的 USB 设备枚举或数据传输。
 
-照片读数（本地记录） · 写入与启动（本地记录） · 主机端口记录（本地记录） · 返回后只读复查（本地记录） · 实测摘要（本地记录）
+[照片读数](../private/d243-work/c3-trial-uNjmGTH7/photo.json) · [写入与启动](../private/d243-work/c3-trial-uNjmGTH7/trial.jsonl) · [主机端口记录](../private/d243-work/c3-trial-uNjmGTH7/usb.jsonl) · [返回后只读复查](../private/d243-work/c3-trial-uNjmGTH7/followup.jsonl) · [实测摘要](../private/d243-work/c3-trial-uNjmGTH7/result.json)
 
 ## D243 C4 · 在原有阶段标记下显示实测读数
 
@@ -152,14 +152,14 @@ C3 镜像（本地记录） · SHA-256（本地记录） · 主机验证（本�
 python3.14 hes/scripts/live243.py P35C2 C032E S0BFF DAE93 EAEEB F3831
 ```
 
-C4 镜像（本地记录） · SHA-256（本地记录） · 主机验证（本地记录） · 原厂回放（本地记录）。已完成一轮实机测试。
+[C4 镜像](../private/d243-work/C4/hes-w00-d243-c4-debug-v4.img) · [SHA-256](../private/d243-work/C4/SHA256SUMS) · [主机验证](../private/d243-work/C4/verify-c4.log) · [原厂回放](../private/d243-work/C4/stock-replay.log)。已完成一轮实机测试。
 
 
 ## 2026-12-15 · C4 首次实测
 
 Fastboot 预读 super 返回 unknown command，boot_a 发送、写入和重启均成功。主机只写入一次、重启一次。A 槽剩余次数依次为写入前 4、写入后 7、返回后 6。0.412 秒断开，71.600 秒同端口出现 Fastboot，72.366 秒完成同一设备与槽位检查。用户看到倒计时并确认自动返回，未注意到金色字段。期间 Mac 未记录到 XNU USB 设备。
 
-写入与启动（本地记录） · USB 记录（本地记录） · 槽位复核（本地记录） · 本地模拟画面（本地记录）
+[写入与启动](../private/d243-work/c4-trial-Aejtq4wh/trial.jsonl) · [USB 记录](../private/d243-work/c4-trial-Aejtq4wh/usb.jsonl) · [槽位复核](../private/d243-work/c4-trial-Aejtq4wh/recheck.json) · [本地模拟画面](../private/d243-work/c4-trial-Aejtq4wh/layout.png)
 
 模拟画面使用测试值。六个字段位于标题和 A 行之间，纵坐标 482–526。本地使用相同绘制函数模拟 15 次刷新后仍能读到全部六格。屏幕计时逻辑不依赖发布成功。未通过预检或未进入发布流程时也可以显示倒计时，P/C/D/E/F 依赖子驱动 start 返回成功，S 依赖首次复位及收尾成功。仅凭倒计时和重连耗时不能确认本轮经过哪条路径。
 
@@ -175,13 +175,13 @@ C5 仅更改显示和主机解码。标题下新增五个十六进制字段，�
 | D | 设备发布阶段，0 尚未记录返回值，F 已完成子驱动挂接检查。结合 K 判断原生启动结果 |
 | K | 0 未记录调用，1 已进入，3 返回失败，7 返回成功 |
 
-模拟未通过预检的画面（本地记录）使用测试值，不代表 C4 实测。可用以下命令解码，若后面还有完整的长字段则继续追加。不要加入空白格的单个字母。
+[模拟未通过预检的画面](../private/d243-work/C5/preview.png)使用测试值，不代表 C4 实测。可用以下命令解码，若后面还有完整的长字段则继续追加。不要加入空白格的单个字母。
 
 ```sh
 python3.14 hes/scripts/live243.py S37 P30 B7 D0 K0
 ```
 
-C5 镜像（本地记录） · 校验值（本地记录） · 主机验证（本地记录） · 原厂回放（本地记录）。
+[C5 镜像](../private/d243-work/C5/hes-w00-d243-c5-debug-v4.img) · [校验值](../private/d243-work/C5/SHA256SUMS) · [主机验证](../private/d243-work/C5/verify-c5.log) · [原厂回放](../private/d243-work/C5/stock-replay.log)。
 
 ### 2026-12-15 · C5 首次实测
 
@@ -191,9 +191,9 @@ C5 镜像（本地记录） · 校验值（本地记录） · 主机验证（本
 - P35C2 表明原生 start 已成功返回，注册和匹配已完成，读到 standardBringup 且未补写。C032E 表明 100 毫秒观察到两个客户端，至少一个活动并匹配，控制器未打开。S0BFF 表明首次原生复位及板级收尾成功，HS 路径十项读回通过。
 - 缺少 1 秒及 3 秒采样结果。无法判定是电源请求、异步处理或其他原因导致重启。后续应优先区分 100 毫秒电源请求是否返回、首个非零电源回调是否返回、1 秒客户端扫描是否完成，避免重复同一测试。
 
-照片二维码（本地记录） · 标题解码（本地记录） · USB 记录（本地记录） · 测试日志（本地记录） · 复核（本地记录）
+[照片二维码](../private/d243-work/c5-trial-7vz_v2uv/photo.json) · [标题解码](../private/d243-work/c5-trial-7vz_v2uv/live.json) · [USB 记录](../private/d243-work/c5-trial-7vz_v2uv/usb.jsonl) · [测试日志](../private/d243-work/c5-trial-7vz_v2uv/trial.jsonl) · [复核](../private/d243-work/c5-trial-7vz_v2uv/recheck.json)
 
-用户随后确认手动进入 Fastboot，不能计作自动返回。Mac 同序列号、A 槽，返回后两轮只读复核均为 0，successful 和 unbootable 均为 no。主机只发出一次 reboot，剩余次数从 7 到 0 无法单独证明具体启动次数。未清计数、切槽或再次重启。手动返回复核（本地记录）
+用户随后确认手动进入 Fastboot，不能计作自动返回。Mac 同序列号、A 槽，返回后两轮只读复核均为 0，successful 和 unbootable 均为 no。主机只发出一次 reboot，剩余次数从 7 到 0 无法单独证明具体启动次数。未清计数、切槽或再次重启。[手动返回复核](../private/d243-work/c5-trial-7vz_v2uv/manual-fastboot.json)
 
 ## D243 C6 · 电源请求至 1 秒采样
 
@@ -211,9 +211,9 @@ C5 镜像（本地记录） · 校验值（本地记录） · 主机验证（本
 
 使用 [live243.py](scripts/live243.py) 时可追加第三行中清楚可见的标记，例如模拟输入 `python3.14 hes/scripts/live243.py S37 P30 B3 D0 K0 P35C2 C032E S0BFF 15 16 19 1B`。没有拍到某标记不能直接断定该函数挂起。
 
-C5 手动回到 Fastboot 后，A 槽重试次数为 0。KBL 确认清除错误计数后仍为 0，切到 B 再切回 A 后复查为 7。设备留在 Fastboot，未重启，未刷入 C6。本地计数日志（本地记录）
+C5 手动回到 Fastboot 后，A 槽重试次数为 0。KBL 确认清除错误计数后仍为 0，切到 B 再切回 A 后复查为 7。设备留在 Fastboot，未重启，未刷入 C6。[本地计数日志](../private/d243-work/c5-refresh-j41v688s/counter.jsonl)
 
-C6 诊断镜像（本地记录） 已通过主机验证、内核内容比对和 SHA-256 校验，尚未实机验证。校验文件（本地记录） · 验证日志（本地记录）
+[C6 诊断镜像](../private/d243-work/C6/hes-w00-d243-c6-debug-v4.img) 已通过主机验证、内核内容比对和 SHA-256 校验，尚未实机验证。[校验文件](../private/d243-work/C6/SHA256SUMS) · [验证日志](../private/d243-work/C6/verify-c6.log)
 
 ### C6 实测 · 手动返回 Fastboot
 
@@ -221,11 +221,11 @@ C6 诊断镜像（本地记录） 已通过主机验证、内核内容比对和 
 
 录像第 8 秒的二维码仍为发布前快照，E 行 BFBFF00A 8000800F。独立字段 P35C2 C032E S0BFF 与 C5 一致。标题第三行可见 15 16 19 1B。makeUsable 返回成功，首次非零电源回调进入，100 毫秒观察结束。没有看到 1A、1C–1E 或 D/E/F 的数值。两条路径并发，录像时间不能代替内核时间。下一步应区分回调内的复位收尾、观察线程唤醒与显示更新停止，单帧无法确认死锁。
 
-二维码（本地记录） · 标题（本地记录） · USB（本地记录） · 测试（本地记录） · 复查（本地记录）
+[二维码](../private/d243-work/c6-trial-ynn6jtE1/photo.json) · [标题](../private/d243-work/c6-trial-ynn6jtE1/live.json) · [USB](../private/d243-work/c6-trial-ynn6jtE1/usb.jsonl) · [测试](../private/d243-work/c6-trial-ynn6jtE1/trial.jsonl) · [复查](../private/d243-work/c6-trial-ynn6jtE1/recheck.json)
 
 ### C7 · 复位收尾与中断注册
 
-新增两排浅黄色标记，位于 C7 字样与青色标记之间。全亮布局示例（本地记录） 只用于辨认位置，包含互斥状态。拍摄时应保留左侧标题及右侧三行。每格只记录至少一次到达，不表示各事件属于同一回调，也不能用格子顺序推断执行顺序。
+新增两排浅黄色标记，位于 C7 字样与青色标记之间。[全亮布局示例](../private/d243-work/C7/preview.png) 只用于辨认位置，包含互斥状态。拍摄时应保留左侧标题及右侧三行。每格只记录至少一次到达，不表示各事件属于同一回调，也不能用格子顺序推断执行顺序。
 
 | 标记 | 到达位置 |
 |---|---|
@@ -240,23 +240,23 @@ C6 诊断镜像（本地记录） 已通过主机验证、内核内容比对和 
 
 示例输入为 `python3.14 hes/scripts/live243.py 1F 20 21 24 15 16 19 1B`。缺失标记不等同于代码未执行。新增标记使用已有显示函数，未增加控制器读写或调整等待参数。画面绘制有开销，实测时序可能变化。
 
-C7 诊断镜像（本地记录） 已通过主机验证（本地记录）、内核内容比对及 SHA-256 校验（本地记录）。尚未刷入。C6 测试后已清除 KBL 错误计数，切换 B 再切回 A，复查剩余 7 次，保持 Fastboot。计数日志（本地记录）
+[C7 诊断镜像](../private/d243-work/C7/hes-w00-d243-c7-debug-v4.img) 已通过[主机验证](../private/d243-work/C7/verify-c7.log)、内核内容比对及 [SHA-256 校验](../private/d243-work/C7/SHA256SUMS)。尚未刷入。C6 测试后已清除 KBL 错误计数，切换 B 再切回 A，复查剩余 7 次，保持 Fastboot。[计数日志](../private/d243-work/c6-refresh-9ghgg1br/counter.jsonl)
 
 ### C7 实测 · 主机记录
 
 主机向 boot_a 写入一次 C7，发送和写入均成功，复查 A 槽剩余 7 次。仅发出一次重启命令。0.413 秒断开，106.824 秒首次重新识别设备，107.583 秒确认同一台 HES-W00 在 Fastboot。返回和随后复查均为 A 槽剩余 0 次。期间未观察到 XNU USB 枚举。仅凭主机记录无法判断设备实际重启次数或是否手动返回。
 
-测试日志（本地记录） · USB 记录（本地记录） · 复查（本地记录）
+[测试日志](../private/d243-work/c7-trial-mfG5cgsi/trial.jsonl) · [USB 记录](../private/d243-work/c7-trial-mfG5cgsi/usb.jsonl) · [复查](../private/d243-work/c7-trial-mfG5cgsi/recheck.json)
 
 用户确认本轮手动返回 Fastboot。二维码解码结果与 C6 逐字段一致。短状态与长字段仍为 `S37 P30 B3 D0 K0 P35C2 C032E S0BFF`。C7 实拍可见 `15 16 19 1B 1F 20 21 22 23 24 26`。至少一次注册成功，至少一次注销通过了 readers 等待且执行至清理尾部。未确认中断曾投递，也不能断言注册、注销均发生在首次非零电源回调内。首次复位计时结束，观察线程到达 900 毫秒等待前。没有看到 1A、1C–1E 或 25。下一步优先核对首次注销发生时的电源状态、事件源是否释放及注册与注销的先后关系。未清计数，未追加重启。
 
-二维码解码（本地记录） · 实拍标记（本地记录）
+[二维码解码](../private/d243-work/c7-trial-mfG5cgsi/photo.json) · [实拍标记](../private/d243-work/c7-trial-mfG5cgsi/live.json)
 
-C7 手动返回后，按授权清除 KBL 错误计数，切到 B 再切回 A。复查 A 槽由 0 恢复到 7 次，保持 Fastboot，没有再次刷写或重启。计数记录（本地记录）
+C7 手动返回后，按授权清除 KBL 错误计数，切到 B 再切回 A。复查 A 槽由 0 恢复到 7 次，保持 Fastboot，没有再次刷写或重启。[计数记录](../private/d243-work/c7-refresh-qf0avdoc/counter.jsonl)
 
 ### C8 · 首次中断注销
 
-拍摄时保留标题和金色长字段行的最右端。顺序为 P、C、S、D、E、F、A、B。最后两格与下方白色 A、B 行分开解读。布局示意（本地记录） 使用模拟值，含互斥标记。
+拍摄时保留标题和金色长字段行的最右端。顺序为 P、C、S、D、E、F、A、B。最后两格与下方白色 A、B 行分开解读。[布局示意](../private/d243-work/C8/preview.png) 使用模拟值，含互斥标记。
 
 首次成功移除中断所有者后，先记录电源事件，再从已有软件记录中读取 A 和 B 的内容，然后绘制 22、A、B。每项为独立读取，回调可能并发。后续注销不补写或覆盖首轮。没有额外 USB 寄存器读写。
 
@@ -267,7 +267,7 @@ C7 手动返回后，按授权清除 KBL 错误计数，切到 B 再切回 A。�
 
 例如模拟输入 `python3.14 hes/scripts/live243.py A5220 BE064` 表示观察阶段 5，两处最近的电源标记均为非零回调进入，未记录中断启用或投递。事件源曾挂接并进入脱离时的注销分支，首次非零请求级别 4，采样时尚未记录返回。阶段 5 覆盖请求处理后至 1 秒配置检查之间的区间。阶段 0 表示尚无阶段标记。单独的 free 或脱离标记不证明已完成释放，也不能证明注销异常。空白格无读数。
 
-C8 诊断镜像（本地记录） 通过主机验证（本地记录）、内核比对和 SHA-256 校验（本地记录）。尚未刷入实测。
+[C8 诊断镜像](../private/d243-work/C8/hes-w00-d243-c8-debug-v4.img) 通过[主机验证](../private/d243-work/C8/verify-c8.log)、内核比对和 [SHA-256 校验](../private/d243-work/C8/SHA256SUMS)。尚未刷入实测。
 
 ### C8 实测 · 手动返回 Fastboot
 
@@ -275,13 +275,13 @@ C8 诊断镜像（本地记录） 通过主机验证（本地记录）、内核�
 
 二维码解码与 C7 完全一致。新增金色字段为 `A4220 BE064`。阶段 4 包括请求前的采样和请求返回后的标记绘制，不能仅凭它判断 makeUsable 是否已返回。首次非零电源回调级别为 4，记录注册和注销时均未记录该回调返回。至注销采样点未见启用、中断进入、返回或禁用历史。事件源记录为 0x1C，已挂接且进入 setWorkLoop(nullptr) 中的注销分支，未见 free 分支。此分支先注销再调用父类脱离，不能据此判定后续工作循环脱离完成。下一步追踪谁发起 removeEventSource，以及是否属于工作循环销毁或初始化失败清理。
 
-二维码（本地记录） · 实拍字段（本地记录） · USB（本地记录） · 测试（本地记录） · 复查（本地记录）
+[二维码](../private/d243-work/c8-trial-w4zdWqXq/photo.json) · [实拍字段](../private/d243-work/c8-trial-w4zdWqXq/live.json) · [USB](../private/d243-work/c8-trial-w4zdWqXq/usb.jsonl) · [测试](../private/d243-work/c8-trial-w4zdWqXq/trial.jsonl) · [复查](../private/d243-work/c8-trial-w4zdWqXq/recheck.json)
 
-C8 实测后经授权清除 KBL 错误计数，切 B 再回 A，复查 7 次。保持 Fastboot，无刷写及重启。计数记录（本地记录）
+C8 实测后经授权清除 KBL 错误计数，切 B 再回 A，复查 7 次。保持 Fastboot，无刷写及重启。[计数记录](../private/d243-work/c8-refresh-jd5twdzb/counter.jsonl)
 
 ### 原厂 USB 设备模式 · 复位后至 EP0 使能
 
-本次继续逆向 HES-W00 本地原厂 UEFI 卷中的 UsbfnDwc3Dxe。已有的 20 组回放（本地记录） 覆盖板级配置。新增 [原厂指令回放](scripts/test-stock-ep0243.py) 校验模块哈希及其在 volume1.fv 中的存在性，执行模块 RVA 3C9C 至 3EF8 之间的初始化代码及 8A7C、9058 两个子程序。覆盖两种 SUSPHY 初值、新分配与复用、分配失败、事件缓冲区数量不足、五个等待失败位置及两个端点初始化失败位置。回放结果（本地记录）
+本次继续逆向 HES-W00 本地原厂 UEFI 卷中的 UsbfnDwc3Dxe。已有的 [20 组回放](../private/d243-work/C9/stock-replay.log) 覆盖板级配置。新增 [原厂指令回放](scripts/test-stock-ep0243.py) 校验模块哈希及其在 volume1.fv 中的存在性，执行模块 RVA 3C9C 至 3EF8 之间的初始化代码及 8A7C、9058 两个子程序。覆盖两种 SUSPHY 初值、新分配与复用、分配失败、事件缓冲区数量不足、五个等待失败位置及两个端点初始化失败位置。[回放结果](../private/d243-work/C9/ep0.log)
 
 | 原厂模块 RVA | 观察到的顺序 |
 |---|---|
@@ -294,13 +294,13 @@ C8 实测后经授权清除 KBL 错误计数，切 B 再回 A，复查 7 次。�
 
 ### C9 · 对照原厂事件缓冲区及 EP0 状态
 
-保留 C8 的观察点，新增读取已记录的调用点和快照。未增加硬件寄存器读写。首次注销时显示两排金色长字段，第一排 P C S D E F，第二排 A B 6 7 8 9。模拟布局（本地记录） 使用演示数字，位置标记包含互斥状态。
+保留 C8 的观察点，新增读取已记录的调用点和快照。未增加硬件寄存器读写。首次注销时显示两排金色长字段，第一排 P C S D E F，第二排 A B 6 7 8 9。[模拟布局](../private/d243-work/C9/preview.png) 使用演示数字，位置标记包含互斥状态。
 
 - 6、7 依次为首次匹配 removeEventSource 调用点相对偏移的高低 16 位。两格均有数据才合并。0 表示没有可解析记录。用与实机镜像配套的内核和 [resolve-loop243.py](scripts/resolve-loop243.py) 解析。最近符号只提供定位线索。
 - 8、9 对应注册与注销时已有的快照，记录事件地址是否非零、屏蔽、设备事件使能、RunStop、软复位、停机、EP0 方向、OUT 命令状态、事件大小是否非零及两端是否启用。8 的高两位分别记录工作循环链销毁和显式移除，9 的高两位分别标识注销和注册快照有效。缺少 9 时不解读寄存器。
 - 只对照两个采样点。事件缓冲区大小非零无法证明等于 4096，地址非零无法证明映射有效。注销时已清空也不能证明此前从未配置过。不会因某一位不同而改写硬件。
 
-C9 诊断镜像（本地记录） 已完成主机验证（本地记录）、打包内核比对和 SHA-256 校验（本地记录）。尚未刷入。
+[C9 诊断镜像](../private/d243-work/C9/hes-w00-d243-c9-debug-v4.img) 已完成[主机验证](../private/d243-work/C9/verify-c9.log)、打包内核比对和 [SHA-256 校验](../private/d243-work/C9/SHA256SUMS)。尚未刷入。
 
 ### C9 实测 · 首次移除发生在事件处理器初始化内
 
@@ -310,11 +310,11 @@ C9 诊断镜像（本地记录） 已完成主机验证（本地记录）、打�
 
 两次快照有效，低 12 位均为 420。控制器停机，事件地址和长度为零，未启用设备事件或 EP0，OUT 命令状态字段为 4。快照没有捕获一次具体命令的提交和完成，不能将 4 单独认定为本轮错误。注册与移除均早于上述缓冲区申请路径，因而无需据此强行启用中断或复制 EFI 的事件环。下一步应核对后续缓冲区分配、DMA 命令关联和分段结果。
 
-实拍解码（本地记录） · 调用点（本地记录） · 二维码（本地记录） · USB（本地记录） · 测试（本地记录） · 复查（本地记录）
+[实拍解码](../private/d243-work/c9-trial-dh0UIM9D/live.json) · [调用点](../private/d243-work/c9-trial-dh0UIM9D/caller.json) · [二维码](../private/d243-work/c9-trial-dh0UIM9D/photo.json) · [USB](../private/d243-work/c9-trial-dh0UIM9D/usb.jsonl) · [测试](../private/d243-work/c9-trial-dh0UIM9D/trial.jsonl) · [复查](../private/d243-work/c9-trial-dh0UIM9D/recheck.json)
 
 ### CA · 移除事件源后的 DMA 进度
 
-C9 手动返回后复查 A 槽为 0。此次只在主机构建。CA 将原短状态行换成固定位置的 15 个单字符，保留 C9 两排金色字段与右侧检查点。模拟布局（本地记录） 展示分段失败样例。观察点以 C9 实测移除调用点为基准。已逐一核对 CA 内核中的调用指令与所属函数。观察过程没有改变控制器配置、映射、DMA 参数或中断策略。
+C9 手动返回后复查 A 槽为 0。此次只在主机构建。CA 将原短状态行换成固定位置的 15 个单字符，保留 C9 两排金色字段与右侧检查点。[模拟布局](../private/d243-work/CA/preview.png) 展示分段失败样例。观察点以 C9 实测移除调用点为基准。已逐一核对 CA 内核中的调用指令与所属函数。观察过程没有改变控制器配置、映射、DMA 参数或中断策略。
 
 | 标记 | 已观察到的步骤 |
 |---|---|
@@ -330,13 +330,13 @@ C9 手动返回后复查 A 槽为 0。此次只在主机构建。CA 将原短状
 
 [内核观察补丁](patches/xnu/hes-d243-live-dma.patch) · [主机回放](scripts/test-dma-live243.py) · [调用点核对](scripts/test-counter243.py)
 
-CA 诊断镜像（本地记录） 已通过主机验证（本地记录）、内核比对和 SHA-256 校验（本地记录）。尚未刷入实测。
+[CA 诊断镜像](../private/d243-work/CA/hes-w00-d243-ca-debug-v4.img) 已通过[主机验证](../private/d243-work/CA/verify-ca.log)、内核比对和 [SHA-256 校验](../private/d243-work/CA/SHA256SUMS)。尚未刷入实测。
 
 ### CA 测试准备与计数恢复
 
-C9 返回后已按用户要求自动恢复 A 槽计数，0 → 7，复查通过。恢复记录（本地记录）
+C9 返回后已按用户要求自动恢复 A 槽计数，0 → 7，复查通过。[恢复记录](../private/d243-work/c9-refresh-av85b544/counter.jsonl)
 
-CA 单次测试（本地记录） 在 180 秒观测期内确认原端口同一设备返回 Fastboot，读到 A 槽耗尽后调用 [refresh243.py](scripts/refresh243.py)。持有原测试锁，复核设备及计数，核验 KBL 清除结果，切 B 再回 A 并确认剩余 7 次。非零计数保持不变，超时不会后台继续操作。恢复函数不会刷写或重启。后续同设备测试沿用此流程。[模拟测试](scripts/test-refresh243.py)
+[CA 单次测试](../private/d243-work/ca-trial-wzotMiNb/once.py) 在 180 秒观测期内确认原端口同一设备返回 Fastboot，读到 A 槽耗尽后调用 [refresh243.py](scripts/refresh243.py)。持有原测试锁，复核设备及计数，核验 KBL 清除结果，切 B 再回 A 并确认剩余 7 次。非零计数保持不变，超时不会后台继续操作。恢复函数不会刷写或重启。后续同设备测试沿用此流程。[模拟测试](scripts/test-refresh243.py)
 
 ### CA 实测 · 手动返回，计数自动恢复
 
@@ -344,11 +344,11 @@ CA 单次测试（本地记录） 在 180 秒观测期内确认原端口同一�
 
 照片可见 `2 4 6 8 9 A C D F`，未见错误码。缓冲区申请、DMA 命令创建（未显式传 mapper）、描述符关联、生成分段、重新添加事件源均有成功记录，并进入 enable。不能据此断言控制器能实际访问 DMA 地址或 IRQ 已投递。二维码与 C9 一致。第二排按字形和内核调用点交叉核对为 `A4220 BE064 6FEF6 7F360 88820 9C820`，仍指向 initWithParameters + 0x1C4。首次注册和注销快照均为停机，EP0 OUT 状态字段从 C9 的 4 变为 8，未捕获对应命令的完成过程。两次早期快照均不能代表后续重新添加时的配置。下一步应核对重新注册、enableInterrupt 返回和实际中断投递。
 
-实拍字段（本地记录） · 调用点（本地记录） · USB（本地记录） · 测试（本地记录） · 自动恢复（本地记录） · 复查（本地记录）
+[实拍字段](../private/d243-work/ca-trial-wzotMiNb/live.json) · [调用点](../private/d243-work/ca-trial-wzotMiNb/caller.json) · [USB](../private/d243-work/ca-trial-wzotMiNb/usb.jsonl) · [测试](../private/d243-work/ca-trial-wzotMiNb/trial.jsonl) · [自动恢复](../private/d243-work/ca-trial-wzotMiNb/counter.jsonl) · [复查](../private/d243-work/ca-trial-wzotMiNb/recheck.json)
 
 ### CB · 首次移除后的中断路径
 
-保留 CA 的 DMA 行。第二排从左到右为 A、B、6、7、8、9、K 和最右端的青色或橙色单字符。模拟布局（本地记录） 只展示位置，含互斥标记。拍摄时要保留画面右边缘。
+保留 CA 的 DMA 行。第二排从左到右为 A、B、6、7、8、9、K 和最右端的青色或橙色单字符。[模拟布局](../private/d243-work/CB/preview.png) 只展示位置，含互斥标记。拍摄时要保留画面右边缘。
 
 K 复用首次移除后重新注册时已有的寄存器快照。其低 12 位含义同 8、9，位 12 表示事件长度非零，位 13 表示 EP0 双向使能。只显示第一份有效重注册快照。没有增加 USB 寄存器读写。没有改变中断策略。首次绘制标记会增加执行时间，尤其在中断上下文中。
 
@@ -363,7 +363,7 @@ K 复用首次移除后重新注册时已有的寄存器快照。其低 12 位�
 
 单字符代表累计事件，不能假定都属于同一次请求。解码示例为 `python3.14 hes/scripts/live243.py DMA24689ACDF K30E7 IRQ1235789C`。只应录入可见标记。对照首次注册与重注册快照时，应区分缓冲区地址是否非零、大小是否非零、控制器是否仍停机及 EP0 方向状态。不能仅凭中断启用成功推断主机完成了枚举。
 
-CB 镜像（本地记录） 已通过主机验证（本地记录）、打包内核比对及 SHA-256 校验（本地记录）。
+[CB 镜像](../private/d243-work/CB/hes-w00-d243-cb-debug-v4.img) 已通过[主机验证](../private/d243-work/CB/verify-cb.log)、打包内核比对及 [SHA-256 校验](../private/d243-work/CB/SHA256SUMS)。
 
 ### CB 实测 · 重新注册时控制器已运行
 
@@ -371,7 +371,7 @@ CB 镜像（本地记录） 已通过主机验证（本地记录）、打包内�
 
 二维码解码与 CA 相同。首次注册和注销时仍为停机状态，调用点相同。新读数 `K30CF IRQ1235` 表示重新注册时控制器运行且未停机，事件地址和长度非零，设备事件使能寄存器非零，EP0 双向已启用，OUT 命令状态字段为 0。此时 GEVNTSIZ0.INTMASK 仍为 1。随后 SPI 165 解除屏蔽返回成功。没有看到共享入口及处理函数标记 7、8、9。两处屏蔽状态属于不同层级和采样点。无法断言 INTMASK 此后一直置位，或已有事件待处理。下一步应对照启用后的事件屏蔽位、事件计数和链路状态，避免依据早期快照直接改写寄存器。
 
-实拍记录（本地记录） · 调用点（本地记录） · USB（本地记录） · 自动恢复（本地记录） · 复查（本地记录）
+[实拍记录](../private/d243-work/cb-trial-nhjsu4te/live.json) · [调用点](../private/d243-work/cb-trial-nhjsu4te/caller.json) · [USB](../private/d243-work/cb-trial-nhjsu4te/usb.jsonl) · [自动恢复](../private/d243-work/cb-trial-nhjsu4te/counter.jsonl) · [复查](../private/d243-work/cb-trial-nhjsu4te/recheck.json)
 
 ### CC · 观察线程延迟读取事件缓冲区
 
@@ -381,7 +381,7 @@ CB 的 AppleUSBXDCIEventHandler::enable 先调用 IOInterruptEventSource::enable
 
 无效状态 1 至 6 分别表示未见解除 SPI 屏蔽成功、无所有者、无映射、核心 ID 不符、全一读数、所有者变化。此时计数留空。只有标签时无法判断该时刻的硬件状态。仅输入拍到的完整字段，示例为 `python3.14 hes/scripts/live243.py 0F003 10000 2B003 30004 K30CF IRQ1235`，示例数值为模拟数据。
 
-CC 镜像（本地记录） 已通过主机验证（本地记录）、打包内核比对及 SHA-256 校验（本地记录）。模拟标题（本地记录） 用于核对位置。
+[CC 镜像](../private/d243-work/CC/hes-w00-d243-cc-debug-v4.img) 已通过[主机验证](../private/d243-work/CC/verify-cc.log)、打包内核比对及 [SHA-256 校验](../private/d243-work/CC/SHA256SUMS)。[模拟标题](../private/d243-work/CC/preview.png) 用于核对位置。
 
 ### CC 实测及原厂事件处理对照
 
@@ -389,11 +389,11 @@ CC 镜像（本地记录） 已通过主机验证（本地记录）、打包内�
 
 二维码解码结果与 CB 逐字节相同。照片可见 24、K30CF、IRQ1235，0 至 3 只有标签，无 1C。24 记录在第一次 10 ms 睡眠前。无法区分线程未恢复、寄存器读取未完成或显示未更新。不能据此报告零事件，也不能断定重注册后 INTMASK 始终置位。
 
-照片解码（本地记录） · 标题读数（本地记录） · USB（本地记录） · 计数恢复（本地记录） · 独立复查（本地记录）
+[照片解码](../private/d243-work/cc-trial-_od8lkvq/photo.json) · [标题读数](../private/d243-work/cc-trial-_od8lkvq/live.json) · [USB](../private/d243-work/cc-trial-_od8lkvq/usb.jsonl) · [计数恢复](../private/d243-work/cc-trial-_od8lkvq/counter.jsonl) · [独立复查](../private/d243-work/cc-trial-_od8lkvq/recheck.json)
 
 #### 原厂 UsbfnDwc3Dxe 事件消费路径
 
-[原厂指令回放](scripts/test-stock-events243.py) 校验本地 EFI 模块 SHA-256 和卷内归属。执行 `/usr/bin/python3 hes/scripts/test-stock-events243.py` 可重现 20 组事件测试（本地记录）。从连接条件已满足的分支进入，模拟寄存器和事件内存，止于空队列、未运行分支或首次确认。无真实外设访问。
+[原厂指令回放](scripts/test-stock-events243.py) 校验本地 EFI 模块 SHA-256 和卷内归属。执行 `/usr/bin/python3 hes/scripts/test-stock-events243.py` 可重现 [20 组事件测试](../private/d243-work/cc-trial-_od8lkvq/stock-replay.log)。从连接条件已满足的分支进入，模拟寄存器和事件内存，止于空队列、未运行分支或首次确认。无真实外设访问。
 
 | 模块 RVA | 指令行为 |
 |---|---|
@@ -420,7 +420,7 @@ CC 镜像（本地记录） 已通过主机验证（本地记录）、打包内�
 
 判断时应优先区分中断源返回、INTMASK 写回、EP0 命令提交、活动位清除及电源回调返回。在没有确定阻塞点及事件所有权前，不将 0406 直接替换为 0506。命令位 8 和等待方式需成对考虑，且控制器运行时的 EFI 路径不等同于所有原厂启动场景。
 
-复查命令为 `/usr/bin/python3 hes/scripts/test-stock-start243.py` 和 `/usr/bin/python3 hes/scripts/test-xdci-start243.py`。对照日志（本地记录） 同时包含此前的板级、EP0 初始化及事件回放。本轮未修改设备。
+复查命令为 `/usr/bin/python3 hes/scripts/test-stock-start243.py` 和 `/usr/bin/python3 hes/scripts/test-xdci-start243.py`。[对照日志](../private/d243-work/CC/compare-start.log) 同时包含此前的板级、EP0 初始化及事件回放。本轮未修改设备。
 
 ### CC 离线对照 · 首次 SETUP 与 RunStop 的先后顺序
 
@@ -438,13 +438,13 @@ CC 镜像（本地记录） 已通过主机验证（本地记录）、打包内�
 
 [CC 链接检查](scripts/test-xdci-start243.py) 新增对 initDeviceController 的核对。+D80 至 +DA4 通过 B50 的 setBitsInReg 设置 DCTL 位 31。+E54 至 +E60 读 DSTS 并检查位 22，仍停机时跳过正常启用路径。正常路径遍历四个事件处理器槽位，对非空项调用 enable，随后调用 startEp0Out。因而在原厂停止态模型与 CC 正常路径上，首次命令都能是 0406，主要差异在于控制器何时开始运行。
 
-六项离线回归日志（本地记录） 包含 12 组连接路径用例。复查命令为 `/usr/bin/python3 hes/scripts/test-stock-order243.py` 和 `/usr/bin/python3 hes/scripts/test-xdci-start243.py`。下一次定位应先证明 CC 是否从事件启用返回、是否到达 EP0 OUT 命令写入，再决定是否有依据改变时序。此轮没有刷写或重启设备。
+[六项离线回归日志](../private/d243-work/CC/compare-order.log) 包含 12 组连接路径用例。复查命令为 `/usr/bin/python3 hes/scripts/test-stock-order243.py` 和 `/usr/bin/python3 hes/scripts/test-xdci-start243.py`。下一次定位应先证明 CC 是否从事件启用返回、是否到达 EP0 OUT 命令写入，再决定是否有依据改变时序。此轮没有刷写或重启设备。
 
 ### CC 离线对照 · 首次 SETUP 提交前的分支与描述符
 
 [原厂顺序回放](scripts/test-stock-order243.py) 已将上节模拟的 9454 映射替换为原厂指令，使用合成的单段数据缓冲区、空 TRB 环和请求对象。在全部 8 个进入提交函数的用例中，9B58 入口处的首个 TRB 数据地址均为 0x400000，长度 8，控制字 0x0823。另 4 个队列非空用例不生成新请求。还核对了 C808 和 C804 组成的 TRB 总线地址 0x100401020，与数据地址不同。所有地址仅供离线测试使用。
 
-[CC 分支回放](scripts/test-xdci-start243.py) 从链接后的 startEp0Out +8 进入，关闭日志，模拟池分配和 DMA 返回。对 SETUP 路径执行 prepareControlTRBs +84 开始的实际指令，成功分支止于取得 TRB 地址之前。其余分支止于错误处理、其他阶段或跳过提交的入口。覆盖 17 个状态输入、4 个端点或分配异常、6 个段长度和 1 个 DMA 错误。六项回归日志（本地记录）
+[CC 分支回放](scripts/test-xdci-start243.py) 从链接后的 startEp0Out +8 进入，关闭日志，模拟池分配和 DMA 返回。对 SETUP 路径执行 prepareControlTRBs +84 开始的实际指令，成功分支止于取得 TRB 地址之前。其余分支止于错误处理、其他阶段或跳过提交的入口。覆盖 17 个状态输入、4 个端点或分配异常、6 个段长度和 1 个 DMA 错误。[六项回归日志](../private/d243-work/CC/compare-trb.log)
 
 | 位置 | 条件及结果 |
 |---|---|
@@ -472,7 +472,7 @@ CC 镜像（本地记录） 已通过主机验证（本地记录）、打包内�
 
 [CC 回放](scripts/test-xdci-start243.py) 让链接内核的 OutputHost64 把模拟段写入栈，再执行 prepareControlTRBs 的描述符生成段。两种地址 0x400000、0x100400000 分别配合 0、1、7、8、9、4096 六种长度。12 组均保留地址，写入长度取输入与 8 的较小值。短段随后不会进入正常提交路径。[原厂回放](scripts/test-stock-order243.py) 增加 4 个高地址用例，数据地址高位也保留。实验覆盖软件构造的描述符，不覆盖真机 DMA 总线和 IOMMU。后续应单独观测 SETUP 的分段返回值、有效段数和长度，保留事件缓冲区标记原义。
 
-离线对照日志（本地记录） · [标记筛选回归](scripts/test-dma-live243.py)
+[离线对照日志](../private/d243-work/CC/compare-dma.log) · [标记筛选回归](scripts/test-dma-live243.py)
 
 ### CD · 同步观察首次 EP0 OUT 和控制传输分段
 
@@ -485,9 +485,9 @@ CC 镜像（本地记录） 已通过主机验证（本地记录）、打包内�
 | 6xxxx | 最高位置位表示错误，低 15 位为截断返回码。4000 表示指针或段数异常。2000 至 3FFF 表示成功返回一段，低 13 位为长度，上限 8191。2008 表示 8 字节，超过 8 也足够准备 SETUP |
 | 7xxxx | 首次原生方法返回后读取 DEPCMD0 的低 16 位。FFFF 为不可用或全一，其他值可看命令码、活动位、状态。不证明此次实际提交过命令 |
 
-解码须将 CD 放在首位，以区分旧版 6 和 7。模拟示例为 `python3.14 hes/scripts/live243.py CD 4CD01 5CD01 62008 70006 IRQ1235`。仅录入完整可见的字段。模拟预览（本地记录） · [控制分段补丁](patches/xnu/hes-d243-ep0.patch)
+解码须将 CD 放在首位，以区分旧版 6 和 7。模拟示例为 `python3.14 hes/scripts/live243.py CD 4CD01 5CD01 62008 70006 IRQ1235`。仅录入完整可见的字段。[模拟预览](../private/d243-work/CD/preview.png) · [控制分段补丁](patches/xnu/hes-d243-ep0.patch)
 
-CD 镜像（本地记录） 已通过主机回归（本地记录）、原厂及链接回放（本地记录）、内核比对与 SHA-256（本地记录） 校验。
+[CD 镜像](../private/d243-work/CD/hes-w00-d243-cd-debug-v4.img) 已通过[主机回归](../private/d243-work/CD/verify-cd.log)、[原厂及链接回放](../private/d243-work/CD/replay.log)、内核比对与 [SHA-256](../private/d243-work/CD/SHA256SUMS) 校验。
 
 ### CD 实测 · 控制传输数据段已返回，未看到返回后快照
 
@@ -497,11 +497,11 @@ CD 镜像（本地记录） 已通过主机回归（本地记录）、原厂及�
 
 沿 startEp0Out +5D4 继续追踪，getTRBPhysAddr +6C 在相对锚点 -1CCB8 另行调用 genIOVMSegments，获取 TRB 本身的地址。该调用不同于数据分段 -1CB18 和事件缓冲区 +778。链接指令模拟 4 组结果表明，若此处返回错误，会在准备命令参数前选择地址零。当前无证据表明实机发生了该错误。下一步优先观察此调用是否完成、地址是否有效，以及 EP0 OUT 命令前后的活动位。避免仅凭分段长度调整命令或映射策略。
 
-标题读数（本地记录） · 二维码（本地记录） · 地址查询回放（本地记录） · USB（本地记录） · 恢复（本地记录） · 复查（本地记录）
+[标题读数](../private/d243-work/cd-trial-tjit___b/live.json) · [二维码](../private/d243-work/cd-trial-tjit___b/photo.json) · [地址查询回放](../private/d243-work/cd-trial-tjit___b/lookup.log) · [USB](../private/d243-work/cd-trial-tjit___b/usb.jsonl) · [恢复](../private/d243-work/cd-trial-tjit___b/counter.jsonl) · [复查](../private/d243-work/cd-trial-tjit___b/recheck.json)
 
 ### CE · 首次 EP0 OUT 的描述符与命令
 
-原厂与链接回放（本地记录）中，原厂 Usbfn EFI 在控制器停止且队列空时提交 0406，运行时提交 0506。当前 XDCI 的 SETUP 路径预期写 0406。CE 保持原命令和参数，只在第一次 startEp0Out 调用期间观察。已验证原驱动虚表转发、28 条 EP0 分支以及描述符地址查询的 4 种模拟结果。主机验证（本地记录）包含成功、忙及超时的模拟测试。镜像校验（本地记录） · 模拟画面（本地记录）
+[原厂与链接回放](../private/d243-work/CE/replay.log)中，原厂 Usbfn EFI 在控制器停止且队列空时提交 0406，运行时提交 0506。当前 XDCI 的 SETUP 路径预期写 0406。CE 保持原命令和参数，只在第一次 startEp0Out 调用期间观察。已验证原驱动虚表转发、28 条 EP0 分支以及描述符地址查询的 4 种模拟结果。[主机验证](../private/d243-work/CE/verify-ce.log)包含成功、忙及超时的模拟测试。[镜像校验](../private/d243-work/CE/SHA256SUMS) · [模拟画面](../private/d243-work/CE/preview.png)
 
 - 4CE01 表示进入首次 EP0 OUT，5CE01 表示命中 getTRBPhysAddr 的分段查询。6 的结果字中，8000 表示错误，4000 表示指针或段数异常，2000 表示单段成功。成功时 1000 表示地址非零，0800 表示未对齐到 16 字节，低 11 位为长度，上限 2047 字节。
 - D 表示进入 EP0 STARTTRANSFER，低六位依次记录等待、IOC、地址非零、未对齐、param 非零和 extra 非零。E 记录原 writeReg 返回后的写入参数低 16 位。它不能证明硬件已执行命令。F0000 表示原命令调用返回成功，错误时保存返回码低 15 位并置最高位。
@@ -515,7 +515,7 @@ CD 镜像（本地记录） 已通过主机回归（本地记录）、原厂及�
 
 链接回放已核对 sendEndpointCommand 的指令。EP0 的命令 6 先在 +B8 读取 080C，+BC 检查第 10 位，若忙则走 +3B0。否则依次在 +EC、+130、+174 调用 writeReg 写 0808、0804、0800，随后在 +1F8 写 080C。下一步先区分预读返回与三次参数写入，再判断是否需要排查等待路径。原厂 0406 与 0506 的区别依赖控制器运行状态，现有证据不足以支持直接改命令。
 
-标题（本地记录） · 二维码（本地记录） · USB（本地记录） · 计数（本地记录） · 复查（本地记录） · 指令回放（本地记录）
+[标题](../private/d243-work/ce-trial-3dh8bl0p/live.json) · [二维码](../private/d243-work/ce-trial-3dh8bl0p/photo.json) · [USB](../private/d243-work/ce-trial-3dh8bl0p/usb.jsonl) · [计数](../private/d243-work/ce-trial-3dh8bl0p/counter.jsonl) · [复查](../private/d243-work/ce-trial-3dh8bl0p/recheck.json) · [指令回放](../private/d243-work/ce-trial-3dh8bl0p/linked.log)
 
 ### CF · 预读和参数写入
 
@@ -523,7 +523,7 @@ CD 镜像（本地记录） 已通过主机回归（本地记录）、原厂及�
 
 CF 保留当前驱动顺序。D、E、F 延用 CE。4 记录首个 080C 预读返回值低 16 位，5CF04、6CF05、7CF06 分别表示 0808、0804、0800 的 writeReg 按顺序返回。E 只有在前三次写入均匹配后才记入。标记使用软件调用窗口，无法排除并发，屏幕更新带有屏障，可能影响时序。未额外读取命令寄存器。
 
-原厂与链接回放（本地记录） · 模拟画面（本地记录） · 主机测试（本地记录） · 镜像校验（本地记录）
+[原厂与链接回放](../private/d243-work/CF/replay.log) · [模拟画面](../private/d243-work/CF/preview.png) · [主机测试](../private/d243-work/CF/verify-cf.log) · [镜像校验](../private/d243-work/CF/SHA256SUMS)
 
 ### CF 实测 · 三次参数写入均返回
 
@@ -531,7 +531,7 @@ boot_a 写入一次，重启命令一次。0.419 秒断开，113.606 秒重新�
 
 二维码与 CE 相同。D8005 和 40002 显示进入 STARTTRANSFER，命令寄存器预读低 16 位 0002，活动位为零。5CF04、6CF05、7CF06 表示三个参数写入函数依次返回。E、F 仅见标签。此帧未证明 080C 的写入是否发出，也不能判定调用超时。下一步应在 080C 写入前单独记录入口，并区分原写入返回与后续首次轮询。注意 7 的绘制后还有 dsb sy，不能排除观测自身对时序的影响。
 
-标题（本地记录） · 二维码（本地记录） · USB（本地记录） · 计数（本地记录） · 复查（本地记录）
+[标题](../private/d243-work/cf-trial-WKousNHO/live.json) · [二维码](../private/d243-work/cf-trial-WKousNHO/photo.json) · [USB](../private/d243-work/cf-trial-WKousNHO/usb.jsonl) · [计数](../private/d243-work/cf-trial-WKousNHO/counter.jsonl) · [复查](../private/d243-work/cf-trial-WKousNHO/recheck.json)
 
 ### D0 · 命令写入与首次轮询
 
@@ -539,7 +539,7 @@ boot_a 写入一次，重启命令一次。0.419 秒断开，113.606 秒重新�
 
 D0 保留 4 的预读值、D 的入口参数、E 的命令写入返回和 F 的调用结果。5 显示调用原 writeReg 之前的命令值，6D006 表示将调用首次轮询 readReg，7 为首次轮询返回的低 16 位。轮询开始时活动位为 1 不能单独证明超时。D0 不再逐次显示参数寄存器写入，未增加寄存器读取。屏幕更新仍可能影响时序。
 
-模拟画面（本地记录） · 回放（本地记录） · 主机测试（本地记录）
+[模拟画面](../private/d243-work/D0/preview.png) · [回放](../private/d243-work/D0/replay.log) · [主机测试](../private/d243-work/D0/verify-d0.log)
 
 ### D0 实测 · 到达命令写入前
 
@@ -547,15 +547,15 @@ D0 保留 4 的预读值、D 的入口参数、E 的命令写入返回和 F 的�
 
 二维码与 CF 相同，D8005、40002、50406 可见。预读活动位为零，准备写入 0406。链接的 writeReg 包装函数在 +5C 调用屏幕标记 5，在 +88 调用原写入函数，+90 检查窗口状态，匹配后在 +C4 跳转到标记 E。E、6、7、F 未见数字。标记 5 绘制后的 DSB SY、原写入及返回后的状态检查仍无法相互区分，不能断言硬件卡死或轮询超时。USB 驱动的进度也不能单独解释固件为何重启。
 
-标题（本地记录） · 二维码（本地记录） · USB（本地记录） · 计数（本地记录） · 复查（本地记录）
+[标题](../private/d243-work/d0-trial-WrrFyqbE/live.json) · [二维码](../private/d243-work/d0-trial-WrrFyqbE/photo.json) · [USB](../private/d243-work/d0-trial-WrrFyqbE/usb.jsonl) · [计数](../private/d243-work/d0-trial-WrrFyqbE/counter.jsonl) · [复查](../private/d243-work/d0-trial-WrrFyqbE/recheck.json)
 
 ### D1 · USB 发布未返回时的 Fastboot 倒计时
 
-对比 C4、C5、CF、D0 已链接内核（本地记录），均包含 USB 发布调用与重启路径。C4 有用户确认的倒计时和自动返回，但没有金色字段照片，无法证明与 D0 经过同一分支。D0 的 P35C2、S0BFF 表明子驱动启动和首次复位返回。24 表示即将休眠 900 毫秒，照片中没见到醒来标记 1C、发布返回 0F 或倒计时 11。仅凭照片不能区分线程阻塞、内核停止和画面未更新。
+[对比 C4、C5、CF、D0 已链接内核](../private/d243-work/D1/compare.log)，均包含 USB 发布调用与重启路径。C4 有用户确认的倒计时和自动返回，但没有金色字段照片，无法证明与 D0 经过同一分支。D0 的 P35C2、S0BFF 表明子驱动启动和首次复位返回。24 表示即将休眠 900 毫秒，照片中没见到醒来标记 1C、发布返回 0F 或倒计时 11。仅凭照片不能区分线程阻塞、内核停止和画面未更新。
 
 D1 不改变 D0 的 USB 命令。发布前创建独立线程，等待 5 秒。发布及时返回则正常路径独占重启流程。若备用线程先取得执行权，它独立运行 Reason146 的 15 秒倒计时，电源键取消、所有权检查和写后验证均保留。两条路径至多一条执行，无第二次尝试。备用倒计时在二维码右侧显示 F15 至 F01，E 加两位数表示 Reason146 状态。E16 代表重启原因校验通过，E17 表示复位请求返回。若线程创建失败则仍走原路径。若调度停止、系统过早复位或整机卡死，备用线程也可能来不及运行。
 
-原厂与驱动回放（本地记录） · 主机验证（本地记录）
+[原厂与驱动回放](../private/d243-work/D1/replay.log) · [主机验证](../private/d243-work/D1/verify-d1.log)
 
 ### D1 实测 · 仍然卡住后重启
 
@@ -563,7 +563,7 @@ D1 不改变 D0 的 USB 命令。发布前创建独立线程，等待 5 秒。�
 
 照片二维码与 D0 相同，依然可见 D8005、40002、50406，未见 E、6、7、F 的数值或二维码旁的备用倒计时。无法从单张照片确认备用线程是否已获调度、是否活过五秒或是否已执行重启。保留命令前的屏幕采样仍可能改变时序。下一步可先做不提交首次 STARTTRANSFER 的诊断对照，观察系统是否能过 900 毫秒唤醒点并正常倒计时。该对照不能用于实际通信。
 
-标题（本地记录） · 二维码（本地记录） · USB（本地记录） · 计数（本地记录） · 复查（本地记录）
+[标题](../private/d243-work/d1-trial-zcQLfO1f/live.json) · [二维码](../private/d243-work/d1-trial-zcQLfO1f/photo.json) · [USB](../private/d243-work/d1-trial-zcQLfO1f/usb.jsonl) · [计数](../private/d243-work/d1-trial-zcQLfO1f/counter.jsonl) · [复查](../private/d243-work/d1-trial-zcQLfO1f/recheck.json)
 
 ### D2 · 首次 EP0 OUT 启动传输的对照实验
 
@@ -573,7 +573,7 @@ D1 不改变 D0 的 USB 命令。发布前创建独立线程，等待 5 秒。�
 - 6D203 表示再次进入原生 EP0 OUT STARTTRANSFER。7 为此次预读，E 为写入返回，F 为原生调用结果。重复调用不再拦截。标记位置不表示时间顺序。
 - 重点对照 1C、0F 和 11 是否出现，及主机是否重新识别 Fastboot。此版本仅做故障定位，无法用于正常通讯。
 
-原厂与驱动回放（本地记录） · 主机验证（本地记录）
+[原厂与驱动回放](../private/d243-work/D2/replay.log) · [主机验证](../private/d243-work/D2/verify-d2.log)
 
 D2 第一次只读预检时，原端口上同一序列号可见，KBL 调试接口的 help 正常，但 Fastboot 的 product、current-slot、slot-retry-count:a、is-userspace 查询均返回 unknown command。脚本在写入前退出。没有用 D1 的旧读数代替实测。
 
@@ -585,7 +585,7 @@ D2 第一次只读预检时，原端口上同一序列号可见，KBL 调试接�
 
 核对已链接的 IOUSBDeviceController::powerStateDidChangeTo，device 等于 this 时才进入 IOCommandGate::runActionBlock。25 仅记录非零电源级别，未区分设备身份、回调返回或独立线程的唤醒。下一步先区分这些情况，不能直接断定命令门死锁。
 
-实测字段（本地记录） · 指令验证（本地记录） · USB（本地记录） · 计数复查（本地记录）
+[实测字段](../private/d243-work/d2-trial-nEEXKZW6/live.json) · [指令验证](../private/d243-work/d2-trial-nEEXKZW6/linked.log) · [USB](../private/d243-work/d2-trial-nEEXKZW6/usb.jsonl) · [计数复查](../private/d243-work/d2-trial-nEEXKZW6/recheck.json)
 
 ### D3 · 电源回调与备用线程
 
@@ -595,7 +595,7 @@ D2 第一次只读预检时，原端口上同一序列号可见，KBL 调试接�
 - S1 表示备用线程开始运行，S2 表示创建失败。A1、B1、C1 分别表示线程已从累计请求时长 100、1000、5000 毫秒的休眠中醒来，实际时间还包含调度和绘制开销。F1 表示拿到倒计时执行权。右侧保留原来的 F15 至 F01。
 - 对应解码示例为 D3 4D201 5D202 SIDEP1E1S1A1。原生回调只在设备为自身时进入 IOCommandGate。非零电源级别在回调块 +50 跳过 +80 处的间接调用。入口没有返回标记时，也可能是系统整体停顿，不能直接判断为命令门死锁。
 
-原厂和驱动回放（本地记录） · 主机验证（本地记录）
+[原厂和驱动回放](../private/d243-work/D3/replay.log) · [主机验证](../private/d243-work/D3/verify-d3.log)
 
 #### D3 实测
 
@@ -603,7 +603,7 @@ D2 第一次只读预检时，原端口上同一序列号可见，KBL 调试接�
 
 Mac 在 0.418 秒观察到断开，102.443 秒重新发现设备，103.209 秒确认 Fastboot。用户手动返回。期间没有采到其他枚举。A 槽已从 0 恢复到 7，保持 Fastboot。
 
-诊断字段（本地记录） · 二维码（本地记录） · USB 采样（本地记录） · 测试记录（本地记录） · 复查（本地记录）
+[诊断字段](../private/d243-work/d3-trial-CIOmBW6Q/live.json) · [二维码](../private/d243-work/d3-trial-CIOmBW6Q/photo.json) · [USB 采样](../private/d243-work/d3-trial-CIOmBW6Q/usb.jsonl) · [测试记录](../private/d243-work/d3-trial-CIOmBW6Q/trial.jsonl) · [复查](../private/d243-work/d3-trial-CIOmBW6Q/recheck.json)
 
 ### D4 · 错开电源请求与备用线程唤醒
 
@@ -617,7 +617,7 @@ D4 在 publish231 返回后、observe232 前加入 IOSleep(1400)。观察循环�
 - 若 15 缺失，需同时检查配置、资格与返回标记 16～18。若 B1 也缺失，优先检查发布早期和调度进展。
 - 若见 C1 F1，继续观察二维码右侧倒计时。只凭静态照片不能推断先后顺序。
 
-主机回放（本地记录） · 镜像验证（本地记录）
+[主机回放](../private/d243-work/D4/replay.log) · [镜像验证](../private/d243-work/D4/verify.log)
 
 #### D4 重写实测
 
@@ -625,7 +625,7 @@ D4 在 publish231 返回后、observe232 前加入 IOSleep(1400)。观察循环�
 
 D243 D4 照片的二维码解码结果与 D3 一致。左侧 P1 E1 S1 A1 B1。备用线程完成 100 和 900 ms 两次等待，不能由单帧确定 B1 与主动请求的顺序。未见观察线程的 1C、备用线程的 C1 或 F1。不能据此断言 900 ms 休眠本身有问题。Mac 采样在第 0.416 秒断开，113.018 秒重连，113.867 秒确认 Fastboot。中途未采到其他 USB 枚举。A 槽从 0 自动恢复到 7。
 
-重写记录（本地记录） · 现场标记（本地记录） · 主机采样（本地记录） · 复查（本地记录）
+[重写记录](../private/d243-work/d4-retry-sRVd12tF/trial.jsonl) · [现场标记](../private/d243-work/d4-retry-sRVd12tF/live.json) · [主机采样](../private/d243-work/d4-retry-sRVd12tF/usb.jsonl) · [复查](../private/d243-work/d4-retry-sRVd12tF/recheck.json)
 
 ### D5 · 保持 D4 的时序，省略主动电源请求
 
@@ -635,7 +635,7 @@ D4 拍到 B1，证明备用线程可以完成第二次休眠，照片不能确�
 - 对比 P1、E1、1C、0F、11 和二维码右侧倒计时。若没有主动请求也发生回调，需单独查找其发起路径。
 - 自动返回仅验证返回路径。未观察到测试系统的枚举和控制传输前，不能据此认定 USB 已能通讯。
 
-原厂与驱动模拟（本地记录） · 请求条件测试（本地记录）
+[原厂与驱动模拟](../private/d243-work/D5/replay.log) · [请求条件测试](../private/d243-work/D5/xdci.log)
 
 #### D5 实测 · 用户确认自动返回 Fastboot
 
@@ -645,7 +645,7 @@ D4 拍到 B1，证明备用线程可以完成第二次休眠，照片不能确�
 
 D4 的主动请求已返回成功，D5 省略该请求后能自动返回。当前优先排查请求触发的后续异步工作。一次对照不能确认具体故障函数，也不能说明 USB 已可通讯。
 
-二维码（本地记录） · 现场标记（本地记录） · 主机采样（本地记录） · 复查（本地记录）
+[二维码](../private/d243-work/d5-trial-T2JtmPaH/photo.json) · [现场标记](../private/d243-work/d5-trial-T2JtmPaH/live.json) · [主机采样](../private/d243-work/d5-trial-T2JtmPaH/usb.jsonl) · [复查](../private/d243-work/d5-trial-T2JtmPaH/recheck.json)
 
 ### D6 · 恢复主动请求和原生 EP0 传输
 
@@ -655,13 +655,13 @@ D5 可自动返回，控制器保持停机。D4 的首次 EP0 请求带有模拟
 
 D6 同时改变了请求、首次命令及绘制时机，只评估原生路径能否前进，不将结果归因于单一改动。若反复启动，以 D5 作自动返回的已验证对照。
 
-原厂回放与模拟（本地记录） · 链接检查（本地记录）
+[原厂回放与模拟](../private/d243-work/D6/replay.log) · [链接检查](../private/d243-work/D6/linked.log)
 
 #### D6 首次实测 · 启动前检查拒绝交接
 
 预读 super 返回 unknown command，boot_a 发送与写入均 OKAY，照片确认 D243 D6。用户确认全程未按键，73.239 秒确认 Fastboot，重试次数写入前 6，写后 7，返回 6。二维码 A5070085、BE000110，两个样本相同，EP0 OUT 命令忙且继承事件地址非零。未执行地址清理或原生驱动启动。不能据此评价首次传输。启动前仅 Fastboot，D4 重写及 D5 启动前是双接口。
 
-照片解码（本地记录） · USB 记录（本地记录）
+[照片解码](../private/d243-work/d6-trial-UATjjxDS/photo.json) · [USB 记录](../private/d243-work/d6-trial-UATjjxDS/usb.jsonl)
 
 #### D6 双接口复测 · 首次 EP0 OUT 入口后未见返回
 
@@ -669,7 +669,7 @@ D6 同时改变了请求、首次命令及绘制时机，只评估原生路径�
 
 二维码与 D4 重写轮相同，为发布前快照。现场 15、16、19、D8005、IRQ1235、S1 A1 B1 可见。首次 makeUsable 已成功返回，首次非零电源回调已进入。EP0 OUT 进入等待式 STARTTRANSFER 包装，未见 F 数值、5D605、1A、P1 或 E1。D6 仅在调用返回后绘制 4、E、7，所以当前证据不能区分命令写入、轮询或其他等待。未采到测试系统 USB 枚举。两次 D6 进入不同路径，尚不能证明只由启动前接口差异导致。
 
-现场标记（本地记录） · 二维码（本地记录） · 主机采样（本地记录） · 槽位复查（本地记录）
+[现场标记](../private/d243-work/d6-dual-6R965vib/live.json) · [二维码](../private/d243-work/d6-dual-6R965vib/photo.json) · [主机采样](../private/d243-work/d6-dual-6R965vib/usb.jsonl) · [槽位复查](../private/d243-work/d6-dual-6R965vib/recheck.json)
 
 ### D7 · EP0 实时进度和提交前状态
 
@@ -679,7 +679,7 @@ D6 同时改变了请求、首次命令及绘制时机，只评估原生路径�
 
 模拟解码可用 python3.14 hes/scripts/live243.py D7 6801A D8005 BARSCCCG?，五位分别用 C、G、? 表示青色、金色、未见。原厂 EFI 运行且队列为空时用 0506，停机时用 0406，测试目标是先确认提交前条件。本次没有替换命令值、等待策略或 PHY 配置。
 
-离线回放（本地记录） · 主机验证（本地记录）
+[离线回放](../private/d243-work/D7/replay.log) · [主机验证](../private/d243-work/D7/verify.log)
 
 #### D7 实测 · 写入函数已返回，尚未观察到首次轮询返回
 
@@ -689,7 +689,7 @@ D6 同时改变了请求、首次命令及绘制时机，只评估原生路径�
 
 据链接指令回放，D7 这组参数对应 0406 并同步等待。原厂 EFI 在运行且队列为空的模拟路径提交 0506，不在该函数内同步等待。队列状态和后续事件处理仍需对照，不能单独认定命令位差异是原因。
 
-现场标记（本地记录） · 二维码（本地记录） · USB 采样（本地记录） · 计数复查（本地记录）
+[现场标记](../private/d243-work/d7-trial-X6v7Qtya/live.json) · [二维码](../private/d243-work/d7-trial-X6v7Qtya/photo.json) · [USB 采样](../private/d243-work/d7-trial-X6v7Qtya/usb.jsonl) · [计数复查](../private/d243-work/d7-trial-X6v7Qtya/recheck.json)
 
 ## D8 首次 EP0 OUT 的命令完成事件
 
@@ -697,7 +697,7 @@ D6 同时改变了请求、首次命令及绘制时机，只评估原生路径�
 
 D8007 表示已请求 IOC，D8005 表示未开启。仅凭请求值无法确认写入或命令完成。需分别看写返回、轮询、E 和 F 读数及主机枚举。
 
-链接测试（本地记录） · 离线回放（本地记录） · 镜像摘要（本地记录）
+[链接测试](../private/d243-work/D8/linked.log) · [离线回放](../private/d243-work/D8/replay.log) · [镜像摘要](../private/d243-work/D8/SHA256SUMS)
 
 ### D8 实测与纠正
 
@@ -707,7 +707,7 @@ D8007 表示已请求 IOC，D8005 表示未开启。仅凭请求值无法确认�
 
 D9 源码已撤销强制 IOC，保留原生等待。补测了实际链接入口四种标志组合。后续应先离线核对原厂上层等待与资源编号读取的顺序，避免仅改变调用标志再上机。D9 尚未构建或刷入。
 
-现场（本地记录） · 入口回放（本地记录） · 复查（本地记录）
+[现场](../private/d243-work/d8-trial-N1MBROPj/live.json) · [入口回放](../private/d243-work/d8-trial-N1MBROPj/gate.log) · [复查](../private/d243-work/d8-trial-N1MBROPj/recheck.json)
 
 ### D9 离线对照：运行中启动 EP0 OUT
 
@@ -724,7 +724,7 @@ D9 源码已撤销强制 IOC，保留原生等待。补测了实际链接入口�
 
 结论：不能用关闭同步等待来直接复现原厂处理。D7 第三条部分可见，只说明写函数已返回并开始画条。D8 在入口拒绝。两次均不足以判断控制器忙位是否长期置位。下一轮应先区分写后绘制、屏障及首次轮询读取，保持原生参数。
 
-[原厂回放脚本](scripts/test-stock-order243.py) · [链接回放脚本](scripts/test-xdci-start243.py) · 十组离线测试（本地记录）
+[原厂回放脚本](scripts/test-stock-order243.py) · [链接回放脚本](scripts/test-xdci-start243.py) · [十组离线测试](../private/d243-work/D9/replay.log)
 
 ### D9 首次轮询读回标记
 
@@ -748,7 +748,7 @@ D9 源码已撤销强制 IOC，保留原生等待。补测了实际链接入口�
 
 第三条按设计位于面板 x=1200..1279、y=1654..1665，字节偏移 0x9171c0..0x926a7f，落在 1440×2304×4 的范围内。显示测试验证了内存中的完整矩形，尚未证明实机刷新或映射异常。D7 与 D9 第三条位置相同但触发时机不同。后续可将忙位编码到第三条本身，避免依赖第四条可见性。
 
-链接核对（本地记录） · 现场（本地记录） · 二维码（本地记录） · USB 采样（本地记录） · 复查（本地记录）
+[链接核对](../private/d243-work/D9/d9-linked.log) · [现场](../private/d243-work/d9-trial-almBXOvN/live.json) · [二维码](../private/d243-work/d9-trial-almBXOvN/photo.json) · [USB 采样](../private/d243-work/d9-trial-almBXOvN/usb.jsonl) · [复查](../private/d243-work/d9-trial-almBXOvN/recheck.json)
 
 ### DB 双码诊断
 
@@ -760,7 +760,7 @@ DA 仅做离线验证。DB 延用原生 0406 等待路径，第三条直接显�
 
 解码使用 `uv run --with pillow --with zxing-cpp python hes/scripts/read154.py --image PHOTO`。右码字段见 live_db.fields，只有右码时标注 snapshot_missing。只有左码时保持旧格式。
 
-双码验证（本地记录） · 链接检查（本地记录） · 主机验证（本地记录）
+[双码验证](../private/d243-work/DB/qr.log) · [链接检查](../private/d243-work/DB/linked.log) · [主机验证](../private/d243-work/DB/verify.log)
 
 ### DB 实测
 
@@ -770,7 +770,7 @@ boot_a 写入一次，重启一次，0.410 秒断开。用户确认三条、手�
 
 下一步优先将首次读取的忙位同时编码为位置差异，避免依赖细线颜色。保留二维码与屏幕标记的采样时差。
 
-双码原始解码（本地记录） · 屏幕标记（本地记录） · USB 记录（本地记录） · 槽位复查（本地记录）
+[双码原始解码](../private/d243-work/db-trial-0xWZda1o/photo.json) · [屏幕标记](../private/d243-work/db-trial-0xWZda1o/visible.json) · [USB 记录](../private/d243-work/db-trial-0xWZda1o/usb.jsonl) · [槽位复查](../private/d243-work/db-trial-0xWZda1o/recheck.json)
 
 ### DC 首次轮询的横线位置
 
@@ -778,7 +778,7 @@ boot_a 写入一次，重启一次，0.410 秒断开。用户确认三条、手�
 
 解码脚本以右码的四角为基准，独立输出 live_dc 和 dc_stripe。取前两条与第三条两个候选位置的亮点数，每行 28 点。参考线不足、裁剪、缺线、两个位置都有亮线均返回 unknown。已测试两像素细线及上述缺失和冲突情况。旧版 DB 不按新位置解释。
 
-主机双码测试（本地记录） · 链接检查（本地记录） · 离线回放（本地记录）
+[主机双码测试](../private/d243-work/DC/qr.log) · [链接检查](../private/d243-work/DC/linked.log) · [离线回放](../private/d243-work/DC/replay.log)
 
 ### DC 实测
 
@@ -788,7 +788,7 @@ boot_a 写入一次，重启一次，0.410 秒断开。用户确认三条、手�
 
 链接指令 readReg +AC 从返回值提取位 10，+B8 调用第三条绘制。若位 10 为零，返回后走 +D0，尝试以原子操作将观察状态 6 改为 7，成功则 +F0 画第四条。两条可以出自同一次读取。未见第四条不能证明等待超时，也无法区分绘制中断、状态转换或显示刷新问题。下一轮宜移除读回调中的逐像素循环，独立记录返回及命令状态。
 
-双码和横线（本地记录） · 屏幕读数（本地记录） · USB 记录（本地记录） · 槽位复查（本地记录）
+[双码和横线](../private/d243-work/dc-trial-o2H5kdkA/photo.json) · [屏幕读数](../private/d243-work/dc-trial-o2H5kdkA/visible.json) · [USB 记录](../private/d243-work/dc-trial-o2H5kdkA/usb.jsonl) · [槽位复查](../private/d243-work/dc-trial-o2H5kdkA/recheck.json)
 
 ### DD 原生返回后再绘制
 
@@ -796,7 +796,7 @@ boot_a 写入一次，重启一次，0.410 秒断开。用户确认三条、手�
 
 原生成功后，在首次 startEp0Out 返回前观察下一次已有的 DEPCMD0 读取，取位 16–22，不增加寄存器访问。后续 EP0 命令会关闭采样窗口。5D680 至 5D6FF 的低七位为采样编号，5D605 表示函数已返回但没有编号样本。该观察依赖调用顺序，未证明并发时读取者的身份。右码使用 HES2DD，沿用 DC 横线位置规则。
 
-链接检查（本地记录） · 模拟回放（本地记录）
+[链接检查](../private/d243-work/DD/linked.log) · [模拟回放](../private/d243-work/DD/replay.log)
 
 ### 原厂与 DD 链接代码的后续对照
 
@@ -821,7 +821,7 @@ XDCI 对 startEp0Out 和 stopEp0Out 的两个入口各回放 256 个字节值，
 
 这是从状态到返回值的映射，不能排除其他分支也返回相同错误。DD 镜像已校验，未写入平板。优先观察 F 和 5，再判断是否已进入事件处理阶段。
 
-原厂实验（本地记录） · XDCI 实验（本地记录） · DD 校验（本地记录）
+[原厂实验](../private/d243-work/DD/order.log) · [XDCI 实验](../private/d243-work/DD/linked.log) · [DD 校验](../private/d243-work/DD/verify.log)
 
 ### DD 实测
 
@@ -833,7 +833,7 @@ XDCI 对 startEp0Out 和 stopEp0Out 的两个入口各回放 256 个字节值，
 
 下一项对照建议保留原生时序，用独立的内存记录分别标识首次、复读、状态读取及命令返回。显示任务无法刷新时应将数据标为缺失，避免把缺失读作 0。
 
-双码与亮点数（本地记录） · 屏幕转录（本地记录） · USB 记录（本地记录） · 复查（本地记录）
+[双码与亮点数](../private/d243-work/dd-trial-BBlXaemu/photo.json) · [屏幕转录](../private/d243-work/dd-trial-BBlXaemu/visible.json) · [USB 记录](../private/d243-work/dd-trial-BBlXaemu/usb.jsonl) · [复查](../private/d243-work/dd-trial-BBlXaemu/recheck.json)
 
 ### DE 首次空闲后的复读
 
@@ -841,11 +841,11 @@ XDCI 对 startEp0Out 和 stopEp0Out 的两个入口各回放 256 个字节值，
 
 DE 不新增控制器读取。右码标记 HES2DE。在 EP0 预读后用第 8 个字替换原有 01–20 标记，记录预读、写返回、最多四次写后读取的有效位、忙位及状态码、命令返回和错误。解码字段为 live_de.ep0_trace。缺失的样本解码为 null。未采到 trace 时保留原进度标记。采样按观察到的读取顺序排列，不鉴别并发读取者。B1 后后台检查从 40 轮每轮休眠 100 ms 改为 400 轮每轮休眠 10 ms，仅在数据变化时重画，调度和绘图均可能增加实际用时。
 
-原厂回放（本地记录） · 链接回放（本地记录）
+[原厂回放](../private/d243-work/DE/stock.log) · [链接回放](../private/d243-work/DE/linked.log)
 
 ### DE 实测后暂停 USB
 
-双码记录（本地记录） 右码最后可见 S1 A1 B1，无 ep0_trace。用户确认后续画面无变化，手动返回 Fastboot。不能据此判定最后一次寄存器访问是否完成。恢复后复核（本地记录） A 槽剩 7 次，boot_a 保留 DE。后续先离线推进触控。
+[双码记录](../private/d243-work/de-trial-FuEj3AnA/photo.json) 右码最后可见 S1 A1 B1，无 ep0_trace。用户确认后续画面无变化，手动返回 Fastboot。不能据此判定最后一次寄存器访问是否完成。[恢复后复核](../private/d243-work/de-trial-FuEj3AnA/final.json) A 槽剩 7 次，boot_a 保留 DE。后续先离线推进触控。
 
 ### DF · 2026-12-17
 
@@ -881,7 +881,7 @@ E2 源码在首次 EP0 OUT 提交前遇到无路由、故障或不确定读数�
 
 ### daily2 源码对照与移植
 
-本地 参考目录（本地记录） 保留原路径和许可，199 个文件，5,209,350 字节，按原包 SHA256SUMS 逐个核对。项目 7cccfbccbc247792548d4c80029a60c93fdcc89d，内核 81aaf44bf54aca738868d7b859eb66b18802861b。目录仅作参考，未加入内核链接。三份 ylp181h UFS 文件与已有 private/ylp181cf 逐字节相同，沿用原件。
+本地 [参考目录](../private/ylp-daily2/) 保留原路径和许可，199 个文件，5,209,350 字节，按原包 SHA256SUMS 逐个核对。项目 7cccfbccbc247792548d4c80029a60c93fdcc89d，内核 81aaf44bf54aca738868d7b859eb66b18802861b。目录仅作参考，未加入内核链接。三份 ylp181h UFS 文件与已有 private/ylp181cf 逐字节相同，沿用原件。
 
 - kaanapali.dtsi 的 usb@a600000 使用 apps_smmu SID 0x40，掩码 0。HES 的 private/running.dts 第 34576 行也是 0x40/0，属性位于 dwc3 子节点。YLP 限定 HS peripheral，HES 支持 OTG 和 SuperSpeed Plus。不能直接替换设备树。
 - Linux drivers/usb/dwc3/core.c 第 525 行及 gadget.c 第 4919 行使用同一 sysdev 的 coherent DMA 分配。ep0.c 第 77 行使用 DMA 地址拆分命令参数。Linux 依赖 IOMMU 框架分配域，不能从 DTS 得出固定 CB3 所有权。arm-smmu.c 的 ylp_map_frame 是显示映射，不能给 USB 套用。
@@ -942,7 +942,7 @@ daily2 drivers/usb/dwc3/ep0.c 第 1131–1136 行明确允许 EP0 OUT 资源号 
 
 private/hes-d243/hes-w00-d243-debug-v4.img，40902656 字节，SHA-256 887b2b55a9d7eb209a7ff0496fe3f9496fcf6e8c1494e594616ee04c9d5ea7ce。E5 回退件 private/d243-work/E5-7b01fbc7.img。
 
-配置后最多再轮询 80000 次，空闲每次 50 微秒。Mac 在重启前启动 python3 -B hes/scripts/watch190.py --serial ${ANDROID_SERIAL} --e6 --seconds 110，限定同端口 1209:0001、接口 0 FF/00/00。临时编译 IOKit 只读程序，间隔 100 ms 读取五份 96 字节快照，检查 HES243 前缀、E6000243 标记、CRC32、序号和轮询计数。包括启动帧状态、交接阶段、驱动加载位、CB3、DSTS、传输命令、设备地址与配置。没有开放任意内存读取或系统控制。这是限时状态快照，不含完整控制台日志。B 左为已完成回传次数，E60651 表示至少完成一次，E60650 仅配置成功。镜像校验和五次模拟控制传输通过，实际 Mac 读取待测。
+配置后最多再轮询 80000 次，空闲每次 50 微秒。Mac 在重启前启动 python3 -B hes/scripts/watch190.py --serial AKDPBB6B17000023 --e6 --seconds 110，限定同端口 1209:0001、接口 0 FF/00/00。临时编译 IOKit 只读程序，间隔 100 ms 读取五份 96 字节快照，检查 HES243 前缀、E6000243 标记、CRC32、序号和轮询计数。包括启动帧状态、交接阶段、驱动加载位、CB3、DSTS、传输命令、设备地址与配置。没有开放任意内存读取或系统控制。这是限时状态快照，不含完整控制台日志。B 左为已完成回传次数，E60651 表示至少完成一次，E60650 仅配置成功。镜像校验和五次模拟控制传输通过，实际 Mac 读取待测。
 
 ### E6 实机连续回传成功
 
@@ -952,7 +952,7 @@ private/hes-d243/hes-w00-d243-debug-v4.img，40902656 字节，SHA-256 887b2b55a
 
 已核实 D8 候选 private/ufs-active.leGfqd/D8.img 的 SHA-256 为 c3d72a6472f4301500c6a82f91373cc6d1651399573b0fd26d1451779d28330b。尚未刷入。D8 的 hes/display/batch.inc 第 79–92 行要求槽 3 为 0x40/0x20003、USB 匹配数为零且仅有两个有效流。E6 运行时使用 0x80000040/3，会触发读盘保护，hesReadPages 将错误锁存到 storageFail。因此本轮保持 D8 原有路由，禁止直接并行启动 E6。如需回传，应在读盘前完成 USB 撤销，或设计双方共同持有的映射并在整个读盘期间核对。D8 的 P 为含预读的累计页数与最近 LBA，E 为 PID 1 调用数、fcntl 子命令和空闲秒数。达到 1900 次后面板停止更新，不代表桌面已启动。
 
-D8 实机已刷入 c3d72a64，目标 ${ANDROID_SERIAL} 当前槽 a。fetch super 不支持，boot_a 发送、写入、重启均 OKAY。Mac 第 0.66 秒观察到端口断开。未启用 E6，需以实拍判断 launchd、登录界面和桌面状态。
+D8 实机已刷入 c3d72a64，目标 AKDPBB6B17000023 当前槽 a。fetch super 不支持，boot_a 发送、写入、重启均 OKAY。Mac 第 0.66 秒观察到端口断开。未启用 E6，需以实拍判断 launchd、登录界面和桌面状态。
 
 D8 首张照片 B=1/1、C=6/0，P=000043FD/03A671BE，E=00000036/00610000。根卷与缓存检查通过，第 54 次系统调用正在处理 F_ADDFILESIGS_RETURN，空闲 0 秒。180 秒端口观察未回 Fastboot。尚无桌面证据。
 
@@ -982,7 +982,7 @@ DC 在首条 panic 后追加第一次子进程 abort_with_payload 或 SIGABRT �
 
 参考 sqlsec/Snapdragon-Hackintosh b7eb8dd 的 0018、0019 补丁诊断思路。HES 保留签名校验和 UFS 只读限制，使用 256 条、每条 96 字节的内存队列。早期 PID 小于 128 的 exec、退出、挂载和 spawn，以及 mount/apfs 失败路径、部分中止调用栈、异常信号退出。队列竞争或覆盖会增加 dropped。DD 每条四段，DE 回报挂载与丢失计数，DA 回报进度，DB 优先回传 panic。非完整控制台日志。USB 实机高频读取稳定性待测。
 
-private/ufs-active.qVz1W0/hes-d121/hes-w00-d121-debug-v4.img SHA256 b9b0dd8d06ab99df31d9a8fbe5f14ed384e1f0e399f29c3b25b04f2e7673a9c5，已校验，未刷入。先在 Fastboot 核对序列号和槽位，启动 bash hes/scripts/record-boot.sh ${ANDROID_SERIAL} 1800。仅记录原端口，无刷写或重启。输出 private/boot-log.*/raw.jsonl、live.txt、events.txt、error.log。可随时 python3 -B hes/scripts/boot-events.py < raw.jsonl 恢复摘要。USB 断开期间无数据。离线测试 python3 -B hes/scripts/test-boot-events.py。
+private/ufs-active.qVz1W0/hes-d121/hes-w00-d121-debug-v4.img SHA256 b9b0dd8d06ab99df31d9a8fbe5f14ed384e1f0e399f29c3b25b04f2e7673a9c5，已校验，未刷入。先在 Fastboot 核对序列号和槽位，启动 bash hes/scripts/record-boot.sh AKDPBB6B17000023 1800。仅记录原端口，无刷写或重启。输出 private/boot-log.*/raw.jsonl、live.txt、events.txt、error.log。可随时 python3 -B hes/scripts/boot-events.py < raw.jsonl 恢复摘要。USB 断开期间无数据。离线测试 python3 -B hes/scripts/test-boot-events.py。
 
 ### DE、DF
 

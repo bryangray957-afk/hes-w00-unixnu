@@ -29,7 +29,20 @@ def libraries():
         0x39408288,0x39408688,0xb9802c08,0xb980280a)
     # SNS_CLIENT_RESP_V01 IDL: transport status, client id and service result.
     assert pb[0x9c221:0x9c22e]==bytes.fromhex('02 07 00 00 01 48 10 03 10 c4 11 02 1c')
-    assert struct.unpack_from('<I',pb,0x255568)[0]==130
+    # Protobuf ids are scoped to the source. A sensor's physical configuration
+    # is not a second SUID lookup even though the numeric id is the same.
+    for off,label,value in (
+        (0x254418,'SNS_STD_SENSOR_MSGID_SNS_STD_SENSOR_EVENT',1025),
+        (0x254430,'SNS_STD_SENSOR_MSGID_SNS_STD_SENSOR_PHYSICAL_CONFIG_EVENT',768),
+        (0x2555b8,'SNS_SUID_MSGID_SNS_SUID_EVENT',768),
+        (0x2554f8,'SNS_STD_MSGID_SNS_STD_ATTR_EVENT',128),
+        (0x255570,'SNS_STD_MSGID_SNS_STD_FLUSH_EVENT',129),
+        (0x255558,'SNS_STD_MSGID_SNS_STD_ERROR_EVENT',130),
+        (0x2555a0,'SNS_STD_MSGID_SNS_STD_RESAMPLER_CONFIG_EVENT',133),
+        (0x255618,'SNS_CLIENT_DELIVERY_WAKEUP',0),
+        (0x2553a8,'SNS_STD_CLIENT_PROCESSOR_APSS',1)):
+        start,n,actual=struct.unpack_from('<QQI',pb,off)
+        assert pb[start:start+n]==label.encode() and actual==value,label
     # .117 QcomAdapter::init sets 6 application lights, id 1000+ordinal,
     # type 10 and minimum update period 33 ms. No backlight IDs here.
     def imm(pc):

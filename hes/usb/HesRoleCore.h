@@ -16,9 +16,14 @@ struct RoleCore {
     static constexpr unsigned guctlSprs=1u<<17,gen1=1u<<10;
     uint32_t saved[9]{};
     unsigned g1Mask=0;
-    bool changed=false,hostMode=false,resetHost=false;
+    bool changed=false,hostMode=false,resetHost=false,hostAdmitted=false;
     unsigned failure=0;
     bool fail(unsigned n){if(!failure)failure=n;return false;}
+    enum HostFault : unsigned {
+        HostStartBusy=0x101,HostStartDirty,HostStartError,
+        HostResetCommand=0x111,HostResetReady,HostResetHalted,HostResetOwner,
+        HostResetError
+    };
     bool coreReady() const {
         return b.d && b.q && !b.lane.guard() && b.refsOn() &&
             (link.gcc[10]&0x80000001)==1 && (link.gcc[11]&0x80000001)==1 &&
@@ -37,7 +42,7 @@ struct RoleCore {
     bool wait(Page reg,unsigned mask,unsigned wanted,unsigned ms){
         for(unsigned i=0;i<=ms;i++){
             b.sync();
-            if(!coreReady())return false;
+            if(hostMode ? !isHost() : !coreReady())return false;
             unsigned v=*reg;
             if(v==~0u)return false;
             if((v&mask)==wanted)return true;
@@ -83,18 +88,67 @@ struct RoleCore {
         b.waitUs(20000);
         return (halted() && b.laneReady()) || fail(21);
     }
+    // During failed retirement the Apple service might still exist. Stop
+    // the owned schedule only. Do not reset, recycle its rings, or detach
+    // the context while a late callback could still be in that service.
+    bool suspendSchedule(){
+        if(!hostAdmitted || !op || !isHost())return false;
+        uint32_t cmd=op[0];
+        if(cmd==~0u || (cmd&2))return false;
+        if(cmd&1){op[0]=cmd&~1u;b.sync();}
+        return wait(op+1,1,1,100) && halted();
+    }
+    // After the DWC3 role reset the xHC must already be idle. Do not
+    // program USBCMD or consume a bootloader's outstanding command here.
+    // On 26C5035r AppleUSBXHCI's power-up path calls its own reset method.
+    bool initialHost(){
+        if(!op || !isHost() || !wait(op,2,0,500) || !wait(op+1,0x800,0,500))return fail(8);
+        for(unsigned pass=0;pass<2;pass++){
+            b.sync();
+            if(!halted())return fail(HostStartBusy);
+            if(op[1]&0x1004u)return fail(HostStartError); // HCE or HSE
+            // CRCR (allow initial RCS), DCBAAP and CONFIG.MaxSlotsEn.
+            // Never pass a running ring or old DMA root to a new driver.
+            if((op[6]&~1u) || op[7] || op[12] || op[13] || (op[14]&255u))
+                return fail(HostStartDirty);
+        }
+        // PRTCAPDIR alone is not ownership. A rejected initial snapshot
+        // must not stop or reset a foreign schedule during unwinding.
+        hostAdmitted=true;
+        return true;
+    }
+    // A reset can already be in progress after synchronous termination.
+    // Wait for that command without modifying USBCMD during HCRST/CNR.
+    // The millisecond delays here sleep in the USB role worker.
+    bool finishHostReset(){
+        b.waitUs(1000);
+        if(!isHost())return fail(HostResetOwner);
+        if(!wait(op,2,0,500))return fail(isHost()?HostResetCommand:HostResetOwner);
+        if(!wait(op+1,0x800u,0,500))return fail(isHost()?HostResetReady:HostResetOwner);
+        if(!wait(op+1,1,1,100) || !halted())return fail(isHost()?HostResetHalted:HostResetOwner);
+        if(op[1]&0x1004u)return fail(HostResetError);
+        resetHost=true;
+        return true;
+    }
     bool halt(){
         if(!hostMode)return halted();
-        if(!op || !isHost())return fail(9);
+        if(!hostAdmitted || !op || !isHost())return fail(9);
         if(resetHost && halted())return true;
         uint32_t cmd=op[0];
         if(cmd==~0u)return fail(10);
-        op[0]=cmd&~1u;b.sync();
-        if(!wait(op+1,1,1,100))return fail(11);
-        op[0]=(op[0]&~1u)|2u;b.sync();
-        if(!wait(op,2,0,500) || !wait(op+1,0x801,1,500) || !halted())return fail(12);
-        resetHost=true;
-        return true;
+        if(cmd&2)return finishHostReset();
+        if(op[1]&0x800u){
+            // CNR alone is not proof of an HCRST by the previous owner.
+            if(!wait(op+1,0x800u,0,500))return fail(isHost()?HostResetReady:HostResetOwner);
+            cmd=op[0];
+            if(cmd==~0u || !isHost())return fail(HostResetOwner);
+            if(cmd&2)return finishHostReset();
+        }
+        if(cmd&1){op[0]=cmd&~1u;b.sync();}
+        if(!wait(op+1,1,1,100) || !halted())return fail(11);
+        // Do not replay stale save/restore or interrupt-enable bits.
+        op[0]=2u;b.sync();
+        return finishHostReset();
     }
     // Sequence from BaldurUsb::applyCoreRole. This is DWC3 soft
     // reset only. No GCC/QMP or PMIC power writes while the connector
@@ -153,10 +207,9 @@ struct RoleCore {
         const uint32_t cap=host[0],length=cap&255;
         if(cap==~0u || length<32 || (length&3) || (cap>>16)<0x100)return fail(7);
         op=host+length/4;
-        if(!wait(op+1,1u<<11,0,500))return fail(8);
-        // HES memory is above 4 GiB. Never let an incompatible xHCI
-        // truncate the physical addresses published in host tables.
-        if(!halt())return false;
+        if(!initialHost())return false;
+        // Confirm this is the expected 64-bit HES controller. The IOMapper
+        // supplies a separate sub-2 GiB IOVA aperture, never a host PA.
         if(!(host[4]&1) || host[4]==~0u || !(host[1]>>24) || host[1]==~0u ||
            !(host[1]&255))return fail(17);
         resetHost=false;
@@ -168,7 +221,7 @@ struct RoleCore {
         Page d=b.d,q=b.q;
         if(hostMode && !resetRole())return false;
         if(!link.set(b,d+68,0x3001,saved[0]&0x3001))return fail(14);
-        hostMode=false;
+        hostMode=false;hostAdmitted=false;
         if(!link.set(b,d+71,g1Mask,saved[1]&g1Mask) ||
            !link.set(b,d+0x12c/4,guctlSprs,saved[6]&guctlSprs) ||
            (b.ss && !link.set(b,b.link+0x24/4,gen1,saved[7]&gen1)) ||

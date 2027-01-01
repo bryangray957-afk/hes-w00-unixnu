@@ -109,6 +109,7 @@ static NSString *bytes(uint64_t n){
     if(client)return;
     BOOL outbound=sender==send;
     NSSavePanel *panel;
+    NSPopUpButton *format=nil;
     if(outbound){
         NSOpenPanel *picker=[NSOpenPanel openPanel];
         picker.allowsMultipleSelection=NO;picker.canChooseDirectories=NO;
@@ -116,15 +117,32 @@ static NSString *bytes(uint64_t n){
         panel=picker;
     }else{
         panel=[NSSavePanel savePanel];
-        panel.prompt=@"接收";panel.nameFieldStringValue=@"接收的文件";
-        panel.message=@"输入本地文件名和扩展名。不会覆盖已有文件。";
+        NSDateFormatter *clock=[NSDateFormatter new];
+        clock.locale=[NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        clock.dateFormat=@"yyyyMMdd-HHmmss";
+        panel.prompt=@"接收";
+        panel.nameFieldStringValue=[@"接收-" stringByAppendingString:[clock stringFromDate:NSDate.date]];
+        panel.message=@"可直接接收，或点选文件类型。已有扩展名会保留，不会覆盖文件。";
+        format=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,282,32) pullsDown:NO];
+        [format addItemsWithTitles:@[@"自动识别常用视频、图片和 PDF",@"MP4 视频",@"MOV 视频",
+                                     @"JPG 图片",@"PNG 图片",@"PDF 文档",@"ZIP 压缩包",@"不添加扩展名"]];
+        panel.accessoryView=format;
+        panel.extensionHidden=NO;
+        panel.canSelectHiddenExtension=NO;
     }
     [panel beginSheetModalForWindow:window completionHandler:^(NSModalResponse result){
         if(result!=NSModalResponseOK || !panel.URL.isFileURL || self->client)return;
-        [self start:panel.URL sending:outbound];
+        NSURL *target=panel.URL;
+        const NSInteger choice=format.indexOfSelectedItem;
+        NSArray<NSString *> *suffix=@[@"",@"mp4",@"mov",@"jpg",@"png",@"pdf",@"zip",@""];
+        if(!outbound && choice>0 && choice<(NSInteger)suffix.count && suffix[choice].length &&
+           ![target.lastPathComponent containsString:@"."]){
+            target=[target URLByAppendingPathExtension:suffix[choice]];
+        }
+        if(target.isFileURL)[self start:target sending:outbound infer:!outbound && choice==0];
     }];
 }
-- (void)start:(NSURL *)file sending:(BOOL)outbound {
+- (void)start:(NSURL *)file sending:(BOOL)outbound infer:(BOOL)infer {
     status.textColor=NSColor.secondaryLabelColor;
     bar.doubleValue=0;
     name.stringValue=file.lastPathComponent;
@@ -136,7 +154,7 @@ static NSString *bytes(uint64_t n){
     NSTask *task=[NSTask new];
     task.executableURL=[NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
     task.arguments=@[outbound?@"send":@"receive",file.path];
-    task.environment=@{@"HES_USB_PROGRESS":@"1",@"PATH":@"/usr/bin:/bin",@"LANG":@"C"};
+    task.environment=@{@"HES_USB_PROGRESS":@"1",@"HES_USB_AUTOTYPE":infer?@"1":@"0",@"PATH":@"/usr/bin:/bin",@"LANG":@"C"};
     NSPipe *pipe=[NSPipe pipe];
     task.standardOutput=pipe;
     task.standardInput=NSFileHandle.fileHandleWithNullDevice;
@@ -153,6 +171,15 @@ static NSString *bytes(uint64_t n){
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
         char row[96];uint64_t total,done;
         while(fgets(row,sizeof row,input)){
+            if(infer && !strncmp(row,"HES_TYPE ",9)){
+                NSString *type=[[NSString stringWithUTF8String:row+9]
+                    stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+                if(type && [@[@"mp4",@"mov",@"jpg",@"png",@"pdf"] containsObject:type])
+                    dispatch_async(dispatch_get_main_queue(),^{
+                        if(self->client==task)self->name.stringValue=[file.lastPathComponent stringByAppendingPathExtension:type];
+                    });
+                continue;
+            }
             if(sscanf(row,"HES %" SCNu64 " %" SCNu64,&total,&done)!=2 || total>INT64_MAX || done>total)continue;
             dispatch_async(dispatch_get_main_queue(),^{
                 if(self->client!=task || self->stopping)return;

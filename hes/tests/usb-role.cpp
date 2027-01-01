@@ -42,15 +42,24 @@ using Manager=PortManager<Memory>;
 using Dev=Manager::Device;
 static constexpr unsigned device=unsigned(Role::Device)|8,host=unsigned(Role::Host)|16,
     detached=unsigned(Role::Detached)|24,again=unsigned(Role::Device)|32;
-enum Path {OK,Busy,OtherMux,RepeatFail,Stopped,TornDown,FailedClose,FailedAttach,BadSync,AllocFail,RoleChange,Alien};
+enum Path {OK,Busy,OtherMux,RepeatFail,Stopped,TornDown,FailedClose,FailedAttach,BadSync,AllocFail,RoleChange,Alien,LiveTimeout,NoEarlyReset,ResetOnExitStalls};
 static Path path=OK;
 static bool usingMux,usingRep,started;
 static unsigned polls=0,stops=0,mode=0,updates=0,links=0;
 static bool displayActive=false;
 static unsigned loads,lookups,after,detachAt;
 static bool mismatch;
-static unsigned holdDock;
+static unsigned holdDock,nextPower,parkWait;
 extern "C" {
+void hes_typec_wait(unsigned expected){
+    assert(expected==state && !JointTransition::held && !jointCb && !started &&
+           !Manager::pages.published && Dev::state==2 && Sim::hw->board.parked);
+    assert(++parkWait<6);
+    if(state==detached){state=nextPower?66:again;return;}
+    assert(state==66 && nextPower && !Sim::hw->board.ss);
+    state=nextPower;nextPower=0;
+    if(roleOf(state)==Role::Display)mode=0x283;
+}
 int hesUsbVmShift=14;
 uint64_t hesUsbFirst=Memory::base,hesUsbBase=0x80000000,hesUsbEnd=Memory::base+0x8000000;
 int hesUsbManaged(unsigned p){
@@ -98,30 +107,65 @@ int hes_usb_dpdm(bool on){
     }else{assert(!started);usingMux=false;}
     return 0;
 }
-bool hes_host_start(volatile uint32_t *reg,unsigned expected){
+static const HostBinding *session;
+static uint64_t window,size;
+bool hes_host_start(volatile uint32_t *reg,unsigned expected,const HostBinding *map){
     assert(!started && expected==state && state==host && Manager::pages.published);
     assert(jointCb && Dev::registry.mask==Manager::pages.ceiling-1);
     assert(usingRep && (usingMux || path==Busy) && (Sim::hw->d[68]&0x3000)==0x1000);
+    if(path==NoEarlyReset){
+        assert(Sim::hw->mode==Sim::StuckHost && !Sim::hw->resetWrites);
+        Sim::hw->mode=Sim::Normal;
+    }
     if(path==FailedAttach)return false;
+    assert(map && !Manager::pages.mapped && !Manager::pages.nleases);
+    session=map;
+    const HostRequest req{
+        31,41,128,8192,64,32,3,nullptr,
+        [](void *,uint64_t off,uint64_t &pa,uint64_t &n){
+            pa=Memory::base+0x10000+off;n=8192;return true;
+        }};
+    assert(session->map(session->cookie,req,window,size) && size==8192);
+    assert(session->physical(session->cookie,window)==Memory::base+0x10080);
+    assert(!session->physical(session->cookie,window+12288));
     started=true;reg[8]=1;reg[9]=0;return true;
 }
 void hes_host_observe(volatile uint32_t *reg,unsigned *){
     assert(started && reg[8]==1 && jointCb && state==host && Manager::pages.published);
-    ++polls;state=detached;
+    ++polls;
+    if(path==LiveTimeout){
+        assert(polls==1 && session && !Manager::pages.fault());
+        jointCb[0x7f4/4]=1;
+        assert(!session->unmap(session->cookie,31,41,window,size));
+        assert(Manager::pages.fault()==4 && Manager::pages.nleases==1);
+        return; // no unplug event: the worker must see the latch
+    }
+    state=detached;
 }
 bool hes_host_stop(){
     assert(jointCb && Manager::pages.published);
     assert(!displayActive);
     ++stops;
     if(path==FailedClose)return false;
+    if(path==LiveTimeout){
+        assert(Manager::pages.fault()==4 && !(Sim::hw->host[8]&1) && (Sim::hw->host[9]&1));
+        started=false;session=nullptr;return false;
+    }
+    if(started){
+        assert(session && session->unmap(session->cookie,31,41,window,size));
+        assert(!session->physical(session->cookie,window) && !Manager::pages.nleases);
+        assert(jointCb[0x7f0/4]==~0u);
+        session=nullptr;
+    }
     if(path==BadSync)jointCb[0x7f4/4]=1;
     if(path==Alien)jointLo^=4096;
+    if(path==ResetOnExitStalls)Sim::hw->mode=Sim::StuckHost;
     started=false;return true;
 }
 }
 static void IOSleep(unsigned ms){
     assert(!JointTransition::held);
-    if(ms==80 && state==detached)state=again;
+    assert(ms!=80);
     Sim::step();
 }
 struct Fixture {
@@ -130,8 +174,8 @@ struct Fixture {
     Manager port{{s.board,s.qmp,s.host},gr,attr,cb,{0x13908,0x80303,0x4ffff,0x80010,0x8ff10},true,true};
     Fixture(){
         Memory::reset();state=host;polls=stops=mode=updates=links=0;
-        loads=lookups=after=detachAt=holdDock=0;mismatch=false;
-        usingRep=usingMux=started=false;
+        loads=lookups=after=detachAt=holdDock=nextPower=parkWait=0;mismatch=false;
+        usingRep=usingMux=started=false;session=nullptr;
         jointCb=nullptr;jointMapped=cb;
         gr[0]=0x002d0406;gr[8]=0x4c017e74;gr[9]=0x60000051;gr[10]=0x5211;
         gr[512]=0x80000060;gr[515]=0x40;gr[771]=0x20003;
@@ -339,13 +383,16 @@ int main(){
         f.cb[8]=f.cb[9]=f.cb[10]=f.cb[11]=0;
     }
     for(int bits:{12,14})for(auto which:{OK,Busy,OtherMux,RepeatFail,Stopped,TornDown,
-                                        FailedClose,FailedAttach,BadSync,AllocFail,RoleChange,Alien}){
+                                        FailedClose,FailedAttach,BadSync,AllocFail,RoleChange,Alien,LiveTimeout}){
         hesUsbVmShift=bits;path=which;Fixture f;
         if(path==Stopped)f.s.host[4]=0;
         if(path==TornDown)f.attr[3]=0;
         if(path==AllocFail)Memory::stop=0;
         bool safe=f.port.runHost(host);
-        if(path==FailedClose || path==BadSync || path==Alien){
+        if(path==FailedClose || path==BadSync || path==Alien || path==LiveTimeout){
+            if(path==FailedClose || path==LiveTimeout)assert(f.port.core.halted() && !f.port.core.resetHost);
+            if(path==FailedClose)assert(f.port.core.failure==0x205);
+            if(path==LiveTimeout)assert(f.port.core.failure==0x304);
             assert(!safe && Dev::state==3 && stops==1 && Manager::pages.published);continue;
         }
         assert(safe && f.port.clean());
@@ -356,6 +403,44 @@ int main(){
             assert(f.port.runHost(host) && polls==2 && f.port.clean());
         }
     }
+    for(bool running:{false,true}){
+        Fixture f;path=OK;unsigned tries=0;
+        const auto rc=f.port.work([&](){
+            assert(!tries++);state=host;
+            if(running)f.s.host[8]=1;else f.s.host[8+6]=64;
+            return 0xe6066300u;
+        },[]{return true;});
+        assert(rc==(running?0xe60a0101u:0xe60a0102u));
+        assert(!updates && !polls && !links && !stops && !f.s.resetWrites);
+        assert(Dev::state==3 && jointCb && Dev::registry.usbQuarantined);
+        assert(f.s.host[8]==unsigned(running) && f.s.host[8+6]==(running?0u:64u));
+    }
+    // YGn1MX E60A000C. An extra HCRST before handing a fresh idle
+    // controller to the family prevents even the first DP update.
+    for(auto which:{NoEarlyReset,ResetOnExitStalls})
+    for(unsigned pin:{3u,4u,5u,6u})for(unsigned polarity:{0u,256u}){
+        Fixture f;path=which;unsigned tries=0;
+        mode=pin|(hesdp::Alt::pinMux(pin)<<6)|polarity|hesdp::Alt::hpd;
+        auto run=[&](){
+            if(!tries++){
+                state=host;
+                if(path==NoEarlyReset)f.s.mode=Sim::StuckHost;
+                return 0xe6066300u;
+            }
+            assert(state==again && !jointCb && !displayActive && Dev::state==0);
+            Dev::state=2;
+            return 46u;
+        };
+        const unsigned rc=f.port.work(run,[]{return true;});
+        assert(updates==1 && polls==1 && links==1 && stops==1 && f.s.resetWrites==1);
+        if(which==NoEarlyReset){
+            assert(rc==46 && tries==2 && f.port.clean());
+        }else{
+            assert(rc==0xe60a0111 && tries==1 && Dev::state==3 && jointCb);
+            assert(Dev::registry.usbQuarantined && Manager::pages.published);
+        }
+    }
+    puts("HES E60A000C: C/D/E/F, both orientations, first DP callback, reset on detach and stuck DMA isolation OK");
     for(unsigned scenario=0;scenario<6;scenario++){
         Fixture f;path=OK;after=500;
         if(scenario==0)after=205;
@@ -418,6 +503,26 @@ int main(){
         assert(f.port.work(run,[]{return true;})==44 && tries==2);
         assert(updates==1 && polls==unsigned(dock) && links==unsigned(hpd));
     }
+    // F5YoQz: a full DP disconnect, VBUS only (66) then DFP (75).
+    // Also exercise a second unplug while charging, HPD, and a new host.
+    for(unsigned final:{75u,detached,unsigned(Role::Display)|72,host}){
+        Fixture f;path=OK;unsigned tries=0;
+        auto run=[&](){
+            if(!tries++){
+                assert(f.s.board.deviceSession(false) && f.port.tune(true) &&
+                       f.port.core.resetDevice() && f.port.core.startPeripheral());
+                nextPower=final;state=detached;
+                return retire(f);
+            }
+            assert(state==(final==75?75:again) && !jointCb && Dev::state==0 && !f.port.usb2);
+            assert(!parkGadget(roleOf(state)) && f.port.tune(true) && f.s.board.ss);
+            assert(f.port.core.resetPeripheral() && f.port.core.startPeripheral());
+            Dev::state=2;return 46u;
+        };
+        assert(f.port.work(run,[]{return true;})==46 && tries==2 && parkWait>=2);
+        assert(polls==unsigned(final==host));
+    }
+    puts("HES F5YoQz: VBUS-only 66 parks with no DMA, data role 75 requests SS, unplug/HPD/host OK");
     for(unsigned late=0;late<5;late++)for(bool dual:{false,true}){
         Fixture f;path=late==3?FailedAttach:OK;unsigned tries=0;
         mode=(dual?0xc4:0x83)|512;

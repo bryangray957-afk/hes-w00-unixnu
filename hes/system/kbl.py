@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess,re,json,os
 os.umask(0o077)
 d=Path(__file__).resolve().parents[2]/'private/d105-work'
-serial=os.environ['ANDROID_SERIAL']
+serial='AKDPBB6B17000023'
 adb=['adb','-s',serial]
 def shell(cmd):
     return subprocess.check_output(adb+['shell','-T',cmd],timeout=8,text=True).strip()

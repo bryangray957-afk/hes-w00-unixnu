@@ -8,13 +8,13 @@
 
 **实机未通过。** 用户确认自开机至 00:43:13 没有操作，先看到桌面未完整显示，随后桌面持续自行乱点。为避免叠加动作，未再要求点击或拖动。没有可用的单击到应用可操作时间、拖动跟随和抬手样本。
 
-主机 UTC+8 操作日志（本地记录）记录 00:33:16 仅发送一次 `UztKXT` 到 `boot_a`。自动只读探测 `super` 返回 `unknown command`，发送和写入 `boot_a` 均返回 `OKAY`，退出码 0。主机因探测失败字样在激活前停止。重查同一 fastboot 实例 `4295178472`，A 的重试数已从 0 变为 7。未重刷，00:33:59 激活 A 一次并复核 7，00:34:00 重启一次。本次启动采集（本地记录）从重启前开始，先前的 `rD47tq` 只记录了 fastboot。系统 USB `4295179208` 于 00:34:34.968 枚举，EP0 从 00:34:36.712 至 00:43:56.565。设备 EA 首次提交和换帧分别为 17.618、45.885 秒。主机从系统枚举到首次见 Finder 和 Dock 的标志用了 94.1 秒。
+主机 UTC+8 [操作日志](../private/hes-uzt.qYUrrs/actions.log)记录 00:33:16 仅发送一次 `UztKXT` 到 `boot_a`。自动只读探测 `super` 返回 `unknown command`，发送和写入 `boot_a` 均返回 `OKAY`，退出码 0。主机因探测失败字样在激活前停止。重查同一 fastboot 实例 `4295178472`，A 的重试数已从 0 变为 7。未重刷，00:33:59 激活 A 一次并复核 7，00:34:00 重启一次。[本次启动采集](../private/boot-log.BOSIWz/raw.jsonl)从重启前开始，先前的 `rD47tq` 只记录了 fastboot。系统 USB `4295179208` 于 00:34:34.968 枚举，EP0 从 00:34:36.712 至 00:43:56.565。设备 EA 首次提交和换帧分别为 17.618、45.885 秒。主机从系统枚举到首次见 Finder 和 Dock 的标志用了 94.1 秒。
 
 用户确认手动结束。末批 `READ 4 [] EP0 e00002ed (0 bytes)`，27 个包，连续标记为假。00:43:56.777 端口为空，00:44:46.234 见 fastboot `4295179895`。没有跨末批或换代取差。采集不足 20 分钟，未采到 panic。FF 69 个样本，硬件、Mach、日历各前进 556.083 秒。FD 末样本系统 watchdog `0x3e9` 累计 63，未据此归因。
 
 ### 静置与停帧窗口
 
-分段脚本（本地记录）及结果（本地记录）按各槽独立取差。时间为主机接收批次。FB 活动包含移动，不可换算为点击次数。初次见配对时已有 267 次未确认通知，以下区间未再增加。
+[分段脚本](../private/hes-uzt.qYUrrs/windows.py)及[结果](../private/hes-uzt.qYUrrs/windows.txt)按各槽独立取差。时间为主机接收批次。FB 活动包含移动，不可换算为点击次数。初次见配对时已有 267 次未确认通知，以下区间未再增加。
 
 | 计数 | 00:36:17.725–00:37:22.767，65.042 秒 | 00:36:17.725–00:43:13.096，415.371 秒 |
 | --- | ---: | ---: |
@@ -26,21 +26,21 @@
 | D7 第 2 代入队尝试 / 丢弃 | 2322 / 0 | 5285 / 0 |
 | D7 非空样本 / 样本数 | 0 / 9 | 0 / 49 |
 
-时间线（本地记录）和停帧报告（本地记录）显示 00:40:12.142–00:40:29.795 的 F9 提交返回保持 585，FE 换帧保持 537，WindowServer PID 106 的 BSD 返回增加 3551。其内 00:40:14.162–00:40:22.719 的 FB 新增活动 86、全抬起 3。D7 新增 87 次入队尝试，0 次丢弃，读指针 10224 → 11928，两端均空。独立采样不能逐条匹配。没有观察到队列持续满载，仍不能断言每个事件均完成分派或定位上一版的重放。
+[时间线](../private/boot-log.BOSIWz/desktop-timeline.txt)和[停帧报告](../private/boot-log.BOSIWz/watchdog.txt)显示 00:40:12.142–00:40:29.795 的 F9 提交返回保持 585，FE 换帧保持 537，WindowServer PID 106 的 BSD 返回增加 3551。其内 00:40:14.162–00:40:22.719 的 FB 新增活动 86、全抬起 3。D7 新增 87 次入队尝试，0 次丢弃，读指针 10224 → 11928，两端均空。独立采样不能逐条匹配。没有观察到队列持续满载，仍不能断言每个事件均完成分派或定位上一版的重放。
 
 ### 启动静置校准实验
 
-0vyHrw（本地记录） 的 SHA-256 为 `e138df41d8d1aab5d6d393248e29e7ae1d300657376a392767028d1c4475cc34`。在 `UztKXT` 基础上新增默认关闭的 `HES_TOUCH_QUIET_START=1`，要求 `HES_TOUCH_STABILITY=1`。保持队列诊断，关闭合并回收。原版以 8 帧建立基线，之后绝对偏差大于阈值一半的单元停止跟踪基线。用持续偏移可以合成每帧都有候选的现象。没有采集本机原始矩阵，实机成因仍待确认。
+[0vyHrw](../private/hes-kernel.0vyHrw/release/HES-E9-4K-OD-SMP-HWSCHED-Render-boot_a.img) 的 SHA-256 为 `e138df41d8d1aab5d6d393248e29e7ae1d300657376a392767028d1c4475cc34`。在 `UztKXT` 基础上新增默认关闭的 `HES_TOUCH_QUIET_START=1`，要求 `HES_TOUCH_STABILITY=1`。保持队列诊断，关闭合并回收。原版以 8 帧建立基线，之后绝对偏差大于阈值一半的单元停止跟踪基线。用持续偏移可以合成每帧都有候选的现象。没有采集本机原始矩阵，实机成因仍待确认。
 
 - [Goodix::parse](package/HesGoodix.cpp) 在行列中位数校正后，将已完成 8 帧预热的矩阵合计取两段各 128 帧，学习期间不产生触点。按矩阵类型、单元和正负方向独立存峰值。仅扣除两段均出现且超过半阈值的共同幅度，剩余量按原阈值和确认规则处理。大偏移消失时不应留下反向假触点。放弃原基线时同时丢弃对应学习结果，完成后不重新学习。读帧循环开始 4 秒后还未完成则在下次整帧读取前放弃实验。启动时需平放不触摸，两段均有真实触点可能降低局部灵敏度，后发的新干扰也可能漏过。
 - D5 在 FB 取样，槽 41 输出训练矩阵数、使用校准的矩阵数、原有种子帧数、全部种子被去除的帧数、剩余正向和负向种子帧数、丢弃的校准份数。种子是达到阈值的单元，尚未检查连通区域大小，正负可同时出现。完成时 `THP BUS QUIET` 打印帧数和阈值，超时为 `THP QUIET EXPIRED`。D6、D7 保持各自独立口径。
-- [离线回放](tests/goodix.cpp)给两对单元持续偏移，另加 158 次孤立干扰。后 944 帧原版均活动，实验版仍有 158 帧候选、0 帧活动。同位置再按、反向信号、持续按住、拖动、抬手、取消、独立矩阵和超时均通过。两种寄存器布局的成品回放均验证静置、同位置按压和抬手。离线测试（本地记录）与检查记录（本地记录）已保存。等长替换 `vG9FZE` 内核，前缀及非内核 FAT 未变，压缩区余 97488 字节，未重跑整包 preflight。
+- [离线回放](tests/goodix.cpp)给两对单元持续偏移，另加 158 次孤立干扰。后 944 帧原版均活动，实验版仍有 158 帧候选、0 帧活动。同位置再按、反向信号、持续按住、拖动、抬手、取消、独立矩阵和超时均通过。两种寄存器布局的成品回放均验证静置、同位置按压和抬手。[离线测试](../private/hes-uzt.qYUrrs/offline-final.log)与[检查记录](../private/hes-uzt.qYUrrs/verify.log)已保存。等长替换 `vG9FZE` 内核，前缀及非内核 FAT 未变，压缩区余 97488 字节，未重跑整包 preflight。
 
 ## uBKouQ 静置误触与恢复后的停帧 · 2026-12-26
 
-**桌面仍未通过验收。** 用户报告手离开后，旧点击、拖动或窗口动作陆续重放。前次采集结束于 00:04:18.253，恢复发生时没有连续记录。复核 USB 实例 `4295175998` 后另采了 s8LTG8（本地记录），主机 UTC+8 时间从 00:10:50.549 到 00:13:56.075。仅在这次采集内部取差。
+**桌面仍未通过验收。** 用户报告手离开后，旧点击、拖动或窗口动作陆续重放。前次采集结束于 00:04:18.253，恢复发生时没有连续记录。复核 USB 实例 `4295175998` 后另采了 [s8LTG8](../private/boot-log.s8LTG8/watchdog.txt)，主机 UTC+8 时间从 00:10:50.549 到 00:13:56.075。仅在这次采集内部取差。
 
-用户确认平放且不触摸一分钟。按主机批次时间取 00:11:56 至 00:12:51 的内部样本，见复查脚本（本地记录）和分段结果（本地记录）。
+用户确认平放且不触摸一分钟。按主机批次时间取 00:11:56 至 00:12:51 的内部样本，见[复查脚本](../private/hes-hid.k6CBdM/windows.py)和[分段结果](../private/hes-hid.k6CBdM/windows.txt)。
 
 | 同槽区间 | 实测增量 |
 | --- | --- |
@@ -62,12 +62,12 @@
 
 ### 本地镜像及离线验证
 
-以下为构建时记录，`UztKXT` 后续实测见文首，`M9kvwz` 未刷。未重跑整包 preflight。以 `ufs-active.vG9FZE` 为底包等长替换内核，复核前缀和 FAT 中内核外字节未变。验证摘要（本地记录）和最终测试（本地记录）已保存。
+以下为构建时记录，`UztKXT` 后续实测见文首，`M9kvwz` 未刷。未重跑整包 preflight。以 `ufs-active.vG9FZE` 为底包等长替换内核，复核前缀和 FAT 中内核外字节未变。[验证摘要](../private/hes-hid.k6CBdM/verify.log)和[最终测试](../private/hes-hid.k6CBdM/offline-final.log)已保存。
 
 | 本地镜像 | D7 诊断 | D6 加强确认 | SHA-256 |
 | --- | --- | --- | --- |
-| UztKXT（本地记录） | 开 | 开 | `7226b9753d4b3d4dc3f8554e4fb758eb00828aeae8d58f21bf1e32725c47c7b0` |
-| M9kvwz（本地记录） | 开 | 关 | `28c3346c5a8acfb56e1c9c3dd119e93c901a5dbf3c81d5681119d4dc2c010e49` |
+| [UztKXT](../private/hes-kernel.UztKXT/release/HES-E9-4K-OD-SMP-HWSCHED-Render-boot_a.img) | 开 | 开 | `7226b9753d4b3d4dc3f8554e4fb758eb00828aeae8d58f21bf1e32725c47c7b0` |
+| [M9kvwz](../private/hes-kernel.M9kvwz/release/HES-E9-4K-OD-SMP-HWSCHED-Render-boot_a.img) | 开 | 关 | `28c3346c5a8acfb56e1c9c3dd119e93c901a5dbf3c81d5681119d4dc2c010e49` |
 
 每版 [Goodix 回放](tests/goodix.cpp)在单帧噪声之后输入 800 组 2–4 帧合成脉冲，原规则确认 800 组，加强规则确认 0 组。[触控到 HID 回放](tests/touch_delivery.py)在 7 ms 间隔下，输入 100 组四次有触点、两次空白的合成脉冲。一次缺帧保护能让原有 20 ms 检查通过。原规则产生 200 份 HID 报告，加强规则为 0。持续移动、抬手和安静后再次按下均通过。没有实机坐标或原始矩阵，合成结果不能直接当作实机降噪率。两版成品均通过校验和、IRQ、Goodix 两种寄存器布局、UFS 1536 偏移回放。队列统计键在打包的 IOHIDFamily 字符串段中存在，能否读到实际客户端和完整字典仍待实测。
 
@@ -75,7 +75,7 @@
 
 **未通过桌面验收。** 用户在主机 23:48 操作时觉得拖动跟手很多，但打开应用非常慢。随后报告无法触摸、时钟继续走，并确认于 00:01 做了操作。没有精确到秒的按下、抬手、点击及应用可用时刻。以下均为主机 UTC+8 批次时间。
 
-系统 USB `4295175998` 在同一端口的三个文件分别分析。首段 do5xsee3（本地记录） 从 23:41:09.609 到 23:56:09.649，旧采集进程退出。续采 TyyZJ1（本地记录） 从 23:57:20.126 到 00:01:09.635，缺约 70.48 秒。间隔 8.09 秒后另有 00:01:17.729–00:04:18.253 的断触复测 As2mBG（本地记录）。没有跨文件相减。
+系统 USB `4295175998` 在同一端口的三个文件分别分析。首段 [do5xsee3](../private/boot-log.do5xsee3/raw.jsonl) 从 23:41:09.609 到 23:56:09.649，旧采集进程退出。续采 [TyyZJ1](../private/boot-log.TyyZJ1/raw.jsonl) 从 23:57:20.126 到 00:01:09.635，缺约 70.48 秒。间隔 8.09 秒后另有 00:01:17.729–00:04:18.253 的[断触复测 As2mBG](../private/boot-log.As2mBG/watchdog.txt)。没有跨文件相减。
 
 | 观察区间 | HID 活动 / 全抬起增量 | 同步通知入口 / 返回增量 | WindowServer 提交返回 / DPU 换帧增量 |
 | --- | ---: | ---: | ---: |
@@ -115,7 +115,7 @@ done
 
 用户此前补充启动几分钟后桌面会流畅一些，但仍然迟钝并卡顿。继续运行十几分钟后，触摸又完全没有反应。此前反馈缺少对应的 USB 采集、触摸阶段计数或应用时间戳。本次复测见文首。
 
-`uBKouQ` 已于主机 23:40:33 刷入 `boot_a` 并重启一次。用户反馈“还是老样子”，未通过桌面验收。本次采集（本地记录） 使用端口 `17825792`，fastboot `4295175813`，系统 `4295175998`。原等待 `HES_CQ_WAIT=measure` 保持不变。启用默认关闭的 `HES_S1_DIAG=1` 和 `HES_TOUCH_DIAG=1`。计时定义见 [E0 分段诊断](ufs/CANOE-MCQ.md)。
+`uBKouQ` 已于主机 23:40:33 刷入 `boot_a` 并重启一次。用户反馈“还是老样子”，未通过桌面验收。[本次采集](../private/boot-log.do5xsee3/raw.jsonl) 使用端口 `17825792`，fastboot `4295175813`，系统 `4295175998`。原等待 `HES_CQ_WAIT=measure` 保持不变。启用默认关闭的 `HES_S1_DIAG=1` 和 `HES_TOUCH_DIAG=1`。计时定义见 [E0 分段诊断](ufs/CANOE-MCQ.md)。
 
 DC 在 FB 同时取样，经 DF 后发送，依次为读帧循环醒来次数、短探测次数、SPI 错误、成功解码并完成处理的帧数、完整帧处理失败次数、同步通知入口和返回次数。包含抬手及取消，不记录坐标和触点 ID。停在 `baseline` 只说明基线曾就绪。观察 `desktop-watchdog.py --touch` 连续窗口中的线程进度、通知和 HID，再用 `--timeline` 分别对照 F9/FE 和存储各阶段。仅凭空闲时没有下发 HID 或送显，不能判定断触。
 
@@ -127,7 +127,7 @@ DC 在 FB 同时取样，经 DF 后发送，依次为读帧循环醒来次数、
 
 | 指标 | 原等待 `vHEsMQ` | 短轮询 `cSj5ll` |
 | --- | ---: | ---: |
-| 本地记录与系统 USB 实例 | 9e98qe1l（本地记录） · `4295173277` | 07zw1d7a（本地记录） · `4295173844` |
+| 本地记录与系统 USB 实例 | [9e98qe1l](../private/boot-log.9e98qe1l/ufs-210s.txt) · `4295173277` | [07zw1d7a](../private/boot-log.07zw1d7a/ufs-210s.txt) · `4295173844` |
 | 重启时间（UTC+8） | 22:52:16 | 22:58:17 |
 | EA 首次成功提交 / 首次换帧（秒） | 18.672 / 47.091 | 18.376 / 47.164 |
 | 首次看到 Finder 和 Dock（秒） | 110.0 | 116.1 |
@@ -168,7 +168,7 @@ done
 
 | 指标 | Goodix `aeX6G8` | 关闭触控 `g7D0GN` |
 | --- | --- | --- |
-| 镜像与采集 | hw1KXU（本地记录），USB `4295170126` | dRMhLw（本地记录），USB `4295170830` |
+| 镜像与采集 | [hw1KXU](../private/boot-log.hw1KXU/candidate.json)，USB `4295170126` | [dRMhLw](../private/boot-log.dRMhLw/candidate.json)，USB `4295170830` |
 | 重启、系统 USB 出现、断开 | 22:00:39、22:01:14、22:03:28 | 22:10:56、22:11:31、22:14:29 |
 | 有数据的时间跨度 | 131.64 秒 | 176.03 秒 |
 | 最后一次 F9 进入／获锁／返回 | 53／53／53 | 85／85／85 |
@@ -182,11 +182,11 @@ done
 
 `hw1KXU` 在 22:03:06.786 采到配对且触点为零，22:03:16.213 采到 331 帧触点、207 份活动报告、9 份全部抬起报告，22:03:24.414 触点增至 374，后三项未变。用户确认期间有按住或滑动，桌面出现卡住或触控无响应，之后手动回 fastboot。`REJECT a` 对应 `BadPoints`。重复移动会计入活动报告，无法据此计算按下次数或推断静置误报。断开后仍有约 257 秒才重新见到 fastboot，缺少卡顿全程的 USB 数据。
 
-`dRMhLw` 的 刷写记录（本地记录）显示 `boot_a` 写入和 A 槽激活成功，重试次数 0 → 7。fastboot 自动读取 `super` 不受支持，未写入该分区。用户确认 USB 线仍连着时主机已经看不到设备。两版均有 `EP0 e00002ed`，断开前均未收到 panic。两次采集的共同窗口为 131.64 秒，期间最后一次 FD 的全系统 0x3e9 计数分别是 0 和 5。无触控版完整窗口内可重组的同类退出文本只有 `DockControls` 一条，队列丢弃峰值 17136，不能把全系统计数归给 Dock 或 WindowServer。
+`dRMhLw` 的 [刷写记录](../private/boot-log.dRMhLw/flash.log)显示 `boot_a` 写入和 A 槽激活成功，重试次数 0 → 7。fastboot 自动读取 `super` 不受支持，未写入该分区。用户确认 USB 线仍连着时主机已经看不到设备。两版均有 `EP0 e00002ed`，断开前均未收到 panic。两次采集的共同窗口为 131.64 秒，期间最后一次 FD 的全系统 0x3e9 计数分别是 0 和 5。无触控版完整窗口内可重组的同类退出文本只有 `DockControls` 一条，队列丢弃峰值 17136，不能把全系统计数归给 Dock 或 WindowServer。
 
 ### 计时与换帧诊断
 
-`HES_KERNEL_ONLY=1 HES_GOODIX=1 bash hes/build-rmy-control.sh` 构建的 Xo4i8v（本地记录） 采用原 Goodix 策略，压缩区余 99320 字节。以下两个槽均让 panic 优先，每 128 次传输最多各占用一个原本可发送排队文本的位置。未开启像素探针或屏幕叠加。
+`HES_KERNEL_ONLY=1 HES_GOODIX=1 bash hes/build-rmy-control.sh` 构建的 [Xo4i8v](../private/hes-kernel.Xo4i8v/release/HES-E9-4K-OD-SMP-HWSCHED-Render-boot_a.img) 采用原 Goodix 策略，压缩区余 99320 字节。以下两个槽均让 panic 优先，每 128 次传输最多各占用一个原本可发送排队文本的位置。未开启像素探针或屏幕叠加。
 
 - `FE` 在第 14 槽，按顺序采样主屏同步查询、硬件边沿通知、软件计时返回、非启动缓冲编程、确认换帧、返回启动缓冲、显示直通路径失效次数。七个值独立读取。没有新提交时，换帧计数可以不变。即使换帧成功，前后像素也可能相同。
 - `FF` 在第 15 槽，用 `clock_get_calendar_absolute_and_microtime` 取得同一时刻的日历与 Mach 时间，以前后两次 `CNTVCT_EL0` 的中点作为原始计数，读取耗时大于 1 ms 时放弃。两份实测旧镜像的运行 CPU 设备树频率均为 19.2 MHz，启动参数均为 `timebase-hz=24000000`。源码按 5/4 换算，仍需实测运行时速率。`clock-report.py` 以 Mac 每批读取起止的单调时钟计算时间范围，至少比较 30 秒，单独提示日历相对 Mach 的突变。若三种时间均正常，需继续比较菜单栏刷新与提交、换帧。
@@ -204,8 +204,8 @@ python3.14 -B hes/scripts/clock-report.py private/boot-log.{hw1KXU,dRMhLw}
 
 | 触控 | 已有底包 | 新镜像，均为 40902656 字节 | 压缩区剩余字节 |
 | --- | --- | --- | ---: |
-| Goodix | `vG9FZE` | aeX6G8（本地记录） | 106096 |
-| 关闭 | `gqlsQq` | g7D0GN（本地记录） | 129488 |
+| Goodix | `vG9FZE` | [aeX6G8](../private/hes-kernel.aeX6G8/release/HES-E9-4K-OD-SMP-HWSCHED-Render-boot_a.img) | 106096 |
+| 关闭 | `gqlsQq` | [g7D0GN](../private/hes-kernel.g7D0GN/release/HES-E9-4K-OD-SMP-HWSCHED-Render-boot_a.img) | 129488 |
 
 [打包脚本](scripts/pack-kernel-control.py)要求原版已有预检记录、镜像校验正确、内核等长且连续存放。它只替换 FAT 中的内核，再压缩并从成品回读，拒绝覆盖旧输出。与各自底包相比，引导前缀和 FAT 中除内核以外的所有字节保持一致。未重新准备登录卷或执行全量 `preflight-e9.py`。
 
@@ -227,8 +227,8 @@ done
 
 | 配置 | 本机输出 | 字节数 |
 | --- | --- | ---: |
-| RMY，含 Goodix | aeX6G8/kernel.macho（本地记录） | 142966784 |
-| 同配置，关闭 Goodix | g7D0GN/kernel.macho（本地记录） | 142917632 |
+| RMY，含 Goodix | [aeX6G8/kernel.macho](../private/hes-kernel.aeX6G8/kernel.macho) | 142966784 |
+| 同配置，关闭 Goodix | [g7D0GN/kernel.macho](../private/hes-kernel.g7D0GN/kernel.macho) | 142917632 |
 
 ```sh
 HES_KERNEL_ONLY=1 HES_GOODIX=1 bash hes/build-rmy-control.sh
@@ -291,20 +291,20 @@ done
 
 ## h7Y92Z 实机与触控误报
 
-刷写和采集（本地记录）确认 A 槽写入成功，USB 系统实例在 39.42 秒出现，47.473 秒断开。照片可见 Dock 与诊断条，S 约 117、F 约 115、E 为 0。用户确认 H 持续增长，无人触摸时 T 也增长，实际触控不可用，壁纸仍未显示。此时屏幕能刷新，不能从 T 推断有真实手指或 HID 正常。此前“未采到触点”的判断不适用于本轮。
+[刷写和采集](../private/boot-log.qcPDaB)确认 A 槽写入成功，USB 系统实例在 39.42 秒出现，47.473 秒断开。照片可见 Dock 与诊断条，S 约 117、F 约 115、E 为 0。用户确认 H 持续增长，无人触摸时 T 也增长，实际触控不可用，壁纸仍未显示。此时屏幕能刷新，不能从 T 推断有真实手指或 HID 正常。此前“未采到触点”的判断不适用于本轮。
 
 在两类矩阵中注入相邻 +350 和 −350 的偏移，原解码器将它们合并成一个触点。修正后只连接同方向偏移，连续 20 帧异号干扰无触点，正负两种同向信号都可按下和抬起。此模拟只验证一种误报机制，未取得本次实机的原始矩阵。
 
 解包去除临时副本签名后，8c78Tu 的 NativeMetal 与 v5 一致，h7Y92Z 与 v7 一致，两版初始 Data 相同。旧版曾有闪烁、中央黑块和 panic，不能直接用作稳定版。对照构建保留心跳、CPU 双缓冲、超时设置与触控修正，只选择不同的插件。观察时先静置 10 秒记录 T，再按住滑动并抬手，核对 T 是否只在按住时增加，同时记录壁纸、Dock 和窗口区域。
 
-- 0ThpkI（本地记录），HES_RENDER_VERSION=7，预检通过，已刷入 boot_a 并重启（本地记录）。150 秒采集（本地记录）中第 11.431 秒 fastboot 断开，未见系统 USB。用户确认触摸又无响应，T 持续增长，壁纸仍黑。此轮未确认 Dock 和闪烁。SHA-256 `335287e10a5bc0652c49cd69cdf88c294617b5fbaca2979803bee387672eed8c`。
-- 0r1q48（本地记录），HES_RENDER_VERSION=5，预检通过，已刷入 boot_a（本地记录）。本轮记录（本地记录）中诊断线程已启动，WindowServer 成功提交 21 次，错误 0，初次采集仅见 THP WAIT，后续见下方补采。SHA-256 `5235e6b6459a9845e3d200942f3dc031b5519b1c6d8fe29806d6bedd75f7aba0`。
+- [0ThpkI](../private/ufs-active.0ThpkI/release/HES-E9-4K-OD-SMP-HWSCHED-Render-boot_a.img)，HES_RENDER_VERSION=7，预检通过，[已刷入 boot_a 并重启](../private/boot-log.alylkw/flash.log)。[150 秒采集](../private/boot-log.alylkw/live.txt)中第 11.431 秒 fastboot 断开，未见系统 USB。用户确认触摸又无响应，T 持续增长，壁纸仍黑。此轮未确认 Dock 和闪烁。SHA-256 `335287e10a5bc0652c49cd69cdf88c294617b5fbaca2979803bee387672eed8c`。
+- [0r1q48](../private/ufs-active.0r1q48/release/HES-E9-4K-OD-SMP-HWSCHED-Render-boot_a.img)，HES_RENDER_VERSION=5，预检通过，[已刷入 boot_a](../private/boot-log.tUv6YQ/flash.log)。[本轮记录](../private/boot-log.tUv6YQ/timeline.txt)中诊断线程已启动，WindowServer 成功提交 21 次，错误 0，初次采集仅见 THP WAIT，后续见下方补采。SHA-256 `5235e6b6459a9845e3d200942f3dc031b5519b1c6d8fe29806d6bedd75f7aba0`。
 
 ### 0r1q48 实机补采
 
-用户确认触摸已有响应，壁纸仍缺失，画面闪烁且 Dock 不可见。同一 USB 实例 4295051577 补采（本地记录）见 HID 活动触点报告成功，未验证空闲误报与抬手。WindowServer 成功提交计数在补采可见样本中保持 478，错误 0。Finder、Dock 启动位均已置位，无法据此确认进程仍在运行。
+用户确认触摸已有响应，壁纸仍缺失，画面闪烁且 Dock 不可见。[同一 USB 实例 4295051577 补采](../private/boot-log.HX46CF/timeline.txt)见 HID 活动触点报告成功，未验证空闲误报与抬手。WindowServer 成功提交计数在补采可见样本中保持 478，错误 0。Finder、Dock 启动位均已置位，无法据此确认进程仍在运行。
 
-帧记录（本地记录）中第 64、80、96、112 帧底部各 3200 个源采样点均为黑色，三块区域每帧复制差异 0/8320。先排查合成源与写入覆盖。事件有积压，不能直接对齐到用户观察闪烁的时刻。下一对照为 0ThpkI，保留触控修正和诊断条，换回 v7。
+[帧记录](../private/boot-log.HX46CF/frames.txt)中第 64、80、96、112 帧底部各 3200 个源采样点均为黑色，三块区域每帧复制差异 0/8320。先排查合成源与写入覆盖。事件有积压，不能直接对齐到用户观察闪烁的时刻。下一对照为 0ThpkI，保留触控修正和诊断条，换回 v7。
 
 ### 0ThpkI 实机与 HID 诊断
 
@@ -314,15 +314,15 @@ done
 
 ### ouPTun 断触与桌面续采
 
-启动记录（本地记录）显示 37.39 秒出现系统 USB，150 秒采集结束时仍返回数据，最后一条为 THP EDGE LATCH，MOUNT dropped=12071。照片显示 N=2、P=1、U=77、R=0，拍摄时是否有手指接触未知。用户反馈曾可操作，滑动断续，随后卡住。后续观察（本地记录）看到端口断开和 Fastboot 重新枚举。用户确认卡住后手动返回 Fastboot，本轮无自动重启证据，卡住原因未明。
+[启动记录](../private/boot-log.rZXkL3)显示 37.39 秒出现系统 USB，150 秒采集结束时仍返回数据，最后一条为 THP EDGE LATCH，MOUNT dropped=12071。照片显示 N=2、P=1、U=77、R=0，拍摄时是否有手指接触未知。用户反馈曾可操作，滑动断续，随后卡住。[后续观察](../private/boot-log.AseBbT)看到端口断开和 Fastboot 重新枚举。用户确认卡住后手动返回 Fastboot，本轮无自动重启证据，卡住原因未明。
 
-下次从 Fastboot 开始采集 1800 秒。已进入桌面且 USB 端口未变时，可执行 `bash hes/scripts/record-boot.sh ${ANDROID_SERIAL} 1800 private/boot-log.rZXkL3/raw.jsonl`。第三个参数只恢复端口，不能校验桌面设备序列号或找回已丢弃的记录。检查新目录 live.txt 与 raw.jsonl 中的实例号和 tick 是否推进。
+下次从 Fastboot 开始采集 1800 秒。已进入桌面且 USB 端口未变时，可执行 `bash hes/scripts/record-boot.sh AKDPBB6B17000023 1800 private/boot-log.rZXkL3/raw.jsonl`。第三个参数只恢复端口，不能校验桌面设备序列号或找回已丢弃的记录。检查新目录 live.txt 与 raw.jsonl 中的实例号和 tick 是否推进。
 
 GT81u3 实验版仅在上一帧为单指、同一强信号位置仍有至少 75% 阈值且相邻同极性信号存在时保留一帧位置。连续弱帧或空白立即释放。两类矩阵、正负信号模拟均通过。没有卡住时的矩阵，尚不能确认实机原因。
 
 ### GT81u3 静置时反复按下与抬手
 
-GT81u3 刷写与采集（本地记录）中系统 USB 在 79.337 秒出现，82.567 秒断开，此前 EP0 返回 e00002ed。未取得卡住时的桌面日志。实机 H、T 继续增长，S、F 停止，N=0、P=1、A≈4605、U≈3176、R=0。用户报告不碰屏幕 10 秒 A、U 增量约 200。HID 提交成功不能证明桌面处理事件。静置误报与停帧同时存在，因果关系未确定。
+[GT81u3 刷写与采集](../private/boot-log.iFr9eg)中系统 USB 在 79.337 秒出现，82.567 秒断开，此前 EP0 返回 e00002ed。未取得卡住时的桌面日志。实机 H、T 继续增长，S、F 停止，N=0、P=1、A≈4605、U≈3176、R=0。用户报告不碰屏幕 10 秒 A、U 增量约 200。HID 提交成功不能证明桌面处理事件。静置误报与停帧同时存在，因果关系未确定。
 
 j6dOP5 在 500 ms 内提交六次全部抬手后，对新按下要求同 ID 在起点各轴 96 像素内维持至少 20 ms，采样间隔超过 40 ms 则重新确认。空闲一秒后恢复，抬手不延迟。20 Hz 单帧脉冲模拟触发保护后连续 1000 次未发布，稳定按压、抬手和空闲恢复通过。保护期间极短点按可能被忽略。实测先静置 10 秒对照 T、A、U，再滑动观察 S、F 和 E。T 位于过滤前，仍增长不能单独判定过滤失败。
 
@@ -334,13 +334,13 @@ j6dOP5 在 500 ms 内提交六次全部抬手后，对新按下要求同 ID 在�
 
 ## 桌面停帧排查 · 2026-12-23
 
-Ub36HZ 回放（本地记录）中，tick 16682 至 19574，成功提交保持 1，错误保持 0，DMA wide_batches 从 18037 增至 26217。两次 EP0 报错后都有新样本。tick 16682 的成功计数早于收到 EXEC WindowServer（17581），事件接收时间不能当作执行时间。SrI8VA 回放（本地记录）也未采到 Finder、Dock 启动事件。两份记录均无法覆盖照片所示的停帧阶段。
+[Ub36HZ 回放](../private/boot-log.QSpEWO/display-review.txt)中，tick 16682 至 19574，成功提交保持 1，错误保持 0，DMA wide_batches 从 18037 增至 26217。两次 EP0 报错后都有新样本。tick 16682 的成功计数早于收到 EXEC WindowServer（17581），事件接收时间不能当作执行时间。[SrI8VA 回放](../private/boot-log.nWhnnI/display-review.txt)也未采到 Finder、Dock 启动事件。两份记录均无法覆盖照片所示的停帧阶段。
 
 下轮需在 USB 断开后仍可观察内核定时器、WindowServer 提交、显示换帧和触点计数，区分系统停顿、画面停刷和输入故障。
 
 ### 屏幕诊断条
 
-h7Y92Z 本地镜像（本地记录），SHA-256 `2cb82f1a8b602814ce8d2d7d35ea4e754ca67de0928d83b88e6b13513386ba29`。与 Ub36HZ 比较，启动参数仅新增 `hes-heart=1`。完整离线测试（含 38 个 DPU 场景）和成品预检（本地记录）通过，已刷入 boot_a。
+[h7Y92Z 本地镜像](../private/ufs-active.h7Y92Z/release/HES-E9-4K-OD-SMP-HWSCHED-Render-boot_a.img)，SHA-256 `2cb82f1a8b602814ce8d2d7d35ea4e754ca67de0928d83b88e6b13513386ba29`。与 Ub36HZ 比较，启动参数仅新增 `hes-heart=1`。完整离线测试（含 38 个 DPU 场景）和[成品预检](../private/ufs-active.h7Y92Z/release/preflight.txt)通过，已刷入 boot_a。
 
 用 `HES_HEART=1 HES_ICELAND_CA=0 bash hes/build-quiet-desktop.sh` 构建。启动参数 `hes-heart=1` 让独立内核线程每秒更新一次屏幕下方的数字。仅在 DPU 初始化和线程启动成功后启用，首次切换到 CPU 缓冲后才可见。为避免写入应用表面，诊断期间关闭直接扫描，改用常驻 BGRA 双缓冲。这会增加复制负载，也可能改变停帧的复现条件。每项显示低六位十进制数。
 
@@ -359,19 +359,19 @@ h7Y92Z 本地镜像（本地记录），SHA-256 `2cb82f1a8b602814ce8d2d7d35ea4e7
 用户先自行刷入 SrI8VA 后拍到桌面：Dock、顶部通知、Keyboard Setup Assistant 对话框均已画出，背景为纯黑（壁纸未渲染）；随后屏幕叠加橙色的 `HES LATE PANIC` 文本和蓝色条带，用户反馈触屏无反应。
 
 - 照片中 panic 文本的 handler 地址 `0xfffffff00bae7584` 对照本版 `kernel.macho` 符号为 `_maintenance_ack_ipi + 0x8`，type 3 为该路径的 `DBG_INTR_TYPE_IPI`，即 `Processing of an interrupt (type = 3, handler address = ..., vector = 0) timed out`。DEVELOPMENT 的 iPhoneOS 内核把中断处理器时长门限设为 12000 ticks（500 µs）；`hes-irq-trace=1` 目前只放宽 `INT_MASK_BASE`，`INT_MASK_FROM_HANDLER` 仍直接 panic。`maintenance_ack_ipi` 在中断屏蔽下调用 `smr_ack_ipi`（可能 `waitq_wakeup64_all`）和 `ledger_tab_settle_ack_ipi`，桌面负载下超过 500 µs 触发误报。8c78Tu 的 panic 是另一条路径（禁止抢占 7.160 ms）。
-- 主机随后在 fastboot 找到平板（`slot-retry-count:a=0`，`unbootable=no`），19:36 重新刷入同一 SrI8VA 镜像并启动，用 [record-boot.sh](scripts/record-boot.sh) 采集到 boot-log.nWhnnI（本地记录）。系统 USB 对象 4295047405 从 tick 0 记录到 tick 13221（`READ 4 [] EP0 e00002ed` 后 `88.183s USB []`），主机 USB 树中也找不到平板。此前 tick 9595 已执行 WindowServer，tick 9637 见 `MARK WS FIRST METHOD`，tick 9953 见 `MARK WS submit rc=0`，但 tick 12944 的 `WS PATH` 仍为 `1 1 1 1 1 0 0`（仅 1 次提交），随后即断连。用户随后看到屏幕中央显示 `Verifying "safari"`，背景黑、触屏无反应，系统仍在运行但 USB 日志通道消失。该 USB 断连此前在 rBGygY 会话也出现过，未定位原因。
+- 主机随后在 fastboot 找到平板（`slot-retry-count:a=0`，`unbootable=no`），19:36 重新刷入同一 SrI8VA 镜像并启动，用 [record-boot.sh](scripts/record-boot.sh) 采集到 [boot-log.nWhnnI](../private/boot-log.nWhnnI)。系统 USB 对象 4295047405 从 tick 0 记录到 tick 13221（`READ 4 [] EP0 e00002ed` 后 `88.183s USB []`），主机 USB 树中也找不到平板。此前 tick 9595 已执行 WindowServer，tick 9637 见 `MARK WS FIRST METHOD`，tick 9953 见 `MARK WS submit rc=0`，但 tick 12944 的 `WS PATH` 仍为 `1 1 1 1 1 0 0`（仅 1 次提交），随后即断连。用户随后看到屏幕中央显示 `Verifying "safari"`，背景黑、触屏无反应，系统仍在运行但 USB 日志通道消失。该 USB 断连此前在 rBGygY 会话也出现过，未定位原因。
 - 因为日志在桌面阶段前中断，本版 `F9` 提交计数、帧记录、THP 阶段均未采到；壁纸缺失和触控无响应目前只有用户目视结果，不能据此归因到 GPU 合成或 HID。
 - 19:53 照片：右上角两条通知（`Software Update`、`App Background Activity`/"true"）图标、圆角、阴影和文字均正常，背景仍是均匀深色、无壁纸；与 19:29 panic 照片不同，这张里顶部菜单栏时钟和状态图标不可见。主机当时 `fastboot devices`、`adb devices` 和 USB 树均无平板，无法确认当前运行的是 SrI8VA 还是已刷 Ub36HZ。
 
 ## Ub36HZ 实机：桌面已完整渲染，USB 日志仍在 WindowServer 启动点断开 · 2026-12-23
 
 - 19:57 用户全屏照片：Finder 菜单、右上角时钟（`Fri 18 Dec 9:29 AM`）和状态图标、Finder 回收站窗口、Dock 全部画出，中央停在 Keyboard Setup Assistant，背景仍是纯黑无壁纸。用户 20:18 最终更正为“时钟不会走，触摸无反应”。照片只能证明至少一帧桌面已显示，不能确认持续刷新。照片早于 19:59 刷写，镜像版本待确认。
-- 19:59:58 用 fastboot 把 Ub36HZ 刷入 `boot_a`（flash.log（本地记录），A 槽重试 0→7，`unbootable=no`），采集到 boot-log.QSpEWO（本地记录）（`HES_ADAPTIVE_USB=1`）。USB 实例 4295048996 的记录：tick 17568 `MARK USB SETUP_PENDING`、17581 EXEC WindowServer、17596 loginwindow、17611 `MARK USB REARM RESET`、17863 `MARK WS FIRST METHOD`、17878 `MARK WS SUBMIT BEGIN`、18164 `MARK WS submit rc=0`、18479 `WS PATH 1 1 1 1 1 0 0`；随后 tick 18843/19129 出现 `EP0 e00002ed`，主机 89.126 秒见 `USB []`。断开前最后一次 D9 快照 `panic: False`，没有 panic 文本记录；壁纸与 THP 阶段仍未采到。20:20:44 平板再次出现在 fastboot（`slot-retry-count:a=0`），无法从日志区分 panic 自动进 fastboot 还是手动操作。
+- 19:59:58 用 fastboot 把 Ub36HZ 刷入 `boot_a`（[flash.log](../private/boot-log.QSpEWO/flash.log)，A 槽重试 0→7，`unbootable=no`），采集到 [boot-log.QSpEWO](../private/boot-log.QSpEWO)（`HES_ADAPTIVE_USB=1`）。USB 实例 4295048996 的记录：tick 17568 `MARK USB SETUP_PENDING`、17581 EXEC WindowServer、17596 loginwindow、17611 `MARK USB REARM RESET`、17863 `MARK WS FIRST METHOD`、17878 `MARK WS SUBMIT BEGIN`、18164 `MARK WS submit rc=0`、18479 `WS PATH 1 1 1 1 1 0 0`；随后 tick 18843/19129 出现 `EP0 e00002ed`，主机 89.126 秒见 `USB []`。断开前最后一次 D9 快照 `panic: False`，没有 panic 文本记录；壁纸与 THP 阶段仍未采到。20:20:44 平板再次出现在 fastboot（`slot-retry-count:a=0`），无法从日志区分 panic 自动进 fastboot 还是手动操作。
 - 20:21:39 只执行 `fastboot reboot` 后 4 秒设备仍回到 fastboot（未清 IMEM 重启原因）；20:23:48 重刷同镜像后启动。本次不启动任何 EP0 读取，只用 ioreg 观察 USB：`0x1209:1` 在 20:24:23（+35 秒）出现，20:24:49（+61 秒）消失，随后 90 秒未再出现，也未回到 fastboot；当前主机 USB 树已无平板。原因待查（二次 USB 会话未起或被拔线）。
 
 ## Ub36HZ 候选：延迟中断屏蔽门限 8 ms · 2026-12-23
 
-本地镜像（本地记录），SHA-256 `d31ec7780812698b5ffd8e85c2a857680a6e8fdec9a6899a698bfbd70382e512`，40,902,656 字节，预检（本地记录）通过，19:59 已刷写。
+[本地镜像](../private/ufs-active.Ub36HZ/release/HES-E9-4K-OD-SMP-HWSCHED-Render-boot_a.img)，SHA-256 `d31ec7780812698b5ffd8e85c2a857680a6e8fdec9a6899a698bfbd70382e512`，40,902,656 字节，[预检](../private/ufs-active.Ub36HZ/release/preflight.txt)通过，19:59 已刷写。
 
 - 与 SrI8VA 解包比对：`kernel.macho`、`.gpuaddon`、`.trustcache`、`scratch-data.img` 逐字节相同；内核参数只新增 `ml-timeout-interrupt-masked-b=8000000000`（8 ms，XNU 自带 machine timeout 后段覆盖，作用于 `bsd_init` 之后的 `interrupt_masked_timeout`）。`hes-d88-manifest.py` 的 `HES_QUIET_BOOT` 块写入并断言该参数；早段仍保留 500 µs 采样点。
 - 目的：避开照片中 `maintenance_ack_ipi` 超过 500 µs 的 panic，争取维持桌面并让 USB 日志采集到桌面阶段。注意 `hes_irq_observe` 仅在 `limit == 12000` 时放宽普通屏蔽段，改门限后 8–35.5 ms 的普通屏蔽段会直接 panic；实机此前普通屏蔽峰值约 1.3 ms。
@@ -379,7 +379,7 @@ h7Y92Z 本地镜像（本地记录），SHA-256 `2cb82f1a8b602814ce8d2d7d35ea4e7
 
 ## SrI8VA 候选：仅去掉 CA 节流参数 · 2026-12-23
 
-本地镜像（本地记录），SHA-256 `a89318d7352745190ca154d3aecbab0b0f8bb65da52b7d5afb74775599abb1a1`，40,902,656 字节，预检（本地记录）通过，未刷写。
+[本地镜像](../private/ufs-active.SrI8VA/release/HES-E9-4K-OD-SMP-HWSCHED-Render-boot_a.img)，SHA-256 `a89318d7352745190ca154d3aecbab0b0f8bb65da52b7d5afb74775599abb1a1`，40,902,656 字节，[预检](../private/ufs-active.SrI8VA/release/preflight.txt)通过，未刷写。
 
 - 与 VFUQIq 解包逐字节对比：`kernel.macho`、`.gpuaddon`、`.trustcache`、`scratch-data.img` 摘要相同；内核参数只少 `ca-triple-buffer=1`、`ca-free-wakeup=1`、`ci-mps=0` 三项。构建时设 `HES_ICELAND_CA=0`，其它环境与 VFUQIq 相同。
 - 目的：VFUQIq 中 WindowServer 提交停在 37 次（约 97.5 秒后 `F9` 不再变化），而 8c78Tu（没有这三项参数）的 WindowServer 持续提交到 500 次以上。本次只去掉参数，检验 WindowServer 停摆是否来自 NativeMetal 的 CA 节流/提前唤醒钩子。`HES_AIR_PACK=1` 仍保留，v7 插件、preempt-trace 与全部内核、显示、触控代码不变。
@@ -387,17 +387,17 @@ h7Y92Z 本地镜像（本地记录），SHA-256 `2cb82f1a8b602814ce8d2d7d35ea4e7
 
 ## VFUQIq 实机仍黑屏 · 2026-12-23
 
-本地镜像（本地记录）沿用 HyCcrc 显示配置，自动登录 hes，临时 Data。刷写日志（本地记录）记录只写入 `boot_a`，A 槽重试 6 → 7，`slot-unbootable:a=no`，重启一次。fastboot 自动读取 super 信息不受支持，未写入 super。用户确认仍黑屏。BBDNaH 已由此版替代。
+[本地镜像](../private/ufs-active.VFUQIq/release/HES-E9-4K-OD-SMP-HWSCHED-Render-boot_a.img)沿用 HyCcrc 显示配置，自动登录 hes，临时 Data。[刷写日志](../private/boot-log.akJGe1/flash.log)记录只写入 `boot_a`，A 槽重试 6 → 7，`slot-unbootable:a=no`，重启一次。fastboot 自动读取 super 信息不受支持，未写入 super。用户确认仍黑屏。BBDNaH 已由此版替代。
 
-- 本次 USB（本地记录） 在重启后 34.65 秒出现，约 214.15 秒断开。断开前未收到 panic。重启命令后约 263.7 秒，同一台平板再次出现在 fastboot，未执行第二次刷写。无法从日志区分手动和自动重启。以下时刻从系统 USB 出现算起，按主机接收时间统计。
-- 启动与温度（本地记录） 在 15.8 秒见 WindowServer 和 loginwindow，46.2 秒见画面传输和换帧完成，99.7 秒见 Finder 和 Dock，均比 HyCcrc 晚。TSENS 采样峰值 56.7°C，末次 perf_sets=0。采样中 UFS、S1 和 MCQ 错误数均为零，持久化写入页为零。芯片采样无法判断机身温度。
-- 提交记录（本地记录） 在 99.74 至 174.82 秒连续 12 次 F9 均为 `37 37 37 37 37 0 0`。进入、获锁和返回各 37 次，显式围栏等待和返回各 37 次，所监测的直接送显调用数为零。未见这些路径积压。其他客户端累计 3312 次提交。应查 WindowServer 后续为何缺少新提交，现有计数无法排除其他等待。
-- 帧记录（本地记录） 的 31～33 帧，网格和中央采样全黑，源摘要均为 `04e95245`。第 32 帧仅 84/3317760 个非黑像素，位于左上角。三帧写入追踪覆盖不完整，第 32 帧有复制后复查失败记录，不能据此排除同步问题。
-- 触控记录（本地记录） 见配对前后 HID 按下、混合、抬起报告返回成功，出现一次正文校验重读成功标记。标记仅按类别首次记录，触点来源和桌面响应未确认。
+- [本次 USB](../private/boot-log.akJGe1/raw.jsonl) 在重启后 34.65 秒出现，约 214.15 秒断开。断开前未收到 panic。重启命令后约 263.7 秒，同一台平板再次出现在 fastboot，未执行第二次刷写。无法从日志区分手动和自动重启。以下时刻从系统 USB 出现算起，按主机接收时间统计。
+- [启动与温度](../private/boot-log.akJGe1/ufs.txt) 在 15.8 秒见 WindowServer 和 loginwindow，46.2 秒见画面传输和换帧完成，99.7 秒见 Finder 和 Dock，均比 HyCcrc 晚。TSENS 采样峰值 56.7°C，末次 perf_sets=0。采样中 UFS、S1 和 MCQ 错误数均为零，持久化写入页为零。芯片采样无法判断机身温度。
+- [提交记录](../private/boot-log.akJGe1/timeline.txt) 在 99.74 至 174.82 秒连续 12 次 F9 均为 `37 37 37 37 37 0 0`。进入、获锁和返回各 37 次，显式围栏等待和返回各 37 次，所监测的直接送显调用数为零。未见这些路径积压。其他客户端累计 3312 次提交。应查 WindowServer 后续为何缺少新提交，现有计数无法排除其他等待。
+- [帧记录](../private/boot-log.akJGe1/frames.txt) 的 31～33 帧，网格和中央采样全黑，源摘要均为 `04e95245`。第 32 帧仅 84/3317760 个非黑像素，位于左上角。三帧写入追踪覆盖不完整，第 32 帧有复制后复查失败记录，不能据此排除同步问题。
+- [触控记录](../private/boot-log.akJGe1/events.txt) 见配对前后 HID 按下、混合、抬起报告返回成功，出现一次正文校验重读成功标记。标记仅按类别首次记录，触点来源和桌面响应未确认。
 
 ### VFUQIq 离线验证
 
-镜像 40,902,656 字节。SHA-256 清单（本地记录）和成品预检（本地记录）通过。已通过扩展离线测试、触控上报回放、显示交接和成品 ARM64 Goodix/UFS 回放。复查命令为 `python3.14 -B hes/scripts/test-ufs-image.py private/ufs-active.VFUQIq`。
+镜像 40,902,656 字节。[SHA-256 清单](../private/ufs-active.VFUQIq/release/SHA256SUMS)和[成品预检](../private/ufs-active.VFUQIq/release/preflight.txt)通过。已通过扩展离线测试、触控上报回放、显示交接和成品 ARM64 Goodix/UFS 回放。复查命令为 `python3.14 -B hes/scripts/test-ufs-image.py private/ufs-active.VFUQIq`。
 
 - [HID 回放](tests/touch_delivery.py)复现先按住、后配对、没有新帧时漏报。修正后由工作循环读取最新触点，已松手的旧点击不会补发。测试还覆盖重复配对、失败重试和多指抬起。主机模拟了设备注册和报告接收，不能证明桌面收到点击。
 - [Goodix 回放](tests/goodix.cpp)复现校验失败或触点簇超限后，按住的手指被重新学成空白基线。现在仍取消异常帧的触点，保留已完成的基线。连续两次拒绝、硬件复位或传输失败时重新建立基线。日志只确认见过这两类拒绝，未记录当时的真实手势。
@@ -405,18 +405,18 @@ h7Y92Z 本地镜像（本地记录），SHA-256 `2cb82f1a8b602814ce8d2d7d35ea4e7
 
 ## HyCcrc 实机 · 2026-12-23
 
-同一台 canoe 在本地时间 17 时 00 分 42 秒重启（本地记录）。仅写入 `boot_a`，A 槽重试 0 → 7，`slot-unbootable:a=no`。fastboot 自动探测 `super` 的读取不受支持。没有改动 B 槽或持久化 Data。用户持续看到黑屏并报告机身发烫，本轮提前结束。Mac 端口日志（本地记录）在 17 时 10 分 56 秒记录断开。采集端 `KeyboardInterrupt` 来自主机主动停止。用户随后确认已手动重启回安卓，未再刷写。
+同一台 canoe 在本地时间 17 时 00 分 42 秒[重启](../private/boot-log.PigKFK/flash.log)。仅写入 `boot_a`，A 槽重试 0 → 7，`slot-unbootable:a=no`。fastboot 自动探测 `super` 的读取不受支持。没有改动 B 槽或持久化 Data。用户持续看到黑屏并报告机身发烫，本轮提前结束。[Mac 端口日志](../private/boot-log.PigKFK/usb-host.txt)在 17 时 10 分 56 秒记录断开。采集端 `KeyboardInterrupt` 来自主机主动停止。用户随后确认已手动重启回安卓，未再刷写。
 
-下面的时刻从系统 USB 出现（本地记录）算起，约在主机发出重启后 34.8 秒。按主机接收时间统计，事件队列有延迟，不同来源不作精确相减。
+下面的时刻从[系统 USB 出现](../private/boot-log.PigKFK/raw.jsonl)算起，约在主机发出重启后 34.8 秒。按主机接收时间统计，事件队列有延迟，不同来源不作精确相减。
 
 | 证据 | 结果 |
 | --- | --- |
-| 启动与 UFS（本地记录） | 10.1 秒见 WindowServer 和 loginwindow，41.0 秒记录到首次传输和换帧完成，75.7 秒见 Finder 和 Dock。设备时钟从首次成功提交到首次传输为 24.332 秒。前 199.5 秒物理读取平均 30.53 MiB/s，需求读取 26.85 MiB/s，G5 双通道。这是启动负载的平均值，不能用于估计顺序读取上限。 |
-| 合成与复制（本地记录） | 第 1 帧走 RGBA16 直扫，源缓冲被复用后切换到双槽复制。第 31、32、33 帧 Surface 为 2、3、2，队列 0 写入围栏分别为 `26`、`29`、`2a`（十六进制），各自完成值相同。源摘要都为 `04e95245`，网格 0/1440，中央 0/1024，复制差异为 0。第 32 帧全屏非黑仅 84/3317760，位于左上角。未获得第 95～97 帧，不能用本轮判定此前闪烁已解决。 |
-| 提交与温度（本地记录） | 80.78 至 573.64 秒，连续 84 份完整采样均为 `ws_ok=34 ws_error=0`。另有非 WindowServer 提交，峰值 4863。尚不清楚是客户端停止发起、调用卡在返回前，还是其他等待。95 份完整 PDP 样本中最高 84.1°C，出现在 65.90 秒。前十份请求模式 2，至模式 0 已有 864 次成功 SET。断开前末批不完整，其中温度字段为 51.3°C。TSENS 读数不能代替电池或外壳测温，最近一次档位回读也不能代替频率实测。 |
-| Goodix（本地记录） | GPI 通道启动。版本选择第二布局，帧地址 `0x10474`，AFE 原始输出应答成功。记录到 GPIO 锁存、类型 10 矩阵、基线。首次触点在关键记录 282，HID 配对在 328。随后 3310 字节读取分别遇到触点输出异常和正文校验失败。旧驱动只记录初次触点及每类首次错误，不能推出持续错误率或实际点击成功。 |
-| 进程与内存（本地记录） | 约 403 秒首次收到 Jetsam 空闲退出，去重后 792 个 PID，其中 AirPlayXPCHelper 170、trustd 121。临时 Data 驻留页最高一次采样为 540686，后来回落至 435978。队列累计丢弃峰值 75815。空闲退出出现晚于黑帧，无法据此认定泄漏或解释最初黑屏。 |
-| 异常（本地记录） | 普通中断屏蔽一次超过记录门限，峰值 1009.54 微秒，恢复点在 `_waitq_wakeup64_nthreads_locked+0x1d0`。无本轮 panic 记录，已采样的 UFS、S1 和 MCQ 错误计数为 0。 |
+| [启动与 UFS](../private/boot-log.PigKFK/ufs-200.txt) | 10.1 秒见 WindowServer 和 loginwindow，41.0 秒记录到首次传输和换帧完成，75.7 秒见 Finder 和 Dock。设备时钟从首次成功提交到首次传输为 24.332 秒。前 199.5 秒物理读取平均 30.53 MiB/s，需求读取 26.85 MiB/s，G5 双通道。这是启动负载的平均值，不能用于估计顺序读取上限。 |
+| [合成与复制](../private/boot-log.PigKFK/frames.txt) | 第 1 帧走 RGBA16 直扫，源缓冲被复用后切换到双槽复制。第 31、32、33 帧 Surface 为 2、3、2，队列 0 写入围栏分别为 `26`、`29`、`2a`（十六进制），各自完成值相同。源摘要都为 `04e95245`，网格 0/1440，中央 0/1024，复制差异为 0。第 32 帧全屏非黑仅 84/3317760，位于左上角。未获得第 95～97 帧，不能用本轮判定此前闪烁已解决。 |
+| [提交与温度](../private/boot-log.PigKFK/ufs-full.txt) | 80.78 至 573.64 秒，连续 84 份完整采样均为 `ws_ok=34 ws_error=0`。另有非 WindowServer 提交，峰值 4863。尚不清楚是客户端停止发起、调用卡在返回前，还是其他等待。95 份完整 PDP 样本中最高 84.1°C，出现在 65.90 秒。前十份请求模式 2，至模式 0 已有 864 次成功 SET。断开前末批不完整，其中温度字段为 51.3°C。TSENS 读数不能代替电池或外壳测温，最近一次档位回读也不能代替频率实测。 |
+| [Goodix](../private/boot-log.PigKFK/events.txt) | GPI 通道启动。版本选择第二布局，帧地址 `0x10474`，AFE 原始输出应答成功。记录到 GPIO 锁存、类型 10 矩阵、基线。首次触点在关键记录 282，HID 配对在 328。随后 3310 字节读取分别遇到触点输出异常和正文校验失败。旧驱动只记录初次触点及每类首次错误，不能推出持续错误率或实际点击成功。 |
+| [进程与内存](../private/boot-log.PigKFK/timeline.txt) | 约 403 秒首次收到 Jetsam 空闲退出，去重后 792 个 PID，其中 AirPlayXPCHelper 170、trustd 121。临时 Data 驻留页最高一次采样为 540686，后来回落至 435978。队列累计丢弃峰值 75815。空闲退出出现晚于黑帧，无法据此认定泄漏或解释最初黑屏。 |
+| [异常](../private/boot-log.PigKFK/irq.txt) | 普通中断屏蔽一次超过记录门限，峰值 1009.54 微秒，恢复点在 `_waitq_wakeup64_nthreads_locked+0x1d0`。无本轮 panic 记录，已采样的 UFS、S1 和 MCQ 错误计数为 0。 |
 
 ### 采集后的离线修改
 
@@ -426,18 +426,18 @@ h7Y92Z 本地镜像（本地记录），SHA-256 `2cb82f1a8b602814ce8d2d7d35ea4e7
 
 ## cdSceD 实机 · 2026-12-23
 
-刷写记录（本地记录）显示同一台 canoe 处于 bootloader fastboot。16 时 53 分仅写入 `boot_a`，发送和写入均返回 OKAY。重新激活 A 槽后，重试次数从 6 恢复到 7，`slot-unbootable:a` 为 `no`。主机发出一次重启。fastboot 自动探测 `super` 时只读命令不受支持。没有写入 `super`、`boot_b` 或持久化 Data。
+[刷写记录](../private/boot-log.pdHW42/flash.log)显示同一台 canoe 处于 bootloader fastboot。16 时 53 分仅写入 `boot_a`，发送和写入均返回 OKAY。重新激活 A 槽后，重试次数从 6 恢复到 7，`slot-unbootable:a` 为 `no`。主机发出一次重启。fastboot 自动探测 `super` 时只读命令不受支持。没有写入 `super`、`boot_b` 或持久化 Data。
 
-用户约一分钟时确认看到苹果标志或进度条。主机 USB 记录（本地记录）显示重启后约 1.96 秒，原端口创建设备失败，代码 `0xe00002bc`。此时没有识别出系统日志设备，不能据此认定平板已崩溃。采集以本轮原始记录（本地记录）为准，不将 8c78Tu 的画面样本计入本轮。
+用户约一分钟时确认看到苹果标志或进度条。[主机 USB 记录](../private/boot-log.pdHW42/usb-host.txt)显示重启后约 1.96 秒，原端口创建设备失败，代码 `0xe00002bc`。此时没有识别出系统日志设备，不能据此认定平板已崩溃。采集以[本轮原始记录](../private/boot-log.pdHW42/raw.jsonl)为准，不将 8c78Tu 的画面样本计入本轮。
 
 ## Iceland 显示对照与故障判读 · 2026-12-23
 
-用户确认 `cdSceD` 持续停在进度条。第一次观察结束与补采（本地记录）之间存在间隔。端口记录（本地记录）覆盖到手动返回 fastboot，未见有效的系统日志接口。`HyCcrc` 也曾出现同一主机创建设备错误，后续成功枚举。两次结果还无法把进度条停滞归因于这组图形设置。
+用户确认 `cdSceD` 持续停在进度条。第一次观察结束与[补采](../private/boot-log.pdHW42/resume/events.txt)之间存在间隔。[端口记录](../private/boot-log.pdHW42/resume/usb-host-full.txt)覆盖到手动返回 fastboot，未见有效的系统日志接口。`HyCcrc` 也曾出现同一主机创建设备错误，后续成功枚举。两次结果还无法把进度条停滞归因于这组图形设置。
 
 | 用途 | boot_a 与预检 | SHA-256 |
 | --- | --- | --- |
-| 主测版 | cdSceD（本地记录） · 预检（本地记录） | `548d924432bfe3f3c4f421deadedaa709be8d7894dea558c10741ba910a5d36d` |
-| 对照版 | HyCcrc（本地记录） · 预检（本地记录） | `39a99a8d8aa72645d636843da3b86fd010f70833571dd2d2c65c106548873876` |
+| 主测版 | [cdSceD](../private/ufs-active.cdSceD/release/HES-E9-4K-OD-SMP-HWSCHED-Render-boot_a.img) · [预检](../private/ufs-active.cdSceD/release/preflight.txt) | `548d924432bfe3f3c4f421deadedaa709be8d7894dea558c10741ba910a5d36d` |
+| 对照版 | [HyCcrc](../private/ufs-active.HyCcrc/release/HES-E9-4K-OD-SMP-HWSCHED-Render-boot_a.img) · [预检](../private/ufs-active.HyCcrc/release/preflight.txt) | `39a99a8d8aa72645d636843da3b86fd010f70833571dd2d2c65c106548873876` |
 
 两版均使用同一个 32 KiB 线程栈内核、HES HWSCHED、GPU 插件包、信任缓存和临时 Data。解包逐字节比较后，除了 `/chosen/random-seed`，设备树只差 `/chosen/text-fixups`。引导配置仅差下面三项参数。固件前缀中的压缩段解开后只有 RSDS 调试标识的 8 个字节不同。两版保留 `hes-hid-only=1` 和 `hes-preempt-trace=1`。5 至不足 10 ms 的禁止抢占只记录，10 ms 仍触发保护，这会影响重启表现。对应临界区的耗时还没有实机定位。
 
@@ -477,13 +477,13 @@ python3.14 -B hes/scripts/login-display-report.py < private/boot-log.eZYy3T/even
 
 ## 8c78Tu 实机 · 2026-12-23
 
-镜像摘要（本地记录）中 boot_a 的 SHA-256 为 `2aadc59073de758a88a4453a965ea7697a5203f9cabd048326fcd72328219a21`，40,902,656 字节。刷写记录（本地记录）显示仅写 boot_a，重新激活 A 槽后重试次数由 6 恢复到 7，unbootable 为 no，主机发送了一次 reboot。未向 super、boot_b 或持久化 Data 写入。
+[镜像摘要](../private/ufs-active.8c78Tu/release/SHA256SUMS)中 boot_a 的 SHA-256 为 `2aadc59073de758a88a4453a965ea7697a5203f9cabd048326fcd72328219a21`，40,902,656 字节。[刷写记录](../private/boot-log.eZYy3T/flash.log)显示仅写 boot_a，重新激活 A 槽后重试次数由 6 恢复到 7，unbootable 为 no，主机发送了一次 reboot。未向 super、boot_b 或持久化 Data 写入。
 
-**第一次启动**。苹果标志和进度条后能看到 Finder 菜单、壁纸和中央黑色矩形，四角有台阶。用户反馈闪烁、触摸无反应，照片下沿未见 Dock。重启命令后 34.78 秒出现系统 USB，38.09 秒消失。Mac 端记录（本地记录）显示主机阻止该次设备匹配，未发布接口。这 3.3 秒不能用作崩溃时间。
+**第一次启动**。苹果标志和进度条后能看到 Finder 菜单、壁纸和中央黑色矩形，四角有台阶。用户反馈闪烁、触摸无反应，照片下沿未见 Dock。重启命令后 34.78 秒出现系统 USB，38.09 秒消失。[Mac 端记录](../private/boot-log.eZYy3T/usb-host.txt)显示主机阻止该次设备匹配，未发布接口。这 3.3 秒不能用作崩溃时间。
 
 照片中的 `HES LATE PANIC` 报告 `preemption disable timeout exceeded`。用本版绘字字模对照两份文字，起止为 5,726,576,231 和 5,726,752,906，相差 176,675 个 XNU 时间单位。按 24 MHz 换算为 7.361 ms，扣除中断后屏显 7.160 ms，超过 5 ms。与 CgALUF 的 500 µs 中断屏蔽超时分属[禁止抢占](../xnu/osfmk/arm/preemption_disable.c#L360)和中断屏蔽两条路径。本版 `FIRST CALLER` 为 `fffffff00c4214d8`，回退一条指令为 `kern_timeout_try_panic` 内的 `bl _panic`。这个地址只能定位[报告者](../xnu/osfmk/kern/timeout.c#L310)，尚不能定位在哪个函数开始禁止抢占，也不能把黑块和 panic 直接关联。
 
-**自动重启后**。相对主机第一次 reboot 的 313.78 秒，出现另一个 USB 实例 4295039214。原始记录（本地记录）和事件（本地记录）的本次有效载荷来自这个实例。用户再次看到中央黑块或闪烁，触摸无响应。
+**自动重启后**。相对主机第一次 reboot 的 313.78 秒，出现另一个 USB 实例 4295039214。[原始记录](../private/boot-log.eZYy3T/raw.jsonl)和[事件](../private/boot-log.eZYy3T/events.txt)的本次有效载荷来自这个实例。用户再次看到中央黑块或闪烁，触摸无响应。
 
 - 第 95、96、97 次送显的源画面非黑点依次为 1216、6、1216（共 1440 点）。三次中央区域均为 0/1024，源与拷贝在抽样点上没有差异。第 96 次顶部左、右和底部的非黑点为 215、0、0。第 112 次变为 2560、2560、3200。底部有像素不能证明 Dock 已画出。槽号 1、0、1 指 DPU 目标页，不能直接当作源 IOSurface 标识。
 - 触控已经到 `ROUTE 5 6 0 0`、`GPI 6 0 0 2` 和 `IRQ`。随后是 `HEADER INVALID`、`FAIL phase=3 spi=0`、`BAD FRAME` 和 `PAIRED`。对照 [ThpSession](package/HesThp.h) 可知 SPI 提交返回成功而帧解码失败。HID 配对无法替代有效触点。当前记录不能区分总线返回恒定值、协议偏移、帧长度或校验和不匹配。
@@ -491,13 +491,13 @@ python3.14 -B hes/scripts/login-display-report.py < private/boot-log.eZYy3T/even
 
 ### 第二次启动的证据边界
 
-用户进一步确认 Dock、桌面图标和右侧菜单都缺失。对照源帧记录（本地记录），第 95～97 帧已有明暗交替。第 111～113 帧（本地记录）各有 1216 个全屏非黑点，中央仍全部为黑，副本抽样差异为零。第 112 帧右上角虽有 2560 个非黑点，亮度跳变数为 0。纯色背景也会计为非黑。进程在运行、底部有像素和已完成送显均不能证明用户看到了 Dock。显示拷贝上游已经有问题，仍需查明具体哪个图层或缓冲区出现错误。
+用户进一步确认 Dock、桌面图标和右侧菜单都缺失。对照[源帧记录](../private/boot-log.eZYy3T/frames.txt#L256)，第 95～97 帧已有明暗交替。[第 111～113 帧](../private/boot-log.eZYy3T/frames.txt#L286)各有 1216 个全屏非黑点，中央仍全部为黑，副本抽样差异为零。第 112 帧右上角虽有 2560 个非黑点，亮度跳变数为 0。纯色背景也会计为非黑。进程在运行、底部有像素和已完成送显均不能证明用户看到了 Dock。显示拷贝上游已经有问题，仍需查明具体哪个图层或缓冲区出现错误。
 
-触控事件（本地记录）依次为 IRQ 注册、无效帧头、完整帧解析失败、坏帧和配对。没有可验证的有效触点。自动重启后记录的中断屏蔽峰值另属一条诊断路径，不能据此给首次重启的 7.160 ms 临界区归因。
+[触控事件](../private/boot-log.eZYy3T/events.txt#L640)依次为 IRQ 注册、无效帧头、完整帧解析失败、坏帧和配对。没有可验证的有效触点。自动重启后记录的中断屏蔽峰值另属一条诊断路径，不能据此给首次重启的 7.160 ms 临界区归因。
 
 ## Fbmf6M 离线验证 · 2026-12-23
 
-成品（本地记录） 为 40,902,656 字节，SHA-256 为 `4f8f8998198822386988c5be7e831c21929a3ad103d1edcc48e491deb0f50f39`。成品检查（本地记录）已通过，保留同目录原厂 boot_a。该候选版没有写入设备。
+[成品](../private/ufs-active.Fbmf6M/release/HES-E9-4K-OD-SMP-HWSCHED-Render-boot_a.img) 为 40,902,656 字节，SHA-256 为 `4f8f8998198822386988c5be7e831c21929a3ad103d1edcc48e491deb0f50f39`。[成品检查](../private/ufs-active.Fbmf6M/release/preflight.txt)已通过，保留同目录原厂 boot_a。该候选版没有写入设备。
 
 | 范围 | 复现与处理 | 实机仍需确认 |
 | --- | --- | --- |
@@ -519,15 +519,15 @@ python3.14 -B hes/scripts/test-ufs-image.py private/ufs-active.Fbmf6M
 
 | 启动 | 人眼观察和日志 | 判断 |
 | --- | --- | --- |
-| 3a8KqC | 采集（本地记录）一直到重启后约 464.5 秒。菜单缺块、闪烁，Dock 不可见，触摸无响应 | 32 KiB 线程栈覆盖了上一版报告的栈深。采集期间未收到 panic，不能推断已解决后续重启 |
-| 15DGbk 首次 | 只写 boot_a（本地记录），A 槽重试从 6 恢复到 7。苹果标志和进度条后黑屏，菜单先显示，壁纸很晚出现。中央固定矩形闪烁，Dock 不可见，触摸无响应，随后用户看到自动重启 | 首次启动期间系统 USB 未枚举。未收到当次 panic，不能据此判断是栈、AMFI、内存、看门狗还是硬件复位 |
-| 15DGbk 自动重启 | USB 4295032667（本地记录）在首次 fastboot 断开约 328.6 秒后出现。用户报告整屏闪烁。Finder 和 Dock 均已启动 | 续采（本地记录）仍是同一 USB 实例。两段有效数据相隔约 94 秒，最后断开由用户拔线，不能计为第二次崩溃 |
+| 3a8KqC | [采集](../private/boot-log.uvK3Ga/events.txt)一直到重启后约 464.5 秒。菜单缺块、闪烁，Dock 不可见，触摸无响应 | 32 KiB 线程栈覆盖了上一版报告的栈深。采集期间未收到 panic，不能推断已解决后续重启 |
+| 15DGbk 首次 | [只写 boot_a](../private/boot-log.l4UFNG/flash.log)，A 槽重试从 6 恢复到 7。苹果标志和进度条后黑屏，菜单先显示，壁纸很晚出现。中央固定矩形闪烁，Dock 不可见，触摸无响应，随后用户看到自动重启 | 首次启动期间系统 USB 未枚举。未收到当次 panic，不能据此判断是栈、AMFI、内存、看门狗还是硬件复位 |
+| 15DGbk 自动重启 | [USB 4295032667](../private/boot-log.l4UFNG/events.txt)在首次 fastboot 断开约 328.6 秒后出现。用户报告整屏闪烁。Finder 和 Dock 均已启动 | [续采](../private/boot-log.l4UFNG/resume/live.txt)仍是同一 USB 实例。两段有效数据相隔约 94 秒，最后断开由用户拔线，不能计为第二次崩溃 |
 
-fastboot 自动读取 super 的请求被设备拒绝，随后 boot_a 的发送、写入、重新激活和重启均成功。没有写入 super、boot_b 或持久化 Data。旧版摘要（本地记录）和本版摘要（本地记录）分别保留。不要用 15DGbk 首次启动的时间作为自动重启的起点。
+fastboot 自动读取 super 的请求被设备拒绝，随后 boot_a 的发送、写入、重新激活和重启均成功。没有写入 super、boot_b 或持久化 Data。[旧版摘要](../private/ufs-active.3a8KqC/release/SHA256SUMS)和[本版摘要](../private/ufs-active.15DGbk/release/SHA256SUMS)分别保留。不要用 15DGbk 首次启动的时间作为自动重启的起点。
 
 ## 苹果标志消失后为何长时间黑屏
 
-3a8KqC 画面（本地记录）的第 32 和 64 次复制仅有 347 和 348 个非黑像素，第 128 次有 3,317,717 个。15DGbk 自动重启画面（本地记录）更清楚地记录了过程。
+[3a8KqC 画面](../private/boot-log.uvK3Ga/frames.txt)的第 32 和 64 次复制仅有 347 和 348 个非黑像素，第 128 次有 3,317,717 个。[15DGbk 自动重启画面](../private/boot-log.l4UFNG/frames.txt)更清楚地记录了过程。
 
 | 复制序号 | 送显前非黑像素，共 3,317,760 个 | 实际能确认的内容 |
 | --- | ---: | --- |
@@ -543,9 +543,9 @@ Dock 设置为底部，自动隐藏关闭。自动重启后的 Dock PID 为 557�
 
 ## Goodix 触控
 
-上版（本地记录）已配对 HID，但 `THP FAIL phase=2 spi=-110`，没有有效接触点。15DGbk 在 自动重启后（本地记录）报告 `THP BUS SE2 1 20202864 0 927c00`、`THP BUS DOMAIN 0 0 0 0`、`THP BUS FIFO 0 41 0 0`、`THP SPI FAIL`，随后才有 `THP PAIRED`。SPI 控制器报告 FIFO 禁用，DMA 在进入地址域配置前失败，退回 FIFO 后未得到有效帧。当前日志未区分寄存器映射、通道占用、内存分配和路由前置检查。系统支持触摸输入也需要先收到来自实际触控芯片的有效数据。
+[上版](../private/boot-log.uvK3Ga/timeline.txt)已配对 HID，但 `THP FAIL phase=2 spi=-110`，没有有效接触点。15DGbk 在 [自动重启后](../private/boot-log.l4UFNG/timeline.txt)报告 `THP BUS SE2 1 20202864 0 927c00`、`THP BUS DOMAIN 0 0 0 0`、`THP BUS FIFO 0 41 0 0`、`THP SPI FAIL`，随后才有 `THP PAIRED`。SPI 控制器报告 FIFO 禁用，DMA 在进入地址域配置前失败，退回 FIFO 后未得到有效帧。当前日志未区分寄存器映射、通道占用、内存分配和路由前置检查。系统支持触摸输入也需要先收到来自实际触控芯片的有效数据。
 
-参考 [Linux GENI SPI](https://github.com/torvalds/linux/blob/master/drivers/spi/spi-geni-qcom.c)、[Linux GPI](https://github.com/torvalds/linux/blob/master/drivers/dma/qcom/gpi.c)、[UniXNU 输入适配](https://unixnu.com/porting/input)、[Iceland](../iceland/package/touch/IcelandTouchProbe.cpp)、[Sheng](../sheng/package/TouchProbe.cpp) 和 SM8850 Pudding（本地记录）。HES 的芯片、供电和引脚取自[板级设备树核对](tests/live.py)，使用 QUP1 SE2，GPI 与 QUP 分别为 SID 0xb6、0xa3。两个流共用一个与 UFS、USB 分开的 32 KiB 数据区。没有套用其他平板的面板指令、触控固件或存储地址域。
+参考 [Linux GENI SPI](https://github.com/torvalds/linux/blob/master/drivers/spi/spi-geni-qcom.c)、[Linux GPI](https://github.com/torvalds/linux/blob/master/drivers/dma/qcom/gpi.c)、[UniXNU 输入适配](https://unixnu.com/porting/input)、[Iceland](../iceland/package/touch/IcelandTouchProbe.cpp)、[Sheng](../sheng/package/TouchProbe.cpp) 和 [SM8850 Pudding](../private/sm8850-ref/daisukiKaffuChino-UniXNU-pudding/scripts/pudding_touch.c)。HES 的芯片、供电和引脚取自[板级设备树核对](tests/live.py)，使用 QUP1 SE2，GPI 与 QUP 分别为 SID 0xb6、0xa3。两个流共用一个与 UFS、USB 分开的 32 KiB 数据区。没有套用其他平板的面板指令、触控固件或存储地址域。
 
 ## 其余 32 个着色器
 
@@ -557,7 +557,7 @@ Dock 设置为底部，自动隐藏关闭。自动重启后的 Dock PID 为 557�
 | SkyLight | 23 | 0 | 10 | 33 / 33 | 23 个普通键、37 个参数组合，共 60 |
 | 合计 | 241 | 13 | 19 | **273 / 273** | **312** |
 
-编译结果（本地记录）中所有项均从原库编译，失败数和使用合成常量数均为 0。[显卡补丁](gpu/hes-a840-render.patch)通过[独立构建](scripts/hes_metal.py)叠加到本地 NativeMetal 的 HES Gen8 改动，不覆盖原工作树。适用芯片为 A840 `0x44050a31`，缓存格式为 NMAIRPK1，程序版本为 `v39hes2`。
+[编译结果](../private/gpu/hes-a840-render-v5/air-cache-52fb007271b02043.json)中所有项均从原库编译，失败数和使用合成常量数均为 0。[显卡补丁](gpu/hes-a840-render.patch)通过[独立构建](scripts/hes_metal.py)叠加到本地 NativeMetal 的 HES Gen8 改动，不覆盖原工作树。适用芯片为 A840 `0x44050a31`，缓存格式为 NMAIRPK1，程序版本为 `v39hes2`。
 
 | 类型 | 入口 |
 | --- | --- |

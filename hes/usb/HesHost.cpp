@@ -4,12 +4,15 @@
 #include "OriginalUsbXhciABI.h"
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOMapper.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <libkern/OSKextLib.h>
 #include <kern/clock.h>
 #include <kern/thread_call.h>
 #include "HesTypeC.h"
 #include "HesConnectorInfo.h"
+#include "HesHostPages.h"
+#include "HesHostMapper.inc"
 
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
@@ -261,6 +264,39 @@ struct HostTree {
 };
 HesUsbHostNub *owner;
 HesDwc3Xhci *driver;
+HesHostMapper *dma;
+bool dmaStarted;
+struct DmaStats {
+    bool have=false;
+    unsigned mapped=0,returned=0,rejected=0;
+} dmaStats;
+static bool startMapper(HesUsbHostNub *nub,const hesusb::HostBinding &link){
+    auto *platform=IOService::getPlatform();
+    if(!platform || dma)return false;
+    dma=OSTypeAlloc(HesHostMapper);
+    if(!dma || !dma->init() || !dma->configure(link) || !dma->attach(platform))return false;
+    dmaStarted=dma->start(platform);
+    if(!dmaStarted || !nub->setProperty("iommu-parent",dma))return false;
+    // Check the exact provider lookup used by 26C5035r before allowing
+    // AppleUSBXHCI to create even the first command ring.
+    auto *match=IOMapper::copyMapperForDevice(nub);
+    const bool valid=match==dma;
+    OSSafeReleaseNULL(match);
+    return valid;
+}
+static bool stopMapper(bool canDetach){
+    if(!dma)return true;
+    dma->disconnect(dmaStats.mapped,dmaStats.returned,dmaStats.rejected);
+    dmaStats.have=true;
+    if(!canDetach)return false;
+    if(auto *p=dma->getProvider()){
+        if(dmaStarted)dma->stop(p);
+        dma->detach(p);
+    }
+    dmaStarted=false;
+    OSSafeReleaseNULL(dma);
+    return dmaStats.mapped==dmaStats.returned;
+}
 int registered;
 // The only wired log channel is unavailable for the entire OTG session.
 // Retain an actual observation with endpoints and replay it when the
@@ -302,9 +338,15 @@ extern "C" void hes_connector_tick(){
 }
 extern "C" void hes_dp_report();
 extern "C" void hes_dp_link_history();
+extern "C" void hes_wcd_history();
 extern "C" void hes_host_report(){
+    hes_wcd_history();
     hes_dp_link_history();
     hes_dp_report();
+    if(dmaStats.have){
+        logHost(13,dmaStats.mapped,dmaStats.returned,dmaStats.rejected);
+        dmaStats={};
+    }
     if(!seen.changes || owner || driver)return;
     char msg[96];
     snprintf(msg,sizeof msg,"MARK DAILY OTG %u %u %u %u %u",seen.sequence,seen.changes,
@@ -316,7 +358,7 @@ extern "C" void hes_host_report(){
 // Called on the single USB worker. Registration is late because the USB
 // family may not be loaded at early boot. Never run class constructors twice.
 extern "C" int hes_host_ready(bool request){
-    if(owner || driver || registered<0)return -1;
+    if(owner || driver || dma || registered<0)return -1;
     if(registered>0)return 1;
     auto *key=OSSymbol::withCString("AppleUSBXHCI");
     if(!key)return -1;
@@ -344,22 +386,24 @@ extern "C" int hes_host_ready(bool request){
 
 extern "C" bool hes_host_stop(){
     observed.post(0,0,0,0);
-    if(!owner)return !driver;
+    if(!owner)return stopMapper(!driver) && !driver;
     // Apple must finish all client and storage termination while the DMA
     // context and interrupts are still live. Refuse to recycle a busy nub.
     if(!owner->terminate(kIOServiceSynchronous) ||
        (driver && driver->getProvider()==owner)){
+        (void)stopMapper(false);
         logHost(9);
         return false;
     }
     owner->drain();
     owner->leavePower();
     OSSafeReleaseNULL(driver);
+    owner->removeProperty("iommu-parent");
     OSSafeReleaseNULL(owner);
-    return true;
+    return stopMapper(true);
 }
-extern "C" bool hes_host_start(Page base,unsigned expected){
-    if(registered!=1 || owner || !base || hes_typec_state()!=expected ||
+extern "C" bool hes_host_start(Page base,unsigned expected,const hesusb::HostBinding *link){
+    if(registered!=1 || owner || dma || !link || !base || hes_typec_state()!=expected ||
        hesusb::roleOf(expected)!=hesusb::Role::Host)return false;
     auto *nub=OSTypeAlloc(HesUsbHostNub);
     auto *range=IODeviceMemory::withRange(controller,bytes);
@@ -378,6 +422,7 @@ extern "C" bool hes_host_start(Page base,unsigned expected){
     OSSafeReleaseNULL(range);
     if(!prepared){OSSafeReleaseNULL(nub);logHost(3);return false;}
     owner=nub;
+    if(!startMapper(nub,*link)){logHost(14);return false;}
     if(!nub->joinPower()){logHost(11);return false;}
     if(!nub->route(base)){logHost(4,base[1],base[6]);return false;}
     nub->registerService();

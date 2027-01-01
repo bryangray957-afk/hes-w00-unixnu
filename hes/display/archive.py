@@ -980,7 +980,7 @@ if os.getenv("HES_DAILY")=="1" and os.getenv("HES_ROOT_STAGE")=="1":
     for pattern in ('*.py','*.inc','*.h','*.cpp','*.c'):
         sources.extend(sorted((local.parent/'dp').glob(pattern)))
     sources.extend(local.parent/'usb'/name for name in (
-        'HesHost.cpp','HesHostPages.h','HesDualRole.h','HesTypeC.h','HesQmp.h','HesConnectorInfo.h','HesSetupReset.h',
+        'HesHost.cpp','HesHostPages.h','HesHostMapper.inc','HesDualRole.h','HesTypeC.h','HesQmp.h','HesConnectorInfo.h','HesSetupReset.h',
         'HesBulk.h','HesBulkAbi.h','HesBulkPages.h','HesBulkControl.h','HesBulkPort.c','audit157.h','xdci_setup243.h',
         'HesRepeater.inc','HesRepeater.h','HesWcdSwitch.h','HesWcdSwitch.cpp','HesWcdPins.h','HesWcdAux.h','HesRoleCore.h','build_host.py','dual_role.py',
         'command163.h','trb162.h','control160.h','ep161.h','cb3_243.h','stock243.h','ss243.h'))

@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 umask 077
-serial="${ANDROID_SERIAL:?Set ANDROID_SERIAL}"
+serial=AKDPBB6B17000023
 adb -s "$serial" get-state | grep -qx device
 [[ $(adb -s "$serial" shell getprop ro.product.model | tr -d '\r') == *HES-W00* ]] || { echo "HES-W00 model not confirmed"; exit 1; }
 adb -s "$serial" shell '

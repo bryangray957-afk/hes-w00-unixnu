@@ -739,7 +739,9 @@ with tempfile.TemporaryDirectory() as td:
                     assert (symbol in symbols.split())==imu,symbol
                 if imu:
                     contents=kernel.read_bytes()
-                    for tag in (b'MARK DAILY MOTION ',b'MARK DAILY SENSORPD ',b'HES_bmi3x0_0.json.bmi3x0_0_platform.orient',
+                    for tag in (b'proc/device-tree/honor_sensor_info/product_name',
+                                b'MARK DAILY IMUDROP ',b'hes-unit-serial',
+                                b'MARK DAILY SENSOPEN ',b'MARK DAILY IMUEVENT ',b'MARK DAILY MOTION ',b'MARK DAILY SENSORPD ',b'HES_bmi3x0_0.json.bmi3x0_0_platform.orient',
                                 b'HES BMI3x0 Accelerometer',b'HES BMI3x0 Gyroscope',b'HES Left Haptics',
                                 b'HES Right Haptics',b'MARK DAILY HAPTIC '):
                         assert tag in contents,tag
@@ -783,7 +785,8 @@ with tempfile.TemporaryDirectory() as td:
                             assert name in symbols.split(),name
                         for tag in (b'MARK DAILY TYPEC ',b'MARK DAILY USBROLE ',b'MARK DAILY USBSPEED ',
                                     b'MARK DAILY USBHALT ',
-                                    b'MARK DAILY XHCI ',b'MARK DAILY OTG ',b'HesDwc3Xhci',b'HesUsbHostNub'):
+                                    b'MARK DAILY XHCI ',b'MARK DAILY OTG ',b'HesDwc3Xhci',b'HesUsbHostNub',
+                                    b'HesHostMapper',b'iommu-parent'):
                             assert tag in contents,tag
                         conf=runpy.run_path(str(root/'hes/usb/dual_role.py'))
                         pairs,host=conf['params'](root/'private/running.dtb')
@@ -804,7 +807,7 @@ with tempfile.TemporaryDirectory() as td:
                                      '_iceland_dpout_direct_map','_iceland_dpout_flushed'):
                             assert name in symbols.split(),name
                         for tag in (b'MARK DAILY DPALT ',b'MARK DAILY DPLINK ',b'MARK DAILY DPDPU ',
-                                    b'MARK DAILY DPTRACE ',b'MARK DAILY DPHIST ',b'MARK DAILY DPHEAD ',b'hes-dp-out',b'HesDisplayPort'):
+                                    b'MARK DAILY WCDPATH ',b'MARK DAILY DPTRACE ',b'MARK DAILY DPHIST ',b'MARK DAILY DPHEAD ',b'hes-dp-out',b'HesDisplayPort'):
                             assert tag in contents,tag
                         assert (work/'display/HesExternalDisplay.cpp').read_text()==dp_port['external_source']()
                         assert (work/'display/dp/HesDpLink.c').read_text()==dp_port['link_source']()
@@ -922,6 +925,10 @@ with tempfile.TemporaryDirectory() as td:
             assert b'MARK DPU METAL8 ' in kernel.read_bytes()
         srgb=os.getenv('HES_BALDUR_SRGB')=='1'
         check_screen(parse(adt),outline=outline,menu_edges=menu_edges,bgra=bgra,srgb=srgb)
+        if os.getenv('HES_DAILY')=='1' and os.getenv('HES_BALDUR_DESKTOP')=='1':
+            import hes_identity
+            print(hes_identity.verify(parse(adt),os.environ))
+            assert all(b in kernel.read_bytes() for b in (b'hes-display-model',b'hes-unit-serial',b'product-soc-name'))
         if srgb:
             assert overlap and menu_edges and not bgra
             print('HES Baldur sRGB product strings, negotiated compositor surface format verified')

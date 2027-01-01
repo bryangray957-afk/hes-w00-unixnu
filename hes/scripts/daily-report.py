@@ -10,8 +10,8 @@ WIDTH=dict(NET=8,RATE=6,JOIN=3,WIFI=3,WLANUI=7,SCAN=8,SCANWAIT=1,EDGE=3,BAT=3,PO
            REFRESH=4,BTCLIENT=4,APPS=3,FGCC=4,SHARED=1,BTTTY=7,BTRX=6,BTHCI=8,BTSCAN=9,BTADDR=9,BTDELIVERY=7,BTCLASSIC=13,BTFRONT=3,QBG=3,QSYNC=3,RTC=2,BTSVC=3,BTHW=3,MEDIUM=1,WLANLINK=5,
            HAPTICPROBE=4,HAPTICPLAY=4,RGBRAIL=3,RGBIDS=3,FANBUSY=3,
            BTBOARD=3,BTRECOVER=6,PANELRATE=6,VTFLOW=14,VTRECOVER=8,VIDEO=14,USBRESET=8,
-           MOTION=6,RGB=7,RGBLINK=9,RGBQUERY=4,SENSORFS=8,FAN=7,FANROUTE=6,FANCTRL=7,RGBPOWER=3,PSCI=3,SENSORPD=6,HAPTIC=7,HAPTICERR=3,MIC=3,DPAUDIO=3,DPAHIST=4,TYPEC=5,UCSI=8,USBROLE=4,USBHALT=3,USBSPEED=2,USBPIPE=4,XHCI=4,OTG=5,
-           DPALT=4,DPLINK=9,DPHEAD=4,DPDPU=7,DPHIST=9,DPTRACE=9,USBBOOT=2,USBCLOCK=3,USBGCC=7,KGUARD=6)
+           MOTION=6,UNIT=3,RGB=7,RGBLINK=9,RGBQUERY=4,SENSORFS=8,IMUEVENT=8,IMUDROP=8,SENSOPEN=8,FAN=7,FANROUTE=6,FANCTRL=7,RGBPOWER=3,PSCI=3,SENSORPD=6,HAPTIC=7,HAPTICERR=3,MIC=3,DPAUDIO=3,DPAHIST=4,TYPEC=5,UCSI=8,USBROLE=4,USBHALT=3,USBSPEED=2,USBPIPE=4,XHCI=4,OTG=5,
+           DPALT=4,DPLINK=9,DPHEAD=4,DPDPU=7,DPHIST=9,DPTRACE=9,WCDPATH=10,USBBOOT=2,USBCLOCK=3,USBGCC=7,KGUARD=6)
 LINE=re.compile(r'(\d+) (?:tick=\d+ #(?:priority-|critical-|frame-)?\d+ )?MARK (.*)')
 SAMPLE=re.compile(r'DAILY ([A-Z]+[01]?)((?: -?\d{1,10}){1,14})')
 PMIC=re.compile(r'PMIC n=(\d{1,10}) rc=(\d{1,10}) retry=(\d{1,2}) peak_ms=(\d{1,10})')
@@ -75,6 +75,17 @@ def usb_event(key,value):
         if not ((mux==2 and pin in (3,5)) or (mux==3 and pin in (4,6))):return
         return (f'DP pin={chr(64+pin)} lanes={4 if mux==2 else 2} reverse={(mode>>8)&1} '
                 f'HPD={(mode>>9)&1} IRQ={(mode>>10)&1} errors={err}')
+    elif key=='WCDPATH':
+        kind,count,step,detail,rcg,flags,pads,io,reg,mg=value
+        tasks=('USB-enable','USB-restore','AUX-enable','AUX-restore')
+        steps=('','map','vote','halt','clock-source','SE-owner','protocol','pad','bias',
+               'line-level','snapshot','timing','read','write','switch','ready','ownership')
+        if not (kind<len(tasks) and count and 0<step<len(steps) and detail<=65 and
+                not rcg&~0x371f and flags<1024 and not pads&0xc000c000 and
+                io<256 and reg<0x500 and mg<=255):return
+        return (f'WCD {tasks[kind]} attempts={count} stage={steps[step]} detail={detail} '
+                f'rcg={rcg:#x} protocol={flags&255} fifo_disabled={(flags>>8)&1} '
+                f'restore_pending={flags>>9} pads={pads:#x} lines={io:#x} reg={reg:#x} MG={mg:#x}')
     elif key=='DPAHIST':
         streams,completed,errors,stage=value
         if stage>15 or completed<streams or bool(stage)!=bool(errors):return
@@ -213,6 +224,8 @@ def usb_event(key,value):
         if stage==10:return 'xHCI '+usb_ports(a,b,c)
         if stage==8:return f'xHCI interrupts {a}/{b}/{c}'
         if stage==12:return f'xHCI power={a} requests={b}/{c}'
+        if stage==13:return f'xHCI DMA maps={a} unmaps={b} rejected={c}'
+        if stage==14:return 'xHCI private IOMapper unavailable'
         if 1<=stage<=11:return f'xHCI stage={stage} detail={a}/{b}/{c}'
 
 @dataclass
@@ -319,7 +332,7 @@ class Device:
                 irq,handlers,peak,pre,a,b=value
                 if (min(value)<0 or max(value)>0xffffffff or handlers>irq or peak>=0xd0000 or
                     (a and not 120000<=a<840000) or (b and not 240000<=b<840000)):return
-            if key in ('TYPEC','UCSI','USBBOOT','USBCLOCK','USBGCC','USBSPEED','USBRESET','USBPIPE','USBROLE','USBHALT','XHCI','OTG','DPALT','DPLINK','DPHEAD','DPDPU','DPHIST','DPTRACE','DPAHIST'):
+            if key in ('TYPEC','UCSI','USBBOOT','USBCLOCK','USBGCC','USBSPEED','USBRESET','USBPIPE','USBROLE','USBHALT','XHCI','OTG','DPALT','DPLINK','DPHEAD','DPDPU','DPHIST','DPTRACE','DPAHIST','WCDPATH'):
                 event=usb_event(key,value)
                 if event and (not self.usb or self.usb[-1]!=event):
                     self.usb.append(event)
@@ -361,7 +374,8 @@ class Device:
                 self.down=max(self.down,value[0]);self.up=max(self.up,value[1])
             if key=='JOIN':self.joins.append((self.ms,*value))
             if key=='SYSTEMLIGHT' and value[0]!=2:self.light.append(value)
-            if key in ('RGBQUERY','SENSORFS') and (min(value)<0 or max(value)>0xffffffff):return
+            if key in ('RGBQUERY','SENSORFS','SENSOPEN','IMUEVENT','IMUDROP') and (min(value)<0 or max(value)>0xffffffff):return
+            if key=='UNIT' and (any(v not in (0,1) for v in value) or value[2]>min(value[:2])):return
             if key=='RGBRAIL' and (not 0<=value[0]<=6 or value[1:]!=(1800,5)):return
             if key=='RGBLINK' and not (0<=value[0]<=7 and value[1] in (0,1) and
                     0<=value[2]<=3 and 0<=value[3]<=4 and min(value[4:6])>=0):return
@@ -480,6 +494,21 @@ class Device:
         if 'SENSORFS' in self.last:
             calls,hit,miss,write,cfg,reg,rgb,imu=self.last['SENSORFS']
             yield f'ADSP RPC calls={calls} read={hit} miss={miss} write={write} nonempty_dirs={cfg}/{reg} RGB_reads={rgb} IMU_reads={imu}'
+        if 'SENSOPEN' in self.last:
+            ok,miss,rgb,imu,lib,platform,reg,other=self.last['SENSOPEN']
+            yield (f'ADSP product read/miss={ok}/{miss} misses RGB={rgb} IMU={imu} library={lib} '
+                   f'platform={platform} registry={reg} other={other}')
+        if 'UNIT' in self.last:
+            paired,visible,match=self.last['UNIT']
+            yield f'HES unit bound={paired} published={visible} match={match}'
+        if 'IMUDROP' in self.last:
+            wire,ack,event,vector,lookup,source,stale,inactive=self.last['IMUDROP']
+            yield (f'BMI3x0 rejects wire={wire} ACK={ack} event={event} vector={vector} '
+                   f'discovery={lookup} source={source} stale={stale} inactive={inactive}')
+        if 'IMUEVENT' in self.last:
+            cfg,empty,notice,fault,rejected,last,bad,hid=self.last['IMUEVENT']
+            yield (f'BMI3x0 config={cfg} empty={empty} notices={notice} events_failed={fault} '
+                   f'QMI_failed={rejected} last={last} malformed={bad} HID_failed={hid}')
         if 'SENSORPD' in self.last:
             yield f'ADSP sensor PD stage/result/SMMU-bank and registry bound/served/missing {self.last["SENSORPD"]}'
         if 'MOTION' in self.last:

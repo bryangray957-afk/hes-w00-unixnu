@@ -99,7 +99,31 @@ static NSString *hesConnectorDevices(HesConnectorInfo s){
                 break;
             case 0xe606:why=(s.result&0x80)?@"设备通道清理未完成":@"设备会话已结束";break;
             case 0xe607:case 0xe608:why=@"控制器复位未完成";break;
-            case 0xe60a:why=@"OTG 通道已停止";break;
+            case 0xe60a:{
+                const unsigned stage=s.result&0xffffu;
+                switch(stage){
+                    case 8:why=@"OTG 主机初始化未就绪";break;
+                    case 11:why=@"OTG 主机未停稳";break;
+                    case 12:why=@"OTG 主机复位后未就绪";break;
+                    case 0x101:why=@"OTG 接管前控制器仍在运行";break;
+                    case 0x102:why=@"OTG 接管前仍有旧传输队列";break;
+                    case 0x103:why=@"OTG 接管前控制器报错";break;
+                    case 0x111:why=@"OTG 主机复位命令未完成";break;
+                    case 0x112:why=@"OTG 主机复位后仍在初始化";break;
+                    case 0x113:why=@"OTG 主机复位后未停稳";break;
+                    case 0x114:why=@"OTG 复位期间时钟或角色变化";break;
+                    case 0x115:why=@"OTG 主机复位后控制器报错";break;
+                    case 0x201:why=@"OTG 接管前设备地址未释放";break;
+                    case 0x202:case 0x20a:why=@"OTG 信号通道未恢复";break;
+                    case 0x203:why=@"OTG 物理通道未就绪";break;
+                    case 0x204:case 0x208:case 0x209:why=@"OTG 未确认地址空间归属";break;
+                    case 0x205:why=@"OTG 服务或传输尚未退出";break;
+                    case 0x206:why=@"OTG 地址映射未能释放";break;
+                    case 0x207:why=@"OTG 未能恢复设备模式";break;
+                    default:why=(stage>>8)==3?@"OTG 传输映射未完成同步":@"OTG 通道已停止";
+                }
+                break;
+            }
             case 0xe60b:{
                 const unsigned at=s.result&0xf000;
                 const unsigned step=s.result&0xffff;
@@ -183,13 +207,16 @@ static NSString *hesConnectorDisplay(HesConnectorInfo s){
             @(s.width),@(s.height),s.millihertz/1000.0,s.lanes,s.latched?@"已接收桌面帧":@"等待桌面帧"];
     }
     if(s.alt&0x200u){
+        if((s.result>>16)==0xe60a && !s.displayStep)
+            return @"已检测到外屏   ·   OTG 通道已停止，未确认视频输出";
         if((s.result>>16)==0xe60b)return @"已检测到外屏   ·   USB 通道释放失败，视频输出尚未启动";
         // The last step can be in progress. Only latched timings above
         // assert that the controller actually started feeding the sink.
         switch(s.displayStep){
             case 1:return @"已检测到外屏   ·   等待系统显示服务";
             case 2:case 3:return @"已检测到外屏   ·   正在启动显示接口";
-            case 4:case 5:return @"已检测到外屏   ·   等待显示器响应 AUX";
+            case 4:return @"已检测到外屏   ·   平板 AUX 通道尚未接通";
+            case 5:return @"已检测到外屏   ·   等待显示器响应 AUX";
             case 6:return @"已检测到外屏   ·   正在读取显示器信息";
             case 7:case 8:return @"已检测到外屏   ·   正在匹配显示模式";
             case 9:case 10:case 11:return @"已检测到外屏   ·   正在建立视频链路";

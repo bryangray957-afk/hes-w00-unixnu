@@ -67,7 +67,26 @@ def check(plan):
         print(f'XNU 172 shared + 123 archived == 24 consolidated: {after}')
         final = apply(after, current[24:])
         changed = git(work, 'diff', '--name-only', after, final).splitlines()
-        if [p.name for p in current[24:]] == ['hes-duration-guard.patch']:
+        tail=[p.name for p in current[24:]]
+        expected=['hes-duration-guard.patch','hes-device-identity.patch','hes-early-serial.patch',
+                  'hes-peripheral-events.patch']
+        require(tail==expected[:len(tail)],'new HES patch needs a scope check')
+        if len(tail)>=2:
+            timed=apply(after,current[24:25])
+            require(timed=='18ee2b12baf61739be85ba9cd5767c3ba3a9524f','unexpected duration tree')
+            identity=apply(timed,current[25:26])
+            require(identity=='61146c4829c4415f24a7d231b6096baf4e5bff57','unexpected YGn1MX tree')
+            require(git(work,'diff','--name-only',timed,identity).splitlines()==[
+                'bsd/kern/kern_mib.c','iokit/Kernel/IOPlatformExpert.cpp'],'unexpected identity delta')
+            early=apply(identity,current[26:27])
+            if len(tail)>=3:
+                require(git(work,'diff','--name-only',identity,early)=='iokit/Kernel/IOPlatformExpert.cpp',
+                        'serial change outside of platform expert')
+            if len(tail)>=4:
+                require(git(work,'diff','--name-only',early,final)=='bsd/dev/arm/systemcalls.c',
+                        'event routing changed outside of log ring')
+            print(f'Identity callback order tree: {early}')
+        elif [p.name for p in current[24:]] == ['hes-duration-guard.patch']:
             require(changed == ['osfmk/arm/machine_routines_common.c',
                                 'osfmk/arm/preemption_disable.c'], 'unexpected duration delta')
         print(f'Daily +{len(current) - 24}, {len(changed)} changed files: {final}')

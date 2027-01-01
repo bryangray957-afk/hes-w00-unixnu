@@ -20,12 +20,18 @@ struct Bus {
     void record(const char*,unsigned,unsigned,unsigned){}
     unsigned stamp(){return time;}
     void sleepMs(){if(++packets%10==0)time+=step;}
-    unsigned clearBusy=0;
+    unsigned clearBusy=0,doneAt=0,readsBusy=0,loseAt=0;
+    unsigned busyTime=0,doneTime=0;
     void delayUs(unsigned n){
         delay+=n;
+        if(loseAt && delay>=loseAt)allow=false;
+        if(doneAt && delay>=doneAt){reg[0x110/4]=1;doneAt=0;}
         if(clearBusy && delay>=clearBusy)reg[2]=0;
     }
-    unsigned read(unsigned off){return reg[off/4];}
+    unsigned read(unsigned off){
+        if(off==0x110 && (reg[2]&31))++readsBusy;
+        return reg[off/4];
+    }
     void write(unsigned off,unsigned value){
         assert(allow && !(reg[2]&31));
         if(off==0x17c){fifo.push_back(value);return;}
@@ -37,6 +43,8 @@ struct Bus {
             ++triggers;
             if(lostDone!=triggers)reg[0x110/4]=1;
             if(postpone==triggers)reg[2]=5;
+            if(busyTime){reg[2]=5;clearBusy=delay+busyTime;}
+            if(doneTime){reg[0x110/4]=0;doneAt=delay+doneTime;}
             const unsigned n=unsigned(payload.size());
             if(n!=13 && n!=15)return;
             unsigned found=0;
@@ -178,6 +186,30 @@ int main(){
         for(unsigned i=0;i<11;i++){link.te();tick(2560+10*i);}
         assert(applied==safe && trial.current==safe && trial.confirmed());
     }
+    // DMA completion and MDP ownership can change independently.
+    // An after-latch callback and a timer may run within the same ms.
+    for(unsigned ready:{0u,1u,2u}){
+        hesdpu::dfps::Runner<Bus,decltype(rec),decltype(apply)> trial{};
+        Bus link;trial.enable(165);
+        link.postpone=1;
+        if(ready==1)link.lostDone=1;
+        if(ready==2)link.loseAt=4;
+        for(unsigned k=0;k<8;k++)trial.tick(link,100,true,rec,apply);
+        assert(trial.ownsPage() && link.triggers==1 && !trial.changes);
+        assert(link.readsBusy && link.delay<=(ready==0?8u:ready==1?96u:4u));
+        link.loseAt=0;link.allow=true;link.reg[2]=0;link.reg[0x110/4]=1;
+        trial.tick(link,101,true,rec,apply);
+        assert(link.triggers==13 && !trial.ownsPage() && link.rate==60);
+    }
+    for(unsigned busy:{2u,4u,6u})for(unsigned done:{2u,4u,6u}){
+        hesdpu::dfps::Runner<Bus,decltype(rec),decltype(apply)> trial{};
+        Bus link;trial.enable(165);
+        link.busyTime=busy;link.doneTime=done;
+        trial.tick(link,100,true,rec,apply);
+        assert(link.triggers==13 && !trial.ownsPage() && link.rate==60);
+        assert(link.delay==13u*(1+(busy>done?busy:done)));
+    }
+    puts("HES DFPS: shared 96 us cap, DMA done with busy MDP <=8 us, owner loss and nine transfer timings OK");
     // Replay M0JBft: status 0x5 either just before the next trigger or
     // immediately after the previous trigger. No duplicate payload, no
     // FIFO reset while owned by scanout and no early rate publication.

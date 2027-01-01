@@ -1,0 +1,62 @@
+--- a/bsd/kern/kern_mib.c
++++ b/bsd/kern/kern_mib.c
+@@ -299,6 +299,12 @@
+ 	return cpu_info;
+ }
+ 
++#if XNU_TARGET_OS_OSX && defined(__arm64__)
++/* User-facing HES model. The boot model, board, hw.product, hw.machine
++ * and hw.target remain the OS compatibility profile. */
++static SECURITY_READ_ONLY_LATE(bool) hes_display_model;
++#endif
++
+ /*
+  * Supporting some variables requires us to do "real" work.  We
+  * gather some of that here.
+@@ -568,6 +574,9 @@
+ 		dummy[64] = 0;
+ 		return SYSCTL_OUT(req, dummy, strlen(dummy) + 1);
+ 	case HW_MODEL:
++		if (hes_display_model) {
++			return SYSCTL_OUT(req, "HES-W00", sizeof("HES-W00"));
++		}
+ 		bzero(dummy, sizeof(dummy));
+ 		if (!PEGetProductName(dummy, 64)) {
+ 			return EINVAL;
+@@ -729,6 +738,12 @@
+ 		return;
+ 	}
+ 
++#if XNU_TARGET_OS_OSX && defined(__arm64__)
++	if (kSuccess == SecureDTGetProperty(chosen, "hes-display-model", &value, &size) &&
++	    size == sizeof("HES-W00") && !memcmp(value, "HES-W00", sizeof("HES-W00"))) {
++		hes_display_model = true;
++	}
++#endif
+ 	/* load osenvironment */
+ 	if (kSuccess == SecureDTGetProperty(chosen, "osenvironment", (void const **) &value, &size)) {
+ 		sysctl_set_osenvironment(size, value);
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -1453,6 +1453,21 @@
+ IOPlatformExpert::publishPlatformUUIDAndSerial( void )
+ {
+ 	if (!gIOPlatformUUIDAndSerialDone) {
++		// HES stores the paired tablet's literal serial, not an Apple
++		// manufacturing record. Do not feed it to the legacy CTO decoder.
++		OSData *unit = OSDynamicCast(OSData, getProvider()->getProperty("hes-unit-serial"));
++		if (unit && unit->getLength() == 17 &&
++		    !getProvider()->getProperty(kIOPlatformSerialNumberKey)) {
++			const char *s = (const char *)unit->getBytesNoCopy();
++			unsigned i = 0;
++			while (i < 16 && ((s[i] >= '0' && s[i] <= '9') ||
++			    (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z'))) {
++				i++;
++			}
++			if (i == 16 && s[16] == 0) {
++				getProvider()->setProperty(kIOPlatformSerialNumberKey, s);
++			}
++		}
+ 		// Parse the serial-number data and publish a user-readable string
+ 		if (NULL == getProvider()->getProperty(kIOPlatformSerialNumberKey)) {
+ 			OSData* mydata = OSDynamicCast(OSData, getProvider()->getProperty("serial-number"));

@@ -77,6 +77,19 @@ void note(const char *phase,int a,int b,int c){
     snprintf(message,sizeof message,"MARK DAILY %s %d %d %d",phase,a,b,c);
     hes_record(message);
 }
+// Report presence, publication and agreement without formatting an identifier.
+static void unitSnapshot(){
+    auto *expert=IOService::getPlatform();
+    auto *root=expert?expert->getProvider():nullptr;
+    if(!root){note("UNIT",0,0,0);return;}
+    auto *unit=OSDynamicCast(OSData,root->getProperty("hes-unit-serial"));
+    auto *published=OSDynamicCast(OSString,root->getProperty("IOPlatformSerialNumber"));
+    const bool paired=unit && unit->getLength()==17;
+    const bool visible=published && published->getLength()==16;
+    const bool agree=paired && visible &&
+        !memcmp(unit->getBytesNoCopy(),published->getCStringNoCopy(),17);
+    note("UNIT",paired,visible,agree);
+}
 // Available even when enumeration on the other computer never completed.
 // These numbers describe handoff to the OS, not the state of its UI switch.
 void btSnapshot(unsigned sec){
@@ -188,6 +201,7 @@ void btSnapshot(unsigned sec){
 // can precede enumeration or overrun the small non-blocking event queue.
 void snapshot(unsigned second){
     btSnapshot(second);
+    if(second==0 || second==18 || second%120==56)unitSnapshot();
     // F6 and F8 keep the unslid call sites. Report only durations and
     // counts here, outside the interrupt path, on the existing service tick.
     if(second%5==1){

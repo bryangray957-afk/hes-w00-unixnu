@@ -92,6 +92,17 @@ with tempfile.TemporaryDirectory(dir=w) as tmp:
                 includes+=('#define HES_POWER_READER 1\nstatic const unsigned char hes_power_reader[]={'+
                            ','.join(map(str,payload))+'};\n')
                 import hes_daily
+                sample=hes_daily.avc_fixture()
+                if sample:
+                    (tmp/'hes-chart.mp4').write_bytes(sample)
+                    includes+='''#define HES_AVC_CHART 1
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc23-extensions"
+static const unsigned char hes_avc_chart[]={
+#embed "hes-chart.mp4"
+};
+#pragma clang diagnostic pop
+'''
                 if hes_daily.bulk_enabled():
                     bt=Path(__file__).with_name('guest-bluetooth.command').read_bytes()
                     assert bt.startswith(b'#!/bin/zsh -f\n') and b'\0' not in bt and len(bt)<8192
@@ -102,6 +113,10 @@ with tempfile.TemporaryDirectory(dir=w) as tmp:
                         assert refresh==b'#!/bin/zsh -f\nexec /private/var/ngpu/bin/hes-refresh\n'
                         includes+=('#define HES_GUEST_REFRESH 1\nstatic const unsigned char hes_refresh[]={'+
                                    ','.join(map(str,refresh))+'};\n')
+                    device=Path(__file__).with_name('guest-device.command').read_bytes()
+                    assert device==b'#!/bin/zsh -f\nexec /private/var/ngpu/bin/hes-device\n'
+                    includes+=('static const unsigned char hes_device[]={'+
+                               ','.join(map(str,device))+'};\n')
                     devices=Path(__file__).with_name('guest-devices.command').read_bytes()
                     assert devices==b'#!/bin/zsh -f\nexec /private/var/ngpu/bin/hes-bluetooth\n'
                     includes+=('static const unsigned char hes_devices[]={'+
@@ -135,6 +150,9 @@ with tempfile.TemporaryDirectory(dir=w) as tmp:
         hes_land_report("seed",placed,idle,0,0);
 '''
             if power_reader:
+                if sample:
+                    extra+=('        (void)hes_install_once("/System/Volumes/Data/Users/hes/Desktop",501,\n'
+                            '            "离线播放测试.mp4",".hes-chart.tmp",hes_avc_chart,sizeof hes_avc_chart,0);\n')
                 extra+=('        (void)hes_install_once("/System/Volumes/Data/Users/hes/Desktop",501,\n'
                         '            "电量与功率.command",".hes-power.tmp",hes_power_reader,sizeof hes_power_reader,0);\n')
                 if hes_daily.bulk_enabled():
@@ -144,6 +162,8 @@ with tempfile.TemporaryDirectory(dir=w) as tmp:
                             '            "蓝牙状态.command",".hes-bt.tmp",hes_bluetooth,sizeof hes_bluetooth,0);\n'
                             '        (void)hes_install_once("/System/Volumes/Data/Users/hes/Desktop",501,\n'
                             '            "蓝牙设备.command",".hes-devices.tmp",hes_devices,sizeof hes_devices,0);\n'
+                            '        (void)hes_install_once("/System/Volumes/Data/Users/hes/Desktop",501,\n'
+                            '            "本机与定位.command",".hes-device.tmp",hes_device,sizeof hes_device,0);\n'
                             '        (void)hes_install_once("/System/Volumes/Data/Users/hes/Desktop",501,\n'
                             '            "USB 文件传输.command",".hes-transfer.tmp",hes_transfer,sizeof hes_transfer,0);\n')
                     extra+=f'''        int menuDir=open("/System/Volumes/Data/Users/hes/Desktop",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW_ANY);

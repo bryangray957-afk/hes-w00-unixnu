@@ -2,6 +2,32 @@
 import hashlib,json,os,struct,subprocess,plistlib,runpy,tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
+# Local test build only. A fixed, silent AVC frame counter, no user media.
+AVC_BYTES=3113459
+AVC_SHA='d0f54f824c680be70be1caecd4230dba5b89cc989918b3f1330306f217d38d63'
+AVC_HEAD=b'\0\0\0\x1cftypmp42\0\0\0\1isommp41mp42'
+
+def avc_fixture():
+    name=os.getenv('HES_AVC_FIXTURE')
+    if not name:return None
+    path=Path(name)
+    if not (os.getenv('HES_VIDEO_BOOT')=='1' and os.getenv('HES_UFS_DATA')!='1'
+            and path.is_file() and path.stat().st_size==AVC_BYTES):
+        raise ValueError('AVC fixture requires the temporary Data video test profile and exact sample')
+    data=path.read_bytes()
+    if not data.startswith(AVC_HEAD) or hashlib.sha256(data).hexdigest()!=AVC_SHA:
+        raise ValueError('AVC fixture does not match the offline counter')
+    return data
+
+def verify_avc_fixture(shim):
+    pos=shim.find(AVC_HEAD)
+    named='离线播放测试.mp4'.encode()+b'\0' in shim
+    if pos<0 and not named and not os.getenv('HES_AVC_FIXTURE'):return
+    assert named and pos>=0 and shim.count(AVC_HEAD)==1
+    assert os.getenv('HES_UFS_DATA')!='1' and os.getenv('HES_VIDEO_BOOT')=='1'
+    assert hashlib.sha256(shim[pos:pos+AVC_BYTES]).hexdigest()==AVC_SHA
+    print('HES temporary desktop AVC chart 1920x1080, 450 frames, exact MP4 verified')
+
 STOCK=ROOT/'private/hes-android/stock-117'
 FW=Path('private/var/firmware')
 HAL=Path('Library/Audio/Plug-Ins/HAL/ShengAudio.driver')
@@ -95,6 +121,10 @@ def user_tools():
            b'/dev/hesbulk')
     yield ('lighting','hes-rgb',ROOT/'hes/daily/HesLighting.m',
            ['-std=gnu17','-fobjc-arc','-Wno-unused-parameter','-framework','AppKit','-framework','IOKit'],b'/dev/hesrgb')
+    yield ('device','hes-device',ROOT/'hes/daily/HesDevicePanel.m',
+           ['-std=gnu17','-fobjc-arc','-Wno-unused-parameter','-framework','AppKit','-framework','IOKit',
+            '-framework','CoreLocation','-Wl,-sectcreate,__TEXT,__info_plist,'+str(ROOT/'hes/daily/Device-Info.plist')],
+           b'HESMotionCounts')
     yield ('btpanel','hes-bluetooth',ROOT/'hes/daily/HesBluetoothPanel.m',
            ['-std=gnu17','-fobjc-arc','-Wno-unused-parameter','-framework','AppKit','-framework','IOKit',
             '-framework','IOBluetooth','-framework','IOBluetoothUI','-framework','CoreBluetooth',
@@ -154,6 +184,7 @@ def verify_tools(folder,hashes):
             assert hes_usb_pair.pairing(path=hes_usb_pair.KEY) in raw
             assert '_CCHmac' in imports and '_timingsafe_bcmp' in imports
             assert b'--window\0' in raw and b'HES_USB_PROGRESS' in raw
+            assert b'HES_USB_AUTOTYPE\0' in raw and b'HES_TYPE ' in raw
             assert b'HesBacklight\0' in raw and b'HESConnectorInfo\0' in raw
             # Read the connector snapshot. No USB host plugins or clients.
             assert io=={'_IOObjectRelease','_IORegistryEntryCreateCFProperty','_IOServiceGetMatchingService',
@@ -162,6 +193,15 @@ def verify_tools(folder,hashes):
             assert all(x in raw for x in (b'HESRefreshMode',b'HESRefreshKeep',b'HESRefreshStatus'))
             assert io=={'_IOObjectRelease','_IORegistryEntryCreateCFProperty','_IORegistryEntrySetCFProperty',
                         '_IOServiceGetMatchingService','_IOServiceMatching','_kIOMainPortDefault'},io
+        elif sub=='device':
+            assert all(k in raw for k in (b'NSLocationWhenInUseUsageDescription',b'NSLocationUsageDescription',
+                b'org.unixnu.hes-device',b'requestLocation',b'requestWhenInUseAuthorization',b'IOPlatformSerialNumber',
+                b'HESMotionTest',b'hw.model',b'machdep.cpu.brand_string',b'product-name',
+                b'hes-display-model',b'hes-unit-serial',b'IODeviceTree:/chosen'))
+            assert '_OBJC_CLASS_$_CLLocationManager' in imports
+            assert all(k not in imports for k in ('_NSLog','_fopen','_write','_connect','_send','_system'))
+            assert io=={'_IOObjectRelease','_IORegistryEntryCreateCFProperty','_IORegistryEntrySetCFProperty',
+                        '_IOServiceGetMatchingService','_IOServiceMatching','_kIOMainPortDefault','_IORegistryEntryFromPath'},io
         elif sub=='btpanel':
             assert all(k in raw for k in (b'NSBluetoothAlwaysUsageDescription',b'org.unixnu.hes-bluetooth',
                 b'IOBluetoothPreferenceSetControllerPowerState',b'IOBluetoothPreferenceGetControllerPowerState',
@@ -190,6 +230,7 @@ def verify_native_ui(folder):
     assert not (folder/'Library/Application Support/HES/HesStatus').exists()
     assert not (folder/PANEL).exists()
     shim=(folder/'bootshim/apfs_boot_util').read_bytes()
+    verify_avc_fixture(shim)
     import hes_location
     hes_location.verify_shim(shim)
     assert (b'/System/Volumes/Data/Users/hes/Desktop' in shim)==(os.getenv('HES_REUSE_M6')=='1')
@@ -212,6 +253,8 @@ def verify_native_ui(folder):
         if os.getenv('HES_DFPS')=='1':
             refresh=Path(__file__).with_name('guest-refresh.command').read_bytes()
             assert refresh in shim and '刷新率.command'.encode()+b'\0' in shim
+        device=Path(__file__).with_name('guest-device.command').read_bytes()
+        assert device in shim and '本机与定位.command'.encode()+b'\0' in shim
         devices=Path(__file__).with_name('guest-devices.command').read_bytes()
         assert devices in shim and '蓝牙设备.command'.encode()+b'\0' in shim
         lighting=Path(__file__).with_name('guest-lighting.command').read_bytes()

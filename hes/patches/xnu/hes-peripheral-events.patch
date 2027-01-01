@@ -1,0 +1,13 @@
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -166,7 +166,9 @@
+ 	     !strncmp(s+11, "TYPEC ", 6) || !strncmp(s+11, "UCSI ", 5) ||
+ 	     !strncmp(s+11, "BT", 2) ||
+ 	     !strncmp(s+11, "FAN", 3) || !strncmp(s+11, "RGB", 3) || !strncmp(s+11, "HAPTIC", 6) ||
+-	     !strncmp(s+11, "SENSORFS ", 9))) frame = true;
++	     !strncmp(s+11, "SENS", 4) || !strncmp(s+11, "IMU", 3) ||
++	     !strncmp(s+11, "MOTION ", 7) || !strncmp(s+11, "UNIT ", 5) ||
++	     !strncmp(s+11, "WCDPATH ", 8) || !strncmp(s+11, "VT", 2))) frame = true;
+ 	struct hes_events *q = frame ? &hes_frames : critical ? &hes_critical :
+ 	    urgent ? &hes_important : &hes_normal;
+ 	bool irq = ml_set_interrupts_enabled(false);

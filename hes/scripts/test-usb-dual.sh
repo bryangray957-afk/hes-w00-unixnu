@@ -9,6 +9,9 @@ ulimit -c 0
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/hes-usb.XXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 "$PYTHON" -B hes/usb/dual_role.py > "$tmp/table.cpp"
+if [[ -r private/d12-work/mac17j ]]; then
+    "${HES_UNICORN_PYTHON:-/usr/bin/python3}" -B hes/tests/usb-host-abi.py
+fi
 # Use the real device session, stream lease and control ring shutdown.
 sed '/^#include "command163.h"/,$d' hes/usb/cb3_243.h > "$tmp/usb-bank.inc"
 flags=(-std=c++17 -Ihes/usb -I"$tmp" -O1 -Wall -Wextra -Werror -fsanitize=address,undefined
@@ -26,14 +29,20 @@ echo 'HES cold EP0/EP1: 312 profiles, stock clocks before reset, completion, own
 "$CXX" "${flags[@]}" hes/usb/test-stock243.cpp -o "$tmp/after-reset"
 "$tmp/after-reset"
 echo 'HES DWC3 post-reset HS/SS, settling, timeout, lost ownership and live DMA rejection OK'
-for test in typec dp-alt dp-aux dp-pins dp-route dp-frames usb-qmp usb-switch usb-host-pages usb-role usb-speed usb-enumeration usb-bulk; do
+for test in typec dp-alt dp-aux dp-pins dp-route dp-frames usb-qmp usb-switch usb-host-pages usb-host-mapper usb-role usb-speed usb-enumeration usb-bulk; do
     "$CXX" "${flags[@]}" "hes/tests/$test.cpp" "$tmp/table.o" -o "$tmp/$test"
     "$tmp/$test"
+    if [[ $test == typec ]]; then
+        "${HES_UNICORN_PYTHON:-/usr/bin/python3}" -B hes/tests/ucsi-stock.py "$tmp/$test"
+    fi
     if [[ $test == usb-qmp && -r private/boot-input/boot_a.img ]]; then
         "${HES_UNICORN_PYTHON:-/usr/bin/python3}" -B hes/tests/usb-stock-role.py "$tmp/$test"
     fi
     if [[ $test == dp-alt ]]; then
         "${HES_UNICORN_PYTHON:-/usr/bin/python3}" -B hes/tests/dp-alt-stock.py "$tmp/$test"
+    fi
+    if [[ $test == dp-aux ]]; then
+        "${HES_UNICORN_PYTHON:-/usr/bin/python3}" -B hes/tests/dp-wcd-stock.py "$tmp/$test"
     fi
 done
 "$CC" -std=gnu17 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined \

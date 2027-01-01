@@ -16,6 +16,7 @@ scripts={
     'hes_lighting':'guest-lighting.command',
     'hes_bluetooth':'guest-bluetooth.command',
     'hes_refresh':'guest-refresh.command',
+    'hes_device':'guest-device.command',
     'hes_devices':'guest-devices.command',
     'hes_transfer':'guest-transfer.command',
 }
@@ -48,6 +49,8 @@ with tempfile.TemporaryDirectory() as folder:
     # The host need not be uid 501 or group 20. Substitute only those two
     # identities in the test directory, keep real file and chmod operations.
     code.append(r'''
+#define HES_AVC_CHART 1
+static const unsigned char hes_avc_chart[]={0,1,2,3};
 static unsigned owners;
 static int test_owner(int fd,uid_t uid,gid_t group){
     struct stat st;
@@ -70,9 +73,12 @@ static int test_owner(int fd,uid_t uid,gid_t group){
              f'{M6_FB_SIZE},"{sha256(original).hexdigest()}",menu,sizeof menu)')
     code.append(f'assert({replace});assert(!{replace});close(d);')
     code.append(r'''
-    assert(owners==6);
+    assert(owners==7);
     assert(hes_install_once(argv[1],getuid(),"test.plist",".test.tmp",hes_agent_plist,sizeof hes_agent_plist,0));
-    assert(owners==6);
+    assert(owners==7);
+    assert(hes_install_once(argv[1],getuid(),"离线播放测试.mp4",".hes-chart.tmp",hes_avc_chart,sizeof hes_avc_chart,0));
+    assert(!hes_install_once(argv[1],getuid(),"离线播放测试.mp4",".hes-chart.tmp",hes_avc_chart,sizeof hes_avc_chart,0));
+    assert(owners==8);
     return 0;
 }
 ''')
@@ -88,7 +94,10 @@ static int test_owner(int fd,uid_t uid,gid_t group){
         assert stat.S_IMODE(entry.stat().st_mode)==0o700 and os.access(entry,os.X_OK),name
         subprocess.run(['/bin/zsh','-fn',entry],check=True)
     assert stat.S_IMODE((desk/'test.plist').stat().st_mode)==0o644
+    clip=desk/'离线播放测试.mp4'
+    assert stat.S_IMODE(clip.stat().st_mode)==0o600 and clip.read_bytes()==bytes(range(4))
+    assert not (desk/'.hes-chart.tmp').exists()
     assert not (desk/'.hes-fbmenu.tmp').exists() and (desk/FB.name).read_bytes()==menu
     assert stat.S_IMODE((desk/FB.name).stat().st_mode)==0o700
     subprocess.run(['/bin/sh','-n',desk/FB.name],check=True)
-print('HES 7 desktop actions including Fastboot: owner, 0700, shell syntax and exclusive install OK')
+print('HES 8 desktop actions including Fastboot: owner, 0700, shell syntax and exclusive install OK')

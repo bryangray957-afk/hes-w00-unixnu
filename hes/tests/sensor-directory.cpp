@@ -91,6 +91,21 @@ int main(){
                      [](uint32_t,uint32_t){assert(false);return false;})==1);
     }
     sheng_sns_vfs_init(&vfs,kShengSensorRegFiles,kShengSensorRegFileCount,allocate,release,nullptr);
+    {
+        const char product[]="/proc/device-tree/honor_sensor_info/product_name";
+        uint8_t *p=nullptr;
+        uint32_t n=0;
+        uint64_t bytes=0;
+        int dir=1;
+        assert(!sheng_sns_vfs_stat(&vfs,product,&dir,&bytes) && !dir && bytes==4);
+        assert(!sheng_sns_vfs_read(&vfs,product,&p,&n) && n==4 && !memcmp(p,"HES",4));
+        assert(sheng_sns_vfs_write(&vfs,product,p,n));
+        free(p);p=nullptr;
+        assert(sheng_sns_vfs_read(&vfs,"/proc/device-tree/another/product_name",&p,&n));
+        assert(!sheng_sns_vfs_read(&vfs,"/sys/devices/soc0/platform_subtype",&p,&n) &&
+               n==4 && !memcmp(p,"HES\n",4));
+        free(p);
+    }
     qcom_flis_init(&service,nullptr,[](void*,uint8_t *p){free(p);},nullptr,list,nullptr,nullptr);
     const auto cfg=names("/vendor/etc/sensors/config");
     const char *path="/mnt/vendor/persist/sensors/registry/registry";

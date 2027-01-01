@@ -188,7 +188,7 @@ inline bool lookupEvent(const uint8_t *p,size_t n,bool &registry,Candidates &fou
     return rc==QSHPB_END && named;
 }
 inline bool decode(const uint8_t *p,size_t n,Reply &out){
-    if(!p || n<7 || n>8192 || size_t(qsh_rd16(p+5))+7!=n)return false;
+    if(!p || n<7 || n>sns::wireLimit || size_t(qsh_rd16(p+5))+7!=n)return false;
     Reply r{};
     if(p[0]==QSH_QMI_TYPE_RESP){
         if(!(r.txn=qsh_rd16(p+1)) || !sns::decode(p,n,r.result))return false;
@@ -196,7 +196,7 @@ inline bool decode(const uint8_t *p,size_t n,Reply &out){
     }else{
         const uint8_t *pb=nullptr;
         size_t bytes=0;
-        if(qsh_qmi_extract_ind_pb(p,n,nullptr,&pb,&bytes) || !bytes)return false;
+        if(!sns::report(p,n,pb,bytes))return false;
         qshpb_reader reader;
         qshpb_reader_init(&reader,pb,bytes);
         uint32_t f,w;
@@ -210,7 +210,7 @@ inline bool decode(const uint8_t *p,size_t n,Reply &out){
                 source=true;
             }else if(f==2){
                 qshpb_reader e;
-                if(++count>32 || qshpb_get_submsg(&reader,w,&e))return false;
+                if(++count>bytes/7 || qshpb_get_submsg(&reader,w,&e))return false;
                 const uint8_t *data=nullptr;
                 size_t len=0;
                 uint32_t code=0;

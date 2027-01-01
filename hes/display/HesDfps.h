@@ -22,6 +22,10 @@ struct Runner {
     bool recovering()const{return restoreNeeded || phase==Restoring;}
     bool enabled=false,writing=false,cleanup=false,closing=false;
     uint64_t cleanupDue=0,fastUntil=0;
+    // The latch and timer run on the same workloop. Charge both against
+    // the same short poll window, even if more callbacks arrive this ms.
+    uint64_t pollMs=0;
+    unsigned pollsLeft=48;
     hd224::Pending packet{};
     hd224::RateWatch watch{};
 
@@ -99,14 +103,28 @@ struct Runner {
         const unsigned count=hd224::expectedPackets(target);
         const unsigned *words=profile(target);
         if(!count || !words){backoff(ms,rec,0x22);return;}
-        unsigned budget=48; // at most 96 us of polling for the entire tick
+        if(ms!=pollMs){pollMs=ms;pollsLeft=48;}
         while(sent<count){
             if(packet.bytes){
                 auto state=packet.finish(bus,unsigned(ms));
-                while(state==hd224::Pending::Waiting && budget &&
-                      packet.since==unsigned(ms) && bus.owned()){
-                    --budget;bus.delayUs(2);
-                    if(bus.read(8)&31u)continue;
+                unsigned releasing=0;
+                while(state==hd224::Pending::Waiting && pollsLeft &&
+                      packet.since==unsigned(ms)){
+                    --pollsLeft;bus.delayUs(2);
+                    if(!bus.owned()){pollsLeft=0;return;}
+                    // Observe DMA DONE even while the command engine is
+                    // occupied. Only finish() may acknowledge or drain it.
+                    if(!packet.ack){
+                        const unsigned irq=bus.read(0x110);
+                        if(irq&2u){pollsLeft=0;return;}
+                        if(!(irq&1u))continue;
+                    }
+                    if(bus.read(8)&31u){
+                        // DONE with a lingering MDP scan: allow a short
+                        // release interval, then yield to the next tick.
+                        if(++releasing==4){pollsLeft=0;return;}
+                        continue;
+                    }
                     state=packet.finish(bus,unsigned(ms));
                 }
                 if(state==hd224::Pending::Waiting)return;

@@ -10,6 +10,10 @@
 #include <kern/task.h>
 #include <mach/kmod.h>
 #include "HesPanel.h"
+#ifdef HES_MOTION_HID
+extern "C" uint64_t hes_motion_counts();
+extern "C" bool hes_motion_test();
+#endif
 #ifdef HES_DFPS
 #include "HesRefresh.h"
 extern "C" uint64_t hes_dfps_status();
@@ -42,6 +46,9 @@ class HesBacklight : public IOService {
 #ifdef HES_DFPS
     uint64_t lastRefresh=~0ull;
 #endif
+#ifdef HES_MOTION_HID
+    uint64_t lastMotion=~0ull;
+#endif
     void metric(const char *key,unsigned v,unsigned &old){
         if(v!=old || !getProperty(key)){
             setProperty(key,(unsigned long long)v,32);
@@ -68,6 +75,11 @@ public:
         if((s^last)&HesLevelMask)params(s&HesLevelMask);
         refreshNative(s);
         metric("HESDisplay",s,last);
+#ifdef HES_MOTION_HID
+        const uint64_t motion=hes_motion_counts();
+        if(motion!=lastMotion && setProperty("HESMotionCounts",(unsigned long long)motion,64))
+            lastMotion=motion;
+#endif
 #ifdef HES_DFPS
         const uint64_t selection=hes_dfps_status();
         if(selection!=lastRefresh && setProperty(HES_REFRESH_STATUS,(unsigned long long)selection,64))
@@ -106,6 +118,13 @@ public:
             if(dict->getCount()!=1 || !v || (!keep && !hes_valid_selection(v->unsigned64BitValue())))
                 return kIOReturnBadArgument;
             return hes_dfps_request(v->unsigned64BitValue(),keep)?kIOReturnSuccess:kIOReturnNotReady;
+        }
+#endif
+#ifdef HES_MOTION_HID
+        if(dict->getObject("HESMotionTest")){
+            if(dict->getCount()!=1 || dict->getObject("HESMotionTest")!=kOSBooleanTrue)
+                return kIOReturnBadArgument;
+            return hes_motion_test()?kIOReturnSuccess:kIOReturnNotReady;
         }
 #endif
         unsigned cmd=0;

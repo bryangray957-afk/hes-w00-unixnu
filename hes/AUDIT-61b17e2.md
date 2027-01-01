@@ -5,13 +5,13 @@
 | 等级 | 已改 | 过渡方案 | 证据不支持原判断 | 合计 |
 | --- | ---: | ---: | ---: | ---: |
 | P0 | 10 | 0 | 3 | 13 |
-| P1 | 37 | 1 | 0 | 38 |
-| P2 | 13 | 0 | 0 | 13 |
-| 合计 | 60 | 1 | 3 | 64 |
+| P1 | 38 | 0 | 0 | 38 |
+| P2 | 15 | 0 | 0 | 15 |
+| 合计 | 63 | 0 | 3 | 66 |
 
-“已改”只描述源码中列出的缺陷，依据是编译、回放、故障注入或真机记录。不能据此认定外设已全部可用。H1yw8V 时有 25 项已改、3 项与证据不符、36 项尚在查。当前有 1 项采用报告允许的过渡实现，OTG 仍需做逐次 DMA 隔离。没有按报告中三处与平台实现矛盾的建议改动硬件。
+“已改”只描述源码中列出的缺陷，依据是编译、回放、故障注入或真机记录。不能据此认定外设已全部可用。H1yw8V 时有 25 项已改、3 项与证据不符、36 项尚在查。P1-22 已改为逐个 IODMACommand 映射，实机仍需接 OTG 外设验证。没有按报告中三处与平台实现矛盾的建议改动硬件。
 
-最近一次上机是 [F5YoQz](DRIVERS.md)。客端 macOS 与 Mac 都记录到 5 Gb/s，风扇有测速反馈，面板 60 与 165 Hz 双向切换。上一版 qWxOkF 进入桌面后黑屏重启，原因未定。Qs8sRT 的左右振动有用户确认，蓝牙独立窗口能看到配件，系统页看不到，背灯未亮。旧版视频既有硬件输出也有固件报错。详见[分版记录](DRIVERS.md)。持久 Data 仍停用。
+[YGn1MX](DRIVERS.md) 已启动 Finder，首连 5 Gb/s。此前 F5YoQz 的客端 macOS 与 Mac 都记录到 5 Gb/s，风扇有测速反馈，面板 60 与 165 Hz 双向切换。上一版 qWxOkF 进入桌面后黑屏重启，原因未定。Qs8sRT 的左右振动有用户确认，蓝牙独立窗口能看到配件，系统页看不到，背灯未亮。旧版视频既有硬件输出也有固件报错。详见[分版记录](DRIVERS.md)。持久 Data 仍停用。
 
 ## 内核、设备所有权与数据完整性
 
@@ -22,9 +22,9 @@
 | P0-3 | 不采纳 | XNU ARM64 的 [continuation 返回路径](../xnu/osfmk/arm64/cswitch.s) 已调用 thread_terminate。没有证据表明 work 返回会遗留线程。另补了[启动与 HID 注册失败重试](daily/HesHaptics.cpp)。 |
 | P0-4 | 不采纳 | .117 的 hn_shell_temp 和 pinctrl-spmi-gpio 对应 GPIO11 供电、GPIO9 PWM，原厂启用为 0x82，停用为 0x02。[寄存器回放](tests/fan-stock.py)支持保留极性。LPG 的 0x46 读回另见风扇项。 |
 | P0-5 | 不采纳 | [Baldur](../UniXNU-baldur/package/BaldurUsbDp/BaldurUsb.cpp) 与 [Linux DWC3](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/dwc3/core.c) 均有清 UX_EXIT_PX 的路径。实机已经协商过 SuperSpeed，随后在 USB RESET 退出。维持该位的原策略。 |
-| P0-6 | 已改 | [HesRoleCore](usb/HesRoleCore.h) 只在本驱动新训练的 PIPE、空闲设备路径上复位核心，跳过固件已有链路、外屏占用和未确认停机的情形。 |
+| P0-6 | 已改 | [HesRoleCore](usb/HesRoleCore.h) 在已停机的设备角色上使用 DCTL.CSFTRST，新训练的 PIPE 还必须核对空闲端点、时钟与所有权。只有切换主机和设备角色时才做 DWC3 全局与相应 PHY 复位。[接管回放](tests/usb-qmp.cpp)验证已有队列、运行中和失去所有权时均拒绝操作。 |
 | P0-7 | 已改 | [设备端](usb/cb3_243.h) 在退出前收回 EP2/3。未确认停止禁止重用。[初始 SETUP](usb/HesSetupReset.h) 只在原租约、未配置且无数据传输的复位中保留。 |
-| P0-8 | 已改 | [UCSI](usb/HesTypeC.h) 分开未入队、已发出与复位确认，写失败和无响应进入有界恢复，不重复复位已发出的请求。[模拟](tests/typec.cpp)。 |
+| P0-8 | 已改 | [UCSI](usb/HesTypeC.h) 分开未入队、已发出与复位确认，写失败和无响应进入有界恢复，不重复复位已发出的请求。[模拟](tests/typec.cpp)配合[原厂协议回放](tests/ucsi-stock.py)核对 64 和 544 字节消息。[远端额度](daily/HesSoccpGrant.h)超时只补申请，保留已发送命令的状态。 |
 | P0-9 | 已改 | [Alt Mode](dp/HesAltMode.h) 在 UCSI 短暂失去角色时保留独立确认的 HPD。真实断开、转设备端或底层丢失时撤回。[模拟](tests/dp-alt.cpp)。 |
 | P0-10 | 已改 | [MCQ](ufs/canoe_mcq.h) 校验标志、状态、标签与大端残量，只有明确整笔未执行的忙请求可重试。隔离 Data CHECK，拒绝不完整的成功响应，修正 256 页计数回绕。[故障注入](ufs/test-canoe-data.py)。未写盘复测。 |
 | P0-11 | 已改 | [DRV2 TCS0](daily/HesRsc.inc) 共用事务锁与独立短 IRQ 锁，核对空闲和迟到应答。[共享投票](daily/HesRsc.h) 对电平取高、带宽分量分别取高、使能位合并，拒绝未知或全零基线。[测试](tests/rsc.cpp)。 |
@@ -56,7 +56,7 @@
 | P1-19 | 已改 | [QMP](usb/HesQmp.h) 从 .117 时钟表选择有效空闲父源，先关门再切换，避免把停用父源当作恢复目标。[模拟](tests/usb-qmp.cpp)。 |
 | P1-20 | 已改 | [角色切换](usb/HesDualRole.h) 保存、清除并按归属恢复 QSCRATCH 设备端位。主机端仍使用 AppleUSBXHCI。 |
 | P1-21 | 已改 | [Bulk](usb/HesBulk.h) 将流重启和整机退出的端点停止进度分开，未确认停机时不回收 DMA。[模拟](tests/usb-bulk.cpp)。 |
-| P1-22 | 过渡 | [HostPages](usb/HesHostPages.h) 按需分配页表，按物理地址范围限制容量，排除页表和元数据，[模拟](tests/usb-host-pages.cpp)覆盖超过 1,300 个碎片。仍按 OTG 会话映射受管内存，尚无逐个 IODMACommand 的最小映射。 |
+| P1-22 | 已改 | [私有 IOMapper](usb/HesHostMapper.inc) 仅挂在 HES xHCI，按 IODMACommand 申请和归还。[空页表](usb/HesHostPages.h) 只映射描述符实际引用的 4 KiB 页，隔开相邻区间，排除页表、元数据与保留区。失效超时停止调度并隔离。[分页测试](tests/usb-host-pages.cpp)覆盖 1,301 个碎片和 4,095 个并发区间。[接口回放](tests/usb-host-mapper.cpp)覆盖 8 线程、2,050 次映射、拔线与迟到回调。[角色回放](tests/usb-role.cpp)覆盖不拔线时的失效超时。[原版接口核对](tests/usb-host-abi.py)检查请求池、命令环和数据描述符传入的 mapper。未用真实外设验证。 |
 | P1-23 | 已改 | [设备端](usb/cb3_243.h) 用单调期限而非轮次计时，[主机工具](scripts/hes-usb.c) 独占后确认接口状态并恢复正确的备用设置。 |
 | P1-24 | 已改 | [DP PHY](dp/HesCombo.inc) 用完整同步屏障保护写后读回与状态轮询。[链路模拟](tests/dp-link.c)。 |
 | P1-25 | 已改 | [Iris](video/HesVideoProbe.cpp) 先屏蔽电平中断，再处理引用计数、唤醒和注册失败。[生命周期回放](tests/video-lifecycle.cpp)。 |
@@ -90,7 +90,9 @@
 | P2-10 | 已改 | [触控看门狗](package/HesGoodixIRQ.cpp) 清理过期轨迹和方向状态。[SE DMA](package/HesSeDma.h) 使用外共享域同步。[测试](tests/se_dma.cpp)。 |
 | P2-11 | 已改 | [ArmCpu](patches/deps/armcpu.patch) 使用设备树 GIC 地址，SPI 仅接受 32 至 1019，移除日用测试符号。模拟遍历 1,024 个 ID。 |
 | P2-12 | 已改 | [客端安装](scripts/hes-checked-install.h) 先在私有目录取得对象再验身份和摘要，精简子进程环境。[重启请求](patches/xnu/hes-desktop-fastboot.patch) 由受信工具提交限时单次票据。[USB 文件工具](scripts/hes-usb.c) 检查测试描述符，HSB2 用双向随机数和 HMAC 认证。传输内容仍是明文，主客端需配套。 |
-| P2-13 | 已改 | [日用导出](scripts/hes_sources.py) 使用源码清单和独立归档，[XNU](patches/xnu/PATCHES.md) 从 123 份合并为 24 份，[独立回放](tests/xnu-series.py)所得树一致。合并后另加 1 份时限补丁。[UEFI](scripts/prepare-uefi.py) 分离板级模块和模板，24 种配置逐文件对照。保留完整开发目录中的历史版本。 |
+| P2-13 | 已改 | [日用导出](scripts/hes_sources.py) 使用源码清单和独立归档，[XNU](patches/xnu/PATCHES.md) 从 123 份合并为 24 份，[独立回放](tests/xnu-series.py)所得树一致。合并后另加时限保护、本机信息、早期编号发布和外设记录分流四份补丁。[UEFI](scripts/prepare-uefi.py) 分离板级模块和模板，24 种配置逐文件对照。保留完整开发目录中的历史版本。 |
+| P2-14 | 已改 | [面板 DFPS](display/hd224.py) 按本机设备树校验 60/90/120/165/185/240 Hz 六档原厂 LP DCS 切换命令并生成 [命令表](display/hd224.h)，[运行时控制器](display/HesDfps.h) 在显示工作循环复用静置判据、以连续 TE 周期确认档位，失败自动恢复并退避。[回放](display/test-dfps.cpp)与 [GUNeI2 实机](../reports/) 记录了确认切换与回退。 |
+| P2-15 | 已改 | [服务启动](daily/HesServices.cpp) 不再把灯效供电（PMIC GPIO11）与 ADSP/IPCRTR 启动挂在音频链路成功之后；`HES_IMU` 构建无条件启动 ADSP 探测，音频客户端仍先复核音频图再播放。候选 `M0JBft` 已包含，待实机复验。 |
 
 ## 如何复核
 

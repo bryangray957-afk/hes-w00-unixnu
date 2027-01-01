@@ -4,6 +4,9 @@
 #include "HesBattery.h"
 #ifdef HES_TYPEC
 #include "../dp/HesAltMode.h"
+#include "HesSoccpGrant.h"
+#include <kern/thread.h>
+#include <kern/sched_prim.h>
 extern "C" unsigned hes_rtc_status();
 extern "C" uint64_t hes_rtc_gauge_utc();
 static uint64_t hesPortState,hesPortFlags;
@@ -13,6 +16,14 @@ extern "C" unsigned hes_typec_flags(unsigned expected){
 }
 extern "C" unsigned hes_typec_state(){
     return unsigned(__atomic_load_n(&hesPortState,__ATOMIC_ACQUIRE));
+}
+// Only the parked role worker waits here, after controller teardown
+// and release of the USB/UFS transition lock. Close the check/arm race.
+extern "C" void hes_typec_wait(unsigned expected){
+    if(hes_typec_state()!=expected)return;
+    if(assert_wait(event_t(&hesPortState),THREAD_UNINT)!=THREAD_WAITING)return;
+    if(hes_typec_state()!=expected)(void)clear_wait(current_thread(),THREAD_AWAKENED);
+    else (void)thread_block(THREAD_CONTINUE_NULL);
 }
 extern "C" unsigned hes_dp_state(unsigned expected){
     const auto v=__atomic_load_n(&hesPortState,__ATOMIC_ACQUIRE);
@@ -133,6 +144,7 @@ struct BattWorkerCtx {
     hes::battery::Sample sample;
 #ifdef HES_TYPEC
     hesusb::TypeC port;
+    HesSoccpGrant grant;
     hesdp::Alt alt;
     hesdp::Connector connector;
     unsigned errorReport,altError;
@@ -147,7 +159,10 @@ struct BattWorkerCtx {
         const uint64_t fields=(uint64_t(next)<<32)|flags;
         if(fields!=__atomic_load_n(&hesPortFlags,__ATOMIC_RELAXED))
             __atomic_store_n(&hesPortFlags,fields,__ATOMIC_RELEASE);
-        if(nextPair!=oldPair)__atomic_store_n(&hesPortState,nextPair,__ATOMIC_RELEASE);
+        if(nextPair!=oldPair){
+            __atomic_store_n(&hesPortState,nextPair,__ATOMIC_RELEASE);
+            if(old!=next)thread_wakeup(event_t(&hesPortState));
+        }
         if(((nextPair^oldPair)>>32) || (alt.errors!=altError && !(alt.errors&(alt.errors-1)))){
             altError=alt.errors;
             char msg[96];
@@ -170,11 +185,14 @@ struct BattWorkerCtx {
         hes_record(line);
     }
     void disconnectPort(){
-        port.reset();alt.reset();
+        port.reset();alt.reset();grant={};
         reportPort();
     }
     void pollPort(uint64_t now){
-        if(!up || (!announced && now-opened<1500))return;
+        if(!up || !ch || !ch->up || (!announced && now-opened<1500))return;
+        // Runs after qcom_glink_poll and before any sends, on the same
+        // worker. A late INTENT is handled normally by the transport.
+        hes_soccp_grant_tick(&grant,&ch->intent_asked,now);
         alt.tick(now);
         if(alt.bytes && qcom_glink_send(&glink,ch,alt.packet,alt.bytes)==QcomGlinkOk)
             alt.sent(now);

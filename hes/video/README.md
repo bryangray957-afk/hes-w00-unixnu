@@ -1,5 +1,11 @@
 # HES-W00 Iris VPU 4.0 硬解（VideoToolbox 半虚拟化）
 
+## 验证硬件输出
+
+Qs8sRT 曾有解码输出增长，后续同时出现依赖帧错误与固件致命状态。从 qWxOkF 起加入[恢复逻辑](hes-iris-recovery.patch)以及[错误回放](../tests/video-iris.py)。F5YoQz 的样片传输已校验，但 QuickTime 打开后没有窗口，不能据此确认该次播放。
+
+YGn1MX 的临时桌面附有自制的「离线播放测试.mp4」，H.264、1920 × 1080、30 fps、450 帧，无音频。打包只接受配置的固定样片，未改外置数据包。只有本次播放期间硬解输出计数增长、无新增致命错误、画面正常推进才算硬解通过。应用能打开、历史累计帧数以及软件解码成功均不能证明这一点。
+
 HES-W00（canoe / SM8850P）与 OPD2513、TB323FU 共用 Iris VPU 4.0 视频解码器。
 这里把 iceland 的 `package/video` 平台移植到 HES，并把 `sheng/drivers/QcomIris`
 （Iris HFI Gen2、SMMU 页表、VtHost/VtParavirt）接到 HES 的日用内核归档中。

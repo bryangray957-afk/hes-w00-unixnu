@@ -167,11 +167,36 @@ static int send_file(int fd,uint64_t total){
     return !fstat(fd,&info) && info.st_size==(off_t)total &&
         send_frame(COMMIT,total,total,0,crc) && receive_frame(RECEIPT,total,total,0,crc);
 }
+// GUI opt-in only. These are local names, never paths from the peer.
+// Match a small set of common headers after validating the first record.
+// A suffix is a convenience for Finder, not file type validation.
+static const char *local_suffix(const uint8_t *p,size_t len){
+    if(len>=16 && !memcmp(p+4,"ftyp",4)){
+        const uint32_t atom=((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];
+        if(atom<16 || atom>len || (atom&3))return NULL;
+        if(!memcmp(p+8,"qt  ",4))return "mov";
+        if(!memcmp(p+8,"mp42",4) || !memcmp(p+8,"mp41",4) || !memcmp(p+8,"isom",4) ||
+           !memcmp(p+8,"iso2",4) || !memcmp(p+8,"avc1",4))return "mp4";
+    }
+    if(len>=8 && !memcmp(p,"\x89PNG\r\n\x1a\n",8))return "png";
+    if(len>=4 && p[0]==255 && p[1]==216 && p[2]==255 && p[3]!=0)return "jpg";
+    if(len>=8 && !memcmp(p,"%PDF-",5))return "pdf";
+    // Other ZIP-based formats (office documents, for example) are
+    // ambiguous. Only use ZIP when the user explicitly selects it.
+    return NULL;
+}
+static int infer_type(const char *dest){
+    const char *opt=getenv("HES_USB_AUTOTYPE");
+    const char *base=strrchr(dest,'/');
+    return progress && opt && !strcmp(opt,"1") && !strchr(base?base+1:dest,'.');
+}
 static int receive_file(const char *dest,uint64_t *size){
     if(!receive_frame(HELLO,0,0,0,0))return 0;
     uint64_t total=block.total;
     if(total>INT64_MAX)return 0;
-    char draft[PATH_MAX];
+    char draft[PATH_MAX],named[PATH_MAX];
+    const char *suffix=NULL;
+    const int infer=infer_type(dest);
     int len=snprintf(draft,sizeof draft,"%s.hes.XXXXXX",dest);
     if(len<=0 || len>=(int)sizeof draft)return 0;
     int fd=mkstemp(draft);
@@ -187,16 +212,23 @@ static int receive_file(const char *dest,uint64_t *size){
         if(ok){
             crc=(uint32_t)crc32(crc,block.payload,n);
             ok=crc==block.crc && exact(fd,1,block.payload,n);
+            if(ok && !off && infer)suffix=local_suffix(block.payload,n);
         }
         off+=n;
         if(ok)advance(total,off);
     }
     if(ok)ok=receive_frame(COMMIT,total,total,0,crc) && !fsync(fd);
     if(close(fd))ok=0;
+    if(ok && suffix){
+        const int length=snprintf(named,sizeof named,"%s.%s",dest,suffix);
+        if(length<=0 || length>=(int)sizeof named)ok=0;
+        else dest=named;
+    }
     if(!ok || cancelled || renamex_np(draft,dest,RENAME_EXCL)){
         if(ok && !cancelled)perror(dest);
         unlink(draft);return 0;
     }
+    if(suffix){printf("HES_TYPE %s\n",suffix);fflush(stdout);}
     *size=total;
     if(!send_frame(RECEIPT,total,total,0,crc))
         fprintf(stderr,"文件已保存，发送端可能没有收到确认。\n");

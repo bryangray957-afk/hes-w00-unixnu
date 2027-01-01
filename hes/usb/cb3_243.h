@@ -70,6 +70,27 @@ private:
     }
     bool waitUs(unsigned n){return p.waitUs(n);}
 public:
+    // The running host can revoke only its own live ASID. The detached
+    // contextOwned() above deliberately has the opposite SMR/S2CR state.
+    // Never call route() here: its inventory belongs to the role thread.
+    struct LiveSync {
+        UsbBank243 &bank;
+        bool valid(){
+            return bank.live && bank.held(bank.id,bank.gen) && bank.gr[smr]==0x80000040 &&
+                bank.gr[s2cr]==3 && bank.configured() && validControl(bank.observed) &&
+                bank.contextRead(0)==bank.observed && !(bank.faultStatus()&~0x600u);
+        }
+        bool contextOwned(unsigned asid){return asid==3 && valid();}
+        bool waitUs(unsigned n){return bank.waitUs(n);}
+        void contextWrite(unsigned off,uint32_t v){bank.contextWrite(off,v);}
+        uint32_t contextRead(unsigned off){return bank.contextRead(off);}
+        void tlbInvalidateLeaf(uint64_t value){bank.tlbInvalidateLeaf(value);}
+        void contextFence(){bank.contextFence();}
+        bool revoke(uint64_t bus,uint64_t bytes){
+            const hesufs::TlbRange range{bus,size_t(bytes)};
+            return hesufs::syncAsidPages(*this,3,&range,1,16);
+        }
+    };
     bool current(uintptr_t who,uint64_t e,uint64_t pa){
         return live && pa==root && held(who,e) && route(true) && configured() &&
             validControl(observed) && contextRead(0)==observed && !(faultStatus()&~0x600u);
@@ -779,7 +800,9 @@ template<class Current> struct ControlPort243 {
         const unsigned requested=d[448]&7;
         if(requested!=0 && requested!=5)return 2;
         const unsigned packet=requested?512:64;
-        if(cable.changed(hes_typec_state()))return 0x63;
+        // prepare() may have declined a power-only generation. Even if
+        // UCSI changed in the meantime, reselect the PHY before EP0.
+        if((sessionBoard && sessionBoard->parked) || cable.changed(hes_typec_state()))return 0x63;
 #else
         d[448]=d[448]&~7u;sync();
         if(d[448]&7)return 2;

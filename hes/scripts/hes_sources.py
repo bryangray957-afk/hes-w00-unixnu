@@ -17,7 +17,7 @@ CODE = frozenset('.h .inc .S .c .cpp .m .mm .py .rs .js .dts .dtsi .command .pat
 DIRECTORIES = 'daily display dp dts gpu package patches/deps system tests ufs usb video'.split()
 INDEX = '''board.toml board-daily.toml feeds.toml unixnu.lock gpu-firmware.sha256
     configs/hes_macos_defconfig live-reservations.csv reservations.csv proprietary-files.txt
-    daily/Bluetooth-Info.plist gpu/hes-profile.json extract.py layout.py panel.py reservations.py
+    daily/Bluetooth-Info.plist daily/Device-Info.plist gpu/hes-profile.json extract.py layout.py panel.py reservations.py
     verify.py README.md PORT.md DRIVERS.md AUDIT-61b17e2.md patches/xnu/PATCHES.md'''.split()
 
 

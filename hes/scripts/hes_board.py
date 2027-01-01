@@ -143,7 +143,10 @@ def settings(env,domain,digest,trust):
     if bgra and on('CLIENT_PRESENT'):raise ValueError('BGRA/client present')
     # This helper checks the donor profile and exact SkyLight patch rows.
     text=screen.unoccluded(dump(board),outline=True,menu_edges=True,bgra=bgra,srgb=srgb)
-    return tomllib.loads(text)
+    import hes_identity
+    spec=tomllib.loads(text)
+    hes_identity.configure(spec,env)
+    return spec
 
 def owner_set(pins):
     if len(pins)!=(61774592-57510656)//512*32:raise ValueError('invalid page-pin table')

@@ -23,6 +23,11 @@ mkdir "$tmp/zone"
     -fno-sanitize-recover=all -Ihes/daily hes/tests/haptic-panel.m -framework IOKit \
     -framework Foundation -o "$tmp/haptic-panel"
 "$tmp/haptic-panel"
+"$CC" -std=gnu17 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -fobjc-arc \
+    -fsanitize=address,undefined -fno-sanitize-recover=all hes/tests/bt-panel.m \
+    -framework AppKit -framework IOKit -framework IOBluetooth -framework IOBluetoothUI \
+    -framework CoreBluetooth -o "$tmp/bt-panel"
+"$tmp/bt-panel"
 "$PYTHON" -B hes/scripts/test-ws-activity.py
 "$PYTHON" -B hes/scripts/test-frame-flow.py
 "$CXX" -std=c++17 -O2 -Wall -Wextra -Werror hes/tests/ca-cadence.cpp -o "$tmp/ca-cadence"
@@ -78,6 +83,9 @@ tmp=Path(sys.argv[1])
 (tmp/'IcelandSmmuBypass.h').write_text(build['stream_header']())
 (tmp/'HesFastrpcProto.h').write_text(build['rpc_header']())
 (tmp/'QcomQshAls.h').write_text(build['ambient_header']())
+(tmp/'QcomGlink.c').write_text(build['sensor_glink']())
+assert build['adsp'](True).count('hes_rx_bytes(name,intent_size,intent_count)')==2
+assert '"IPCRTR", HES_QRTR_LIMIT, HES_QRTR_COUNT,' in build['motion_qrtr']()
 from haptics import generate as generate_haptics
 generate_haptics(tmp)
 from sensors import motion_registry,project_groups,vendor,cache
@@ -113,11 +121,15 @@ assert 'if(audio)audio=iceland_adsp_start(2);' in service and 'if(audio || !audi
 assert service.count('iceland_adsp_start(2);')==2
 PY
 "${HES_UNICORN_PYTHON:-/usr/bin/python3}" -B hes/tests/rgb-stock.py
+"${HES_UNICORN_PYTHON:-/usr/bin/python3}" -B hes/tests/motion-stock.py
+"$CC" -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$tmp" -Ihes/daily -Isheng/package hes/tests/qsh-glink.c -o "$tmp/qsh-glink"
+"$tmp/qsh-glink"
 "$PYTHON" -B hes/tests/net-port.py "$tmp"
 "$PYTHON" -B hes/tests/battery-worker.py "$tmp"
 "$CC" -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
     -fno-sanitize-recover=all -I"$tmp" -Isheng/package hes/tests/battery-glink.c \
-    sheng/package/QcomGlink.c -o "$tmp/battery-glink"
+    -Ihes/daily "$tmp/QcomGlink.c" -o "$tmp/battery-glink"
 "$tmp/battery-glink"
 "$PYTHON" -B hes/tests/bt-bridge.py "$tmp"
 "$PYTHON" -B hes/tests/bt-health.py

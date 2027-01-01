@@ -2,12 +2,60 @@
 from pathlib import Path
 import argparse
 import copy
+import hashlib
+import json
+import os
 import shutil
 import subprocess
 import tempfile
 import tomllib
 import hes_board as board
 import hes_memory as m
+import hes_identity as identity
+
+def check_unit():
+    with tempfile.TemporaryDirectory() as temp:
+        root=Path(temp).resolve()
+        probe=root/'private/fastboot-lab/0000000000000000-probe.jsonl'
+        target=root/'private/hes16/usb-fastboot-target.json'
+        env={'HES_UNIT_RECORD':probe.name}
+        example='ABC0123456789XYZ'
+        row=json.dumps(dict(event='start',mode='probe',serial=example)).encode()
+        for path in (target,probe):
+            path.parent.mkdir(parents=True)
+            path.touch(mode=0o600)
+        target.write_text(json.dumps(dict(serial_sha256=hashlib.sha256(example.encode()).hexdigest())))
+        def reject(options=env):
+            try:identity.unit(options,root)
+            except ValueError as e:
+                assert example not in str(e)
+                return
+            raise AssertionError('unsafe serial input accepted')
+        assert identity.unit({},root) is None
+        probe.write_bytes(row+b'\n{"event":"end"}\n')
+        assert identity.unit(env,root)==example.encode()+b'\0'
+        reject({'HES_UNIT_RECORD':'../'+probe.name})
+        for bad in (row+b'\n'+row,row.replace(b'{',b'{"serial":"x",'),row+b'\nnull',
+                    row.replace(b'probe',b'flash'),row.replace(b'ABC',b'abc'),
+                    row.replace(b'ABC',b'A B'),b' '*65537,b'',b'!'):
+            probe.write_bytes(bad)
+            reject()
+        probe.write_bytes(row)
+        for path in (probe,target):
+            path.chmod(0o640)
+            reject()
+            path.chmod(0o600)
+            extra=path.with_suffix('.extra')
+            os.link(path,extra)
+            reject()
+            extra.unlink()
+            path.rename(extra)
+            path.symlink_to(extra)
+            reject()
+            path.unlink()
+            extra.rename(path)
+        assert identity.unit(env,root)==example.encode()+b'\0'
+    print('Paired display identity, privacy, ambiguity and file binding checks OK')
 
 def create_profile():
     keys='''DAILY SYSTEM_ROOT ACTIVE_BATCH DATA_ROOT DESKTOP OFFLINE_OD METAL DPU TABLET_UI STORE_PROBE QUIET_BOOT
@@ -21,8 +69,8 @@ def create_profile():
     return result
 
 def check(previous=None):
+    check_unit()
     import hes_owner_check as check_owner
-    import hashlib
     pins=bytes(range(256))*(check_owner.PIN_BYTES//256)
     domain,owner=board.owner_set(pins)
     assert domain.encode()+b'\0'==check_owner.DOMAIN and owner==check_owner.wire(pins)

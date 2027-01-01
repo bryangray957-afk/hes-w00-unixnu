@@ -24,3 +24,6 @@ hes-hamilton-uart.patch
 hes-fb-arbiter.patch
 hes-daily-safety.patch
 hes-duration-guard.patch
+hes-device-identity.patch
+hes-early-serial.patch
+hes-peripheral-events.patch

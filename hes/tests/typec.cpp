@@ -64,13 +64,32 @@ struct Fake {
         assert(!port.busy() && port.role==role && port.raw==raw && port.expires>now);
     }
 };
-int main(){
+int main(int argc,char **argv){
+    if(argc==2 && !strcmp(argv[1],"--wire")){
+        // Feed the actual TypeC request builder to the .117 comparison.
+        for(unsigned v:{0x100u,0x110u,0x120u,0x200u,0x210u}){
+            for(unsigned c=0;c<=6;c++){
+                TypeC port{};
+                port.wire.version=v;
+                port.wire.buffer_bytes=v<=0x120?48:528;
+                port.begin(c<=4?TypeC::Command(c):TypeC::Status,10);
+                if(c>=5)port.phase=c==5?TypeC::AckCC:TypeC::AckCI;
+                port.tick(11);
+                assert(port.bytes && fwrite(port.packet,1,port.bytes,stdout)==port.bytes);
+            }
+        }
+        return 0;
+    }
+    assert(argc==1);
     for(unsigned seq:{1u,2u,0x1fffffffu}){
         DeviceCable cable{};
         const auto now=(seq<<3)|unsigned(Role::Device);
         assert(!cable.changed(0) && !cable.bound);
+        assert(parkGadget(roleOf(66)) && !parkGadget(roleOf(75)));
+        assert(cable.changed(66) && !cable.bound && !cable.changed(66,true));
         assert(!cable.changed(unsigned(Role::Detached),true));
         assert(!cable.changed(now,true) && cable.bound==now);
+        assert(!cable.changed(66,true) && cable.bound==now);
         assert(!cable.changed(now)); // same connection's address retry
         assert(cable.changed(now^8u) && cable.bound==now);
         for(auto role:{Role::Host,Role::Display,Role::Detached})

@@ -57,6 +57,39 @@ struct Port {
         return measured;
     }
 };
+static void closedLoop(){
+    for(unsigned sub:{2u,11u,12u,17u})for(unsigned rpm:{7000u,9800u,12400u})
+    for(int direction:{-1,1}){
+        Port p;Fan f;p.sub=sub;
+        if(sub==11)p.ctrlZero=0x24;
+        const unsigned sample=rpm==7000?561:rpm==9800?661:781;
+        unsigned sec=0;
+        auto step=[&](){++sec;f.tick(p,sec,(sec<<12)|sample);};
+        while(sec<3 && !f.on)step();
+        assert(f.on && f.target==rpm && !f.trim && f.duty==stockPWM(rpm));
+        const auto drive=[&](){return p.regs[Lpg][0x44]|(unsigned(p.regs[Lpg][0x45])<<8);};
+        const unsigned initial=drive();
+        auto sampleRpm=[&](int measured){
+            p.measured=measured;
+            const unsigned due=f.next, before=p.rotations;
+            assert(due>sec && due-sec<=6);
+            while(sec<due)step();
+            assert(f.on && f.fault==Good && p.rotations==before+1);
+            assert(p.regs[Signal][0x44]==0x82 && p.regs[Power][0x44]==0x80);
+            assert(drive()==plan(sub,f.duty).value);
+        };
+        sampleRpm(int(rpm)+direction*int(margin));
+        assert(!f.trim && drive()==initial);
+        for(int n=1;n<=8;++n){
+            sampleRpm(int(rpm)-direction*(int(margin)+1));
+            assert(f.trim==direction*(n<6?n*2:12));
+            assert(direction>0 ? drive()>initial : drive()<initial);
+        }
+        for(int n=0;n<6;++n)sampleRpm(int(rpm)+direction*(int(margin)+1));
+        assert(!f.trim && drive()==initial);
+    }
+    puts("HES fan: all 24 PWM subtype, thermal target and regulation direction cases OK");
+}
 static void trace(){
     constexpr unsigned kinds[]={2,11,12,17};
     for(unsigned sub:kinds)for(unsigned pct=0;pct<=100;++pct){
@@ -132,6 +165,7 @@ int main(int argc,char **argv){
         }
         return 0;
     }
+    closedLoop();
     static_assert(ppid[Power]!=ppid[Lamp] && bus(Power)!=bus(Lamp));
     assert(!identity(Lamp,0x13,12) && !identity(Lpg,0x10,0x11));
     assert(!identity(Lpg,0x13,0) && !identity(Count,16,0x13));

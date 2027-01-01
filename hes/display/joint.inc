@@ -376,6 +376,7 @@ static unsigned jointStart(){
         // Rebuild the link while the gadget is parked. Never signal a
         // device session during an OTG/DisplayPort or detached handoff.
         if(!board.deviceSession(false))return 0xe6070001;
+        bool keepParked=false;
         if(!reconnect){
             const unsigned state=hes_typec_state();
             const auto where=hesusb::roleOf(state);
@@ -383,16 +384,16 @@ static unsigned jointStart(){
                 roles.epoch=hesusb::generationOf(state);
                 roles.usb2=false;
             }
-            if(!roles.tune(!roles.usb2 && where!=hesusb::Role::Detached &&
-                           where!=hesusb::Role::Host && where!=hesusb::Role::Display &&
-                           where!=hesusb::Role::PowerOnly))
+            if(!roles.tune(!roles.usb2 && !hesusb::parkGadget(where)))
                 return qmp.speedFailure();
+            // A data role arriving during HS teardown needs a fresh
+            // speed decision, not a queue on the old power-only path.
+            keepParked=hesusb::parkGadget(where);
         }
         if(!roles.core.resetPeripheral())return board.fault?board.fault:
             (0xe6080100u|(roles.core.failure&255u));
         const auto active=hesusb::roleOf(hes_typec_state());
-        if(active==hesusb::Role::Host || active==hesusb::Role::Display ||
-           active==hesusb::Role::Detached)return 0;
+        if(keepParked || hesusb::parkGadget(active))return 0;
         return roles.core.startPeripheral()?0:0xe6080001;
 #else
         auto map=[](unsigned pa,unsigned size){

@@ -1,0 +1,72 @@
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -1449,25 +1449,46 @@
+ 
+ bool gIOPlatformUUIDAndSerialDone = false;
+ 
++// ConfigureIOKit creates the platform UUID before matching the expert.
++// A completed UUID does not imply that a board-specific serial was set.
++static void
++hes_publish_unit(IORegistryEntry *root)
++{
++	if (!root || root->getProperty(kIOPlatformSerialNumberKey) ||
++	    root->getProperty("serial-number")) {
++		return;
++	}
++	OSData *unit = OSDynamicCast(OSData, root->getProperty("hes-unit-serial"));
++	if (!unit || unit->getLength() != 17) {
++		return;
++	}
++	const char *s = (const char *)unit->getBytesNoCopy();
++	if (!s || s[16] != 0) {
++		return;
++	}
++	for (unsigned i = 0; i < 16; ++i) {
++		if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'A' && s[i] <= 'Z') ||
++		    (s[i] >= 'a' && s[i] <= 'z'))) {
++			return;
++		}
++	}
++	IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
++	if (chosen) {
++		OSData *model = OSDynamicCast(OSData, chosen->getProperty("hes-display-model"));
++		if (model && model->getLength() == sizeof("HES-W00") &&
++		    !memcmp(model->getBytesNoCopy(), "HES-W00", sizeof("HES-W00"))) {
++			// Literal board text, never an Apple manufacturing/CTO record.
++			root->setProperty(kIOPlatformSerialNumberKey, s);
++		}
++		chosen->release();
++	}
++}
++
+ void
+ IOPlatformExpert::publishPlatformUUIDAndSerial( void )
+ {
++	hes_publish_unit(getProvider());
+ 	if (!gIOPlatformUUIDAndSerialDone) {
+-		// HES stores the paired tablet's literal serial, not an Apple
+-		// manufacturing record. Do not feed it to the legacy CTO decoder.
+-		OSData *unit = OSDynamicCast(OSData, getProvider()->getProperty("hes-unit-serial"));
+-		if (unit && unit->getLength() == 17 &&
+-		    !getProvider()->getProperty(kIOPlatformSerialNumberKey)) {
+-			const char *s = (const char *)unit->getBytesNoCopy();
+-			unsigned i = 0;
+-			while (i < 16 && ((s[i] >= '0' && s[i] <= '9') ||
+-			    (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z'))) {
+-				i++;
+-			}
+-			if (i == 16 && s[16] == 0) {
+-				getProvider()->setProperty(kIOPlatformSerialNumberKey, s);
+-			}
+-		}
+ 		// Parse the serial-number data and publish a user-readable string
+ 		if (NULL == getProvider()->getProperty(kIOPlatformSerialNumberKey)) {
+ 			OSData* mydata = OSDynamicCast(OSData, getProvider()->getProperty("serial-number"));
+@@ -2212,6 +2233,7 @@
+ 			serNoString->release();
+ 		}
+ 	}
++	hes_publish_unit(this);
+ 	generatePlatformUUID();
+ }
+ 

@@ -8,7 +8,21 @@
 #define HES_TYPEC 1
 #include "../dp/HesAltMode.h"
 static uint64_t hesPortState,hesPortFlags;
+using event_t=void *;
+static unsigned wakes,armed,blocks,cancels,waitCase;
+enum {THREAD_UNINT=1,THREAD_WAITING,THREAD_AWAKENED,THREAD_CONTINUE_NULL};
+static void thread_wakeup(event_t e){assert(e==&hesPortState);++wakes;}
+static int assert_wait(event_t e,int how){
+    assert(e==&hesPortState && how==THREAD_UNINT);
+    ++armed;
+    if(waitCase==1)hesPortState=75;
+    return waitCase==2?THREAD_AWAKENED:THREAD_WAITING;
+}
+static int current_thread(){return 9;}
+static void clear_wait(int t,int how){assert(t==9 && how==THREAD_AWAKENED);++cancels;}
+static void thread_block(int resume){assert(resume==THREAD_CONTINUE_NULL);++blocks;}
 #include "HesBattery.h"
+#include "HesSoccpGrant.h"
 using namespace hes::battery;
 using Key=std::string;
 using Dict=std::map<Key,unsigned>;
@@ -112,7 +126,8 @@ struct IOPMPowerSource {
 #undef STUB
 };
 struct Win {uint8_t *va;};
-struct QcomSmem{};struct QcomSmemPartition{};struct QcomGlinkChannel{};
+struct QcomSmem{};struct QcomSmemPartition{};
+struct QcomGlinkChannel {uint8_t up,intent_asked;};
 struct QcomGlink {struct {bool data;} rx;bool broken;};
 constexpr unsigned QcomGlinkOk=0,QcomGlinkCorrupt=1,kItemRx=0,QcomSmemOk=0;
 constexpr int QcomGlinkAgain=-1;
@@ -306,6 +321,14 @@ int main(int argc,char **argv){
         else if(!strcmp(argv[1],"stamp-reject"))flow=Flow::BadStamp;
         else assert(false);
     }
+    hesPortState=66;
+    hes_typec_wait(75);assert(!armed);
+    waitCase=1;hes_typec_wait(66);assert(armed==1 && cancels==1 && !blocks);
+    waitCase=2;hes_typec_wait(75);assert(armed==2 && cancels==1 && !blocks);
+    waitCase=0;hes_typec_wait(75);assert(armed==3 && cancels==1 && blocks==1);
+    hesPortState=0;
+    QcomGlinkChannel session{1,0};
+    c.ch=&session;
     c.glink.rx.data=true;
     monitor(&c);
     assert(stamps==unsigned(flow>=Flow::Stamp));
@@ -313,6 +336,7 @@ int main(int argc,char **argv){
     if(flow==Flow::BadStamp)assert(c.startup.clockResult==-2);
     if(flow==Flow::NoStampAck)assert(c.startup.clockResult==-3 && !models && !profiles);
     if(flow==Flow::Dock){
+        assert(wakes);
         assert(reports==3 && scans==4 && !acceptedSends && !profiles && registrations==1);
         assert(!visible.at("Charging") && !visible.at("Connected") && (events==std::vector<unsigned>{6,2}));
         puts("HES live dock role, PD swap, delayed GET and failed final ONLINE OK");

@@ -1,5 +1,11 @@
 # HES-W00 外接显示器
 
+## F5YoQz 回接记录与 YGn1MX 检查点
+
+[回接记录](../../private/boot-log.i8bd3oin/dp-return/boot/live.txt)中 `DPTRACE 4 3 643 0 0 0 0 0 0` 表示 HPD 有效、引脚分配 C、4 通道，三次均停在板内 AUX 开关选择阶段。还没有发起 AUX 读，不能据此判断显示器不应答。YGn1MX 针对 GPIO44/45、GENI 分频、standby 退出和引脚归还做了修正。仅归还本驱动确实接管的资源。见[开关实现](../usb/HesWcdSwitch.cpp)、[原厂 ARM64 对照](../tests/dp-wcd-stock.py)及[失败回放](../tests/wcd-retire.cpp)。
+
+接回电脑时看 `WCDPATH`、`DPTRACE`、`DPAHIST`、`DPHEAD` 与 `USBSPEED`。确认顺序为开关接通、DPCD 可读、EDID 和链路训练通过、DPU 锁存帧，再核对显示器实际画面。
+
 平板「USB 文件传输.command」顶部有[连接状态](../usb/README.md#插着扩展坞时看实际状态)。收到 HPD 后，需确认 DPU 已锁存首个缓冲才显示时序。第一份桌面直显缓冲被硬件接收后才显示「已接收桌面帧」。拔线后保留的历史数据只发给调试端，不继续显示在状态栏。
 
 日用镜像接入 USB-C DisplayPort Alt Mode，目标为一台外接屏和内屏各自输出。现有证据为离线驱动回放。实机扩展、镜像、声音和热插拔还需接屏确认。

@@ -36,6 +36,29 @@ def validate(files):
     assert int(cfg['slave_config']['data'],0)==0x47 and cfg['owner']=='sns_stk6b9x'
 motion_name='HES_bmi3x0_0.json'
 
+def sensor_product():
+    # Honor's ReadProductName uses a binary device-tree property, not
+    # the newline-terminated Qualcomm soc0/platform_subtype attribute.
+    path='/proc/device-tree/honor_sensor_info/product_name'
+    value=bytes(int(x,16) for x in subprocess.check_output(
+        ['fdtget','-t','bx',str(stock.parents[1]/'live.dtb'),'/honor_sensor_info',
+         'product_name'],text=True).split())
+    if value!=b'HES\x00':raise ValueError('unexpected Honor sensor product property')
+    image=stock/'tree/vendor/firmware_mnt/image'
+    for i in (20,21,26,35):
+        if path.encode()+b'\0' not in (image/f'adsp.b{i:02d}').read_bytes():
+            raise ValueError('unexpected .117 sensor product lookup')
+    return path[1:],value
+
+def qrtr_intents():
+    node='/soc/remoteproc-adsp@03000000/glink-edge/qcom,adsp_qrtr'
+    dt=str(stock.parents[1]/'live.dtb')
+    if subprocess.check_output(['fdtget','-t','s',dt,node,'qcom,glink-channels'],text=True).strip()!='IPCRTR':
+        raise ValueError('unexpected HES ADSP channel')
+    raw=subprocess.check_output(['fdtget','-t','x',dt,node,'qcom,intents'],text=True)
+    if tuple(int(x,16) for x in raw.split())!=(0x800,5,0x2000,3,0x4400,2):
+        raise ValueError('unexpected HES QRTR buffer profile')
+
 def project_groups(name,config):
     """Translate .117 nested groups into the flat SEE registry files.
 
@@ -92,6 +115,7 @@ def generate(shared,dest,motion=False):
     reg=json.loads(cache.read_text())
     validate(reg)
     if motion:
+        qrtr_intents()
         # The six RGB outputs share SEE transport with motion. Keep the
         # STK ambient-light sensor out of both registry paths.
         from rgb import registry,source
@@ -120,6 +144,19 @@ def generate(shared,dest,motion=False):
     off=vfs.index('static const char kSnsRegCfg[]')
     vfs=vfs[:off]+'''static const char kSnsRegCfg[] SHENG_VFS_DC = '''+json.dumps((vendor/'sns_reg_config').read_text())+';\n    '+vfs[vfs.index('static const char vp0[]',off):]
     if motion:
+        product,value=sensor_product()
+        before='    static const char vp0[] SHENG_VFS_DC ='
+        assert vfs.count(before)==1
+        vfs=vfs.replace(before,
+            '    static const char product[] SHENG_VFS_DC = "'+value[:-1].decode('ascii')+'";\n'
+            '    if (sheng_sns_eq_ci(norm, "'+product+'")) {\n'
+            '        if (out_data) *out_data = product;\n'
+            '        if (out_len) *out_len = (uint32_t)sizeof(product);\n'
+            '        return 0;\n    }\n'+before)
+        # The in-memory registry may override writable groups only.
+        write=vfs.index('static inline int sheng_sns_vfs_write_at(')
+        insert=vfs.index('    const char *base = sheng_sns_basename(norm);',write)
+        vfs=vfs[:insert]+'    if (sheng_sns_lookup_virtual(norm, NULL, NULL) == 0) return -1;\n'+vfs[insert:]
         # Qualcomm registry rules match QRD, HES and family 160. Match
         # the data AND the length, or the subtype lookup reads four extra bytes.
         vfs=vfs.replace('"Unknown\\n"','"HES\\n"').replace('{ vp2, vd2, 8u }','{ vp2, vd2, sizeof(vd2)-1u }')

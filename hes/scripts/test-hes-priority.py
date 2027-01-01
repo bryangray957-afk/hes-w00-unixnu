@@ -12,7 +12,8 @@ static bool irq_enabled=true;
 static unsigned masks,restores;
 static bool ml_set_interrupts_enabled(bool on){
     bool old=irq_enabled;
-    if(on)restores++;else masks++;
+    // Restoring an already masked interrupt state is a no-op.
+    if(old!=on){if(on)restores++;else masks++;}
     irq_enabled=on;return old;
 }
 '''
@@ -34,9 +35,11 @@ int main(void) {
     assert(!hes_take(buf));
     hes_gate=1; hes_record("collision"); assert(!hes_take(buf)); hes_gate=0;
     assert(hes_drops==745 && irq_enabled && masks==restores);
+    const unsigned beforeNested=masks;
     irq_enabled=false;hes_gate=1;
     hes_record("nested");assert(!hes_take(buf) && !irq_enabled);
     hes_gate=0;assert(!hes_take(buf) && !irq_enabled);
+    assert(masks==beforeNested && restores==beforeNested);
     irq_enabled=true;
     hes_record("OD DB 118 authd db open err=13");
     for(int i=0;i<1000;i++) hes_record("EXEC 72 xpcproxy");
@@ -78,6 +81,30 @@ int main(void) {
             }else{assert((id>>28)==3);burst=0;}
         }
         assert(meters==13 && roots==2 && drags==1 && power==1);
+        const char *events[]={
+            "MARK DAILY UNIT 1 1 1","MARK DAILY MOTION 7 1 1 0 0 0",
+            "MARK DAILY SENSOPEN 2 0 0 0 1 0 0 0","MARK DAILY SENSORPD 1 2",
+            "MARK DAILY IMUEVENT 5 0 0 0 0 0 0 0","MARK DAILY IMUDROP 0 0 0 0 0 0 0 0",
+            "MARK DAILY WCDPATH 1 0 0","MARK DAILY VTFLOW 4 4 4 4","MARK DAILY VTRECOVER 0"
+        };
+        const unsigned total=sizeof events/sizeof *events;
+        for(unsigned i=0;i<total;++i){
+            hes_record(events[i]);
+            for(unsigned j=0;j<512;++j)hes_record("MARK C4");
+        }
+        unsigned peripheral=0,critical=0;
+        burst=0;
+        for(unsigned id;(id=hes_take(buf))!=0;){
+            if(id>>28==1){
+                assert(++burst<=3 && peripheral<total && !strcmp(buf,events[peripheral]));
+                ++peripheral;
+            }else{
+                assert((id>>28)==3 && !strcmp(buf,"MARK C4"));
+                ++critical;burst=0;
+            }
+        }
+        assert(peripheral==total && critical==256 && masks==restores && irq_enabled);
+
     }
     return 0;
 }

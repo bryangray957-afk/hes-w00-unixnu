@@ -2,9 +2,11 @@
 
 Experimental UniXNU board port for the HES-W00. The tablet has reached Finder. Rendering, touch and stability are still under investigation. Start with the offline tests below. The repository contains source code and fixtures only.
 
-目标是 HES-W00（canoe，SM8850P，Adreno 840），macOS 27.3 开发版 26C5035r，4 KiB 内核页，日用横屏 2304 × 1440，活动 165 Hz。只读系统卷和测试账户。JAiJ4P 首启后再次启动失败，暂停持久化。当前 [orMBZA](BALDUR.md#ormbza-实测) 使用临时 Data。桌面可用，开机采集的移动段约 108 帧/秒，点击仍有长帧。[系统文件七路首读](ufs/CANOE-MCQ.md#ormbza-实测)实测物理流量 713 MB/s。面板和内存布局取自一台设备。更换设备时要重新核对面板、触控、内存保留区和存储几何。
+目标是 HES-W00（canoe，SM8850P，Adreno 840），macOS 27.3 开发版 26C5035r，16 KiB 逻辑页和 4 KiB 硬件翻译页，日用横屏 2304 × 1440，活动 165 Hz。只读系统卷和测试账户。JAiJ4P 首启后再次启动失败，暂停持久化。当前 [orMBZA](BALDUR.md#ormbza-实测) 使用临时 Data。桌面可用，开机采集的移动段约 108 帧/秒，点击仍有长帧。[系统文件七路首读](ufs/CANOE-MCQ.md#ormbza-实测)实测物理流量 713 MB/s。面板和内存布局取自一台设备。更换设备时要重新核对面板、触控、内存保留区和存储几何。
 
 ## 实机记录与已知问题
+
+**2027-01-02 更新**　[YGn1MX](DRIVERS.md) 已进 Finder，Mac 和平板均确认 USB 5 Gb/s。当前使用临时 Data，原 16 GiB 分区保持不变。板级产品信息与系统兼容标识分开。个人构建如指定配对探测记录，会在私有启动镜像中包含该设备的可读序列号，不能作为公用刷机包发布。详见[完整审计](AUDIT-61b17e2.md)。
 
 **2026-12-25 更新**　`vHEsMQ` 和 `cSj5ll` 均已到达 Finder 和 Dock，触控能够上报，用户仍报告拖动很慢、壁纸迟迟未出现，`cSj5ll` 打开应用也很慢。两版均未通过桌面验收。前 210 秒内，UFS 完成队列短等待的均值从 14.74 µs 降到 1.12 µs，设备记录的首次换帧分别为 47.091 秒和 47.164 秒。见[实机对照及复查命令](DESKTOP-15DGbk.md)和[存储测量说明](ufs/CANOE-MCQ.md)。当前实验未更改默认存储等待策略。
 

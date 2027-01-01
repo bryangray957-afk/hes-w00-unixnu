@@ -9,7 +9,11 @@
 #include "GeniI2c.h"
 constexpr uintptr_t kGcc=0x100000,kTlmm=0xf100000,engine=0x990000;
 constexpr uintptr_t sdz=kTlmm+173*4096,sda=kTlmm+72*4096,scl=kTlmm+73*4096;
-struct Region {uintptr_t va=0;};
+static unsigned mapped=0,live=0;
+struct Region {
+    uintptr_t va=0;
+    ~Region(){if(va){assert(live);--live;}}
+};
 struct AudioCtx {Region gccVote,se[1];GeniI2c bus[1];bool busReady[1];};
 enum Test {Good,Address,Data,NoReply,NoCancel,NoAbort,Timeout,Foreign,Stale,Stuck,ResetDown,
            ResetUp,NoReadback,Clock,BusActive,NonIdentity,WriteFault,Unknown,WrongChip,Wire,Unreadable};
@@ -28,8 +32,9 @@ static void IOSleep(unsigned ms){sim.us+=ms*1000;}
 static void hes_record(const char *){}
 static bool mapRegion(uintptr_t base,unsigned,Region &r){
     assert(base==engine || base==sdz || base==sda || base==scl ||
-           base==kGcc+0x52000 || base==kGcc+0x23000 || base==kGcc+0x17000);
-    assert(!r.va);r.va=base;return true;
+           base==kGcc+0x52000 || base==kGcc+0x23000 || base==kGcc+0x17000 ||
+           base==0x07766000);
+    assert(!r.va);r.va=base;++mapped;++live;return true;
 }
 static uint32_t rd32(uintptr_t base,unsigned off){
     auto &r=sim.reg;
@@ -114,6 +119,28 @@ extern "C" bool hes_gcc_update(uintptr_t va,unsigned off,unsigned mask,unsigned 
 }
 #include "HesAmpBus.inc"
 int main(){
+    // The service owns its GCC and GENI windows for its entire lifetime.
+    // The six scoped ones must be reused on every reopen, then released.
+    {
+        AudioCtx a{};
+        sim={};
+        auto &r=sim.reg;
+        r[engine+GENI_FW_REVISION]=GENI_PROTO_I2C<<8;
+        r[sda+4]=r[scl+4]=1;r[sdz]=0x2000;
+        for(unsigned life=0;life<3;++life){
+            {
+                AmpBus bus{&a};
+                for(unsigned n=0;n<64;++n){
+                    assert(bus.open() && bus.audioPins());
+                    bus.reset(false);
+                    assert(live==8 && mapped==8+life*6);
+                }
+            }
+            assert(live==2);
+        }
+    }
+    assert(!live);
+    puts("HES FS19: 192 reopens, six scoped windows and two service windows released OK");
     hes::pcm::Launch launch{};
     for(unsigned i=0;i<4;i++){
         assert(launch.claim() && !launch.claim());

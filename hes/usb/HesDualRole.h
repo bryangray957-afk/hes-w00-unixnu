@@ -5,10 +5,11 @@
 #include "../dp/HesAltMode.h"
 extern "C" {
 unsigned hes_dp_state(unsigned);
+void hes_typec_wait(unsigned);
 bool hes_dp_link_update(unsigned,unsigned,bool);
 bool hes_dp_link_end();
 int hes_host_ready(bool);
-bool hes_host_start(volatile uint32_t *,unsigned);
+bool hes_host_start(volatile uint32_t *,unsigned,const hesusb::HostBinding *);
 void hes_host_observe(volatile uint32_t *,unsigned *);
 bool hes_host_stop();
 int hes_usb_repeater(bool);
@@ -130,6 +131,13 @@ template<class Memory> struct PortManager {
     bool quarantine(unsigned reason){
         Device::registry.usbQuarantined=true;
         __atomic_store_n(&Device::state,3u,__ATOMIC_RELEASE);
+        // Keep the first controller fault. If no register check failed,
+        // distinguish a mapper fault from a service or PHY drain failure
+        // even on a port that can no longer export its diagnostic ring.
+        if(!core.failure){
+            if(reason==5 && pages.fault())core.fail(0x300u|(pages.fault()&255u));
+            else core.fail(0x200u|(reason&255u));
+        }
         logRole(9,reason,core.failure);
         return false;
     }
@@ -168,9 +176,7 @@ template<class Memory> struct PortManager {
         if(hes_typec_state()!=expected)return true;
         const unsigned shift=unsigned(hesUsbVmShift);
         const uint64_t low=hesUsbFirst,high=hesUsbEnd;
-        if(low<hesUsbBase || low>=high || !pages.prepare(low,high,shift,[](unsigned pn){
-            return hesUsbManaged(pn)!=0;
-        })){
+        if(low<hesUsbBase || low>=high || !pages.prepare(low,high,shift)){
             logRole(4,shift,pages.used);pages.release();return true;
         }
         if(hes_typec_state()!=expected){pages.release();return true;}
@@ -218,9 +224,22 @@ template<class Memory> struct PortManager {
         logRole(7,bank.step,pages.used);
         if(attached && hes_typec_state()==expected && core.enter()){
             r.quiescent=false;
-            if(bank.current(owner(),epochValue,root) && hes_host_start(core.host,expected)){
+            using Sync=typename UsbBank243<Lease>::LiveSync;
+            Sync sync{bank};
+            const HostBinding binding{
+                &sync,
+                [](void *arg,const HostRequest &request,uint64_t &bus,uint64_t &length){
+                    return pages.map(request,bus,length,[](unsigned pn){return hesUsbManaged(pn)!=0;},
+                                     *static_cast<Sync *>(arg));
+                },
+                [](void *arg,uintptr_t md,uintptr_t command,uint64_t bus,uint64_t length){
+                    return pages.unmap(md,command,bus,length,*static_cast<Sync *>(arg));
+                },
+                [](void *,uint64_t bus){return pages.physical(bus);}
+            };
+            if(bank.current(owner(),epochValue,root) && hes_host_start(core.host,expected,&binding)){
                 unsigned last[2]={~0u,~0u},pass=0;
-                while(hes_typec_state()==expected && core.isHost() &&
+                while(!pages.fault() && hes_typec_state()==expected && core.isHost() &&
                       bank.current(owner(),epochValue,root)){
                     // Only share a dual-mode bank initialized by this worker.
                     if((!core.b.ss || core.b.comboOwned) &&
@@ -230,8 +249,19 @@ template<class Memory> struct PortManager {
                     IOSleep(50);
                 }
             }
+            // A failed live invalidate must stop the schedule even with
+            // the cable still present. Never touch a foreign controller.
+            if(pages.fault() && held(owner(),epochValue,3,0x40,3,3))
+                (void)core.suspendSchedule();
             released=hes_dp_link_end();
-            if(!hes_host_stop())return quarantine(5);
+            // stop() disconnects the mapper even when the tree is busy.
+            // Never reuse tables on an incomplete DMA retirement.
+            const bool stopped=hes_host_stop();
+            if(!stopped || pages.fault() || pages.nleases){
+                if(held(owner(),epochValue,3,0x40,3,3) && !core.halted())
+                    (void)core.suspendSchedule();
+                return quarantine(5);
+            }
         }
         if(!bank.haltDetachInvalidate(owner(),epochValue,root))return quarantine(6);
         // No context references these pages now. Recover only the HES
@@ -259,7 +289,7 @@ template<class Memory> struct PortManager {
             unsigned state=hes_typec_state();
             Role role=roleOf(state);
             unsigned reason=(result>>8)&255;
-            if(role==Role::Host || role==Role::Display || role==Role::Detached){
+            if(parkGadget(role)){
                 unsigned watch=0;
                 if(role==Role::Host){
                     IOSleep(50);
@@ -270,7 +300,8 @@ template<class Memory> struct PortManager {
                     }
                 }
                 if(unsigned err=parkPort())return err;
-                if(role!=Role::Detached && hes_typec_state()==state && hes_dp_state(state)){
+                if((role==Role::Host || role==Role::Display) &&
+                   hes_typec_state()==state && hes_dp_state(state)){
                     // Direct DP cable or a dock whose USB host could not
                     // attach. No USB resources are needed for a DP stream.
                     // DWC3 has no owner here. The DP driver controls
@@ -305,7 +336,7 @@ template<class Memory> struct PortManager {
                         continue;
                     }
                 }
-                while(hes_typec_state()==state)IOSleep(80);
+                while(hes_typec_state()==state)hes_typec_wait(state);
                 state=hes_typec_state();
                 role=roleOf(state);
                 usb2=false;
@@ -319,7 +350,7 @@ template<class Memory> struct PortManager {
                 }
             }
             if(!clean() || !exclusive())return 0xe60c0000;
-            if(role==Role::Host || role==Role::Display || role==Role::Detached)continue;
+            if(parkGadget(role))continue;
             IOSleep(35);
             unsigned old=2;
             if(!__atomic_compare_exchange_n(&Device::state,&old,0u,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))

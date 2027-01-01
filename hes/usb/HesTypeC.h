@@ -11,6 +11,12 @@ namespace hesusb {
 enum class Role : unsigned { Unknown, Detached, PowerOnly, Device, Host, Display };
 inline Role roleOf(unsigned state){return Role(state&7);}
 inline unsigned generationOf(unsigned state){return state>>3;}
+// A dock may first report VBUS alone, then its data role or DP pin
+// assignment. Don't commit EP0 to HS in that intermediate generation.
+// Unknown is allowed for the boot gadget before the first UCSI reply.
+inline bool parkGadget(Role r){
+    return r==Role::PowerOnly || r==Role::Detached || r==Role::Host || r==Role::Display;
+}
 // One EP0 queue can precede the first UCSI status, but it must never
 // survive into the next device generation. Keep the binding across
 // in-place address retries, including the 100 ms host approval delay.
@@ -19,6 +25,7 @@ struct DeviceCable {
     bool changed(unsigned live,bool connected=false){
         switch(roleOf(live)){
             case Role::Host:case Role::Display:return true;
+            case Role::PowerOnly:return !connected; // don't cut an active transfer on a transient report
             case Role::Detached:return !connected || bound;
             case Role::Device:
                 if(!bound)bound=live;

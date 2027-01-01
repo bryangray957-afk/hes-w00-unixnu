@@ -1,10 +1,10 @@
 # HES 光标后黑屏与登录对照
 
-本轮仅离线验证。候选 Ag5PKP 的检查记录（本地记录）和打包预检（本地记录）保留在本地。镜像含可恢复的测试账户凭据，请勿分发。
+本轮仅离线验证。[候选 Ag5PKP 的检查记录](../../private/ufs-active.Ag5PKP/release/persona-tests.txt)和[打包预检](../../private/ufs-active.Ag5PKP/release/preflight.txt)保留在本地。镜像含可恢复的测试账户凭据，请勿分发。
 
 ## 已有证据
 
-- 4C1Gos 的 USB 重放（本地记录）中，WindowServer、loginwindow 先后启动。早期已采样的合成帧 RGB 为零。第 64 帧只有 84 个非黑像素，在左上角 (13,10) 至 (23,27)。没有记录到 Finder 或 Dock 的启动，日志存在缺口。
+- [4C1Gos 的 USB 重放](../../private/boot-log.IZsXmb/replay.txt)中，WindowServer、loginwindow 先后启动。早期已采样的合成帧 RGB 为零。第 64 帧只有 84 个非黑像素，在左上角 (13,10) 至 (23,27)。没有记录到 Finder 或 Dock 的启动，日志存在缺口。
 - PID 96 在 tick 73770 报告异常，随后出现 `_gPersonaManager != nil` 断言。五个 usermanagerd 进程以信号 6 退出。只有 PID 96 的断言和栈能直接对应，不把其余四次退出归为同一原因。
 - 只读检查 26C5035r 的 usr/libexec/usermanagerd。以断言返回地址 0x10074e408 匹配 arm64e 的 0x100045408，得到装载偏移 0x709000。其余栈地址减去该偏移得到 0x100017b14、0x10002bf74、0x10002bdc4，均能对上调用点。personaLoginWithPid 经同步分发来到 0x1000174ac，0x1000178cc 读取全局管理器，空值跳到断言。keybags 目录创建成功和失败都会经过这次检查，仅凭目录名不能认定权限错误。
 - 同一可执行文件在 0x10001b4a0 调用 os_variant_uses_ephemeral_storage，为真时跳过 0x10000d82c。该初始化路径在 0x10000d92c 写入同一全局变量。程序还有其他初始化入口。构建目录 stage 中的 libsystem_darwin.dylib 从 hw.ephemeral_storage 读取标志，XNU 的 kern_mib.c 从 /chosen/ephemeral-storage 发布它。尚未读取实机运行时的 variant 缓存或确认分支命中。
@@ -21,13 +21,13 @@ python3 -B hes/scripts/hes_persona_adt.py private/ufs-active.QdvEAH private/ufs-
 
 ## 磁盘持久化边界
 
-历史部署回执指向 unixnu 第 65 分区。以 4096 字节为一块，候选区域为 120162687,124357120)，含 16 GiB 数据、位图和头部，尾部另留 1 GiB。部署时 formatted_data_volume 为 false。4C1Gos 的 store_check=255、persist_state=0 表明持久化未开启，不能说明区域为空。
+历史部署回执指向 unixnu 第 65 分区。以 4096 字节为一块，候选区域为 [120162687,124357120)，含 16 GiB 数据、位图和头部，尾部另留 1 GiB。部署时 formatted_data_volume 为 false。4C1Gos 的 store_check=255、persist_state=0 表明持久化未开启，不能说明区域为空。
 
 当前 Metal 配置删除了 data-persist 参数。HesWindow.cpp 的 verifyHes 要求现有 SHNGDATA 头部有效且页数和种子标识匹配。仅打开参数无法初始化空白介质。实际写入前应另行只读核对对应设备当前双份 GPT、系统区标识、候选区用途和已有内容，保留原数据。未检查实时介质，未启用写盘。测试系统使用软件 KeyStore，避免存放个人凭据。
 
 ## wR5lS8 只读头部检查（仅离线验证）
 
-在 Ag5PKP 的构建环境追加 `HES_STORE_PROBE=1`。对比两份成品，Data、启动参数及除 random-seed 外的 ADT 一致。[打包预检（本地记录）检查已链接的写入、缓存写入、同步函数直接返回失败，存储模式返回 0。离线测试（本地记录）含实际登录种子和模拟介质上的重启回读，未接触设备。
+在 Ag5PKP 的构建环境追加 `HES_STORE_PROBE=1`。对比两份成品，Data、启动参数及除 random-seed 外的 ADT 一致。[打包预检](../../private/ufs-active.wR5lS8/release/preflight.txt)检查已链接的写入、缓存写入、同步函数直接返回失败，存储模式返回 0。[离线测试](../../private/ufs-active.wR5lS8/release/offline-tests.txt)含实际登录种子和模拟介质上的重启回读，未接触设备。
 
 通过原有 30 处 GPT 和系统区抽样检查后，等待 NativeRamBlock 查询持久化模式。最多读取一次候选区首块，检查签名、版本、长度、CRC、页数和原生种子标识。数据区操作仅接受这一块的 READ(10)。不挂载叠加层，不发送写入或同步命令，不记录原始内容。与系统盘共用控制器，探测超时可能令后续系统读取停止。仅检查首块不能证明整区空闲、位图完整或 APFS 可用。
 
@@ -48,7 +48,7 @@ python3 -B hes/scripts/hes_persona_adt.py private/ufs-active.QdvEAH private/ufs-
 
 ## PXLZxj 直扫源帧取样（仅离线）
 
-沿用 wR5lS8 的构建参数、RAM Data 和单块只读探测。成品 ADT 除随机种子外一致。内核预检（本地记录）和离线测试（本地记录）已通过。镜像内含临时自动登录配置，勿公开分发。
+沿用 wR5lS8 的构建参数、RAM Data 和单块只读探测。成品 ADT 除随机种子外一致。[内核预检](../../private/ufs-active.PXLZxj/release/preflight.txt)和[离线测试](../../private/ufs-active.PXLZxj/release/offline-tests.txt)已通过。镜像内含临时自动登录配置，勿公开分发。
 
 成功直扫后、释放映射和通知生产者前，前八次及后续编号为二次幂的提交读取左上角 64×64 区域及其余 3236 个网格中心。SCAN 编号是提交采样编号，与按成功换帧计数的 DPU RGBA16 或 ZERO 编号可能不同。仅输出正有限 RGB 分量命中点数，忽略 Alpha。没有整帧复制。全零采样仍可能漏掉小块内容，非零也不代表面板已显示或已登录。转换回退时仍检查原 PIX 统计。
 
@@ -56,17 +56,17 @@ python3 -B hes/scripts/hes_persona_adt.py private/ufs-active.QdvEAH private/ufs-
 
 | 历史采集 | 转换源帧统计 | 非 WindowServer GPU 提交计数峰值 |
 |---|---|---:|
-| depUVk（本地记录） | 第 8、16 帧全黑，第 32 帧 3317760 个非黑像素 | 772 |
-| 8Seaxx（本地记录） | 第 8 帧全黑，第 32 帧 58901 个非黑像素 | 333 |
-| IZsXmb（本地记录） | 第 32 帧全黑，第 64 帧 84 个非黑像素，有 Persona 断言 | 0，只有两条快照 |
+| [depUVk](../../private/ufs-active.PXLZxj/release/depUVk-timeline.txt) | 第 8、16 帧全黑，第 32 帧 3317760 个非黑像素 | 772 |
+| [8Seaxx](../../private/ufs-active.PXLZxj/release/8Seaxx-timeline.txt) | 第 8 帧全黑，第 32 帧 58901 个非黑像素 | 333 |
+| [IZsXmb](../../private/ufs-active.PXLZxj/release/IZsXmb-timeline.txt) | 第 32 帧全黑，第 64 帧 84 个非黑像素，有 Persona 断言 | 0，只有两条快照 |
 
 对照记录只能说明各次启动采样时的合成内容不同。无法据此判定故障归属，或推断未采样时段的 GPU 状态。
 
 ## pXLqTe 离线诊断版
 
-和 PXLZxj 比较，启动参数、RAM 根镜像及去除随机种子后的成品 ADT 相同。保持 RAM Data 和只读存储探测。临时账户自动登录仍开启，请勿公开镜像。预检（本地记录）和离线测试（本地记录）通过，尚未实机验证。
+和 PXLZxj 比较，启动参数、RAM 根镜像及去除随机种子后的成品 ADT 相同。保持 RAM Data 和只读存储探测。临时账户自动登录仍开启，请勿公开镜像。[预检](../../private/ufs-active.pXLqTe/release/preflight.txt)和[离线测试](../../private/ufs-active.pXLqTe/release/offline-tests.txt)通过，尚未实机验证。
 
-三次旧采集的累计启动位均包含 WindowServer、loginwindow，均未见 Finder、Dock。内核诊断队列累计丢弃峰值分别为 depUVk 6258（本地记录）、8Seaxx 6422（本地记录）、IZsXmb 8682（本地记录）。最后一份还有 USB 序号 3487 到 3506 的跳变。两类缺失独立统计。
+三次旧采集的累计启动位均包含 WindowServer、loginwindow，均未见 Finder、Dock。内核诊断队列累计丢弃峰值分别为 [depUVk 6258](../../private/ufs-active.pXLqTe/release/depUVk-timeline.txt)、[8Seaxx 6422](../../private/ufs-active.pXLqTe/release/8Seaxx-timeline.txt)、[IZsXmb 8682](../../private/ufs-active.pXLqTe/release/IZsXmb-timeline.txt)。最后一份还有 USB 序号 3487 到 3506 的跳变。两类缺失独立统计。
 
 桌面只读探测版每 64 个回复在第 24 号位置用 E5 替换一次 DA，保留 panic 优先级和 DD 分片。使用本版 watch190.py、boot-events.py 和 login-display-report.py。E5 依次携带最近一次成功设置缓存时的模式、usermanagerd 成功读取时的模式、该服务读取次数、EXEC 记录数、信号 6 退出记录数、指定空值断言记录数和全局丢弃数。后三种服务事件在入队前计数。各字段分别采样，可能相差一次更新，重启用户空间后仍累计至内核重启。
 
@@ -74,7 +74,7 @@ python3 -B hes/scripts/hes_persona_adt.py private/ufs-active.QdvEAH private/ufs-
 
 ## pXLqTe 之后的存储源码回归
 
-本轮只修改源码和主机测试，沿用 pXLqTe 的打包种子。未重打包、刷机或访问设备。回归记录（本地记录）末尾的 SHA-256 校验针对原有镜像。
+本轮只修改源码和主机测试，沿用 pXLqTe 的打包种子。未重打包、刷机或访问设备。[回归记录](../../private/ufs-active.pXLqTe/release/store-regression.txt)末尾的 SHA-256 校验针对原有镜像。
 
 HES 现有卷恢复接口拒绝写第 0 块、一次写多个位图块或从位图跨入数据区。种子摘要全零时拒绝打开。模拟 11 种绑定条件，包括未请求恢复、重置参数值为 0 或 1、种子不匹配、介质不可用和读取失败。只读探测保持独立，匹配卷头也不启用写入。
 
@@ -87,7 +87,7 @@ python3 -B hes/system/test_store_layout.py private/ufs-active.pXLqTe
 
 ## D105 历史存储范围核对
 
-范围报告（本地记录）和测试结果（本地记录）均来自本地文件。重新核对 133 个传输分块及完整 SHA-256，匹配原有部署凭据。历史主备 GPT 一致。按原 userdata 起点和两份超级块日志换算，每块 4096 字节，以下区间均不含右端。
+[范围报告](../../private/ufs-active.pXLqTe/release/store-history.json)和[测试结果](../../private/ufs-active.pXLqTe/release/store-history-tests.txt)均来自本地文件。重新核对 133 个传输分块及完整 SHA-256，匹配原有部署凭据。历史主备 GPT 一致。按原 userdata 起点和两份超级块日志换算，每块 4096 字节，以下区间均不含右端。
 
 |用途|起点 LBA|终点 LBA|
 |---|---:|---:|
@@ -116,7 +116,7 @@ python3 -B hes/system/store_backup.py "$WINDOW_BACKUP" --seed private/ufs-active
 
 工具按 4 MiB 分块读取，校验卷头版本、CRC、页数与种子，统计置位数和非零页。仅对卷头匹配的备份报告位图未标记的非零页。这类页可能是旧内容或未提交的写入。位图本身没有校验和，不能从中推断文件系统完整性。all_bytes_zero 仅描述本地文件的逻辑字节。稀疏文件的空洞也可能返回零，possibly_sparse_or_compressed 只给出分配空间提示。即使摘要匹配也不能证实采集来源、时效或当前设备占用。
 
-六项测试（本地记录）使用合成文件。完整尺寸用例仅最后一字节非零，检测到数据页索引 4194303。未读取设备。
+[六项测试](../../private/ufs-active.pXLqTe/release/store-backup-tests.txt)使用合成文件。完整尺寸用例仅最后一字节非零，检测到数据页索引 4194303。未读取设备。
 
 ```sh
 python3 -B hes/system/test_store_backup.py private/ufs-active.pXLqTe/d121-work/root.img
@@ -143,19 +143,19 @@ python3 -B hes/system/test_store_collect.py
 
 ## pXLqTe 实机登录和后续黑屏
 
-HES-W00，26C5035r，单次写入 boot_a。用户依次看到过苹果标志、光标、全屏壁纸，之后黑屏。同一 USB 实例的时间线（本地记录）显示 usermanagerd 两次读取值 258，未记录空值断言或信号 6 退出。第 32、64、128 帧走过 FP16 原页直扫，其他部分帧走了转换路径。用户照片确认有壁纸，未确认可用菜单栏或 Dock。
+HES-W00，26C5035r，单次写入 boot_a。用户依次看到过苹果标志、光标、全屏壁纸，之后黑屏。[同一 USB 实例的时间线](../../private/boot-log.xc6Qnq/desktop-timeline.txt)显示 usermanagerd 两次读取值 258，未记录空值断言或信号 6 退出。第 32、64、128 帧走过 FP16 原页直扫，其他部分帧走了转换路径。用户照片确认有壁纸，未确认可用菜单栏或 Dock。
 
 约重启后 14 分钟，日志首次收到全部图层关闭后的黑色填充记录。约 15 分钟时累计标志包含 Finder、Dock、WindowServer、loginwindow，无对应退出位。采集有间隔，接收时间不能代替启动时间。未证实关闭图层的原因。G0oQqW 曾离线打包主动请求 Finder 和 Dock 的实验，未刷入。看到两者已启动后已撤下该方案。
 
 防息屏对照采用 HES_DESKTOP_AWAKE=1，沿用临时自动登录副本，仅加入由 launchd 运行的 /usr/bin/caffeinate -d -i -t 3600。时限从该程序开始运行算起，实机尚未验证。quz6kp 使用更新前的上游，内核与 pXLqTe 字节一致。无需改动用户权限、关闭锁屏验证或禁用驱动的正常清屏处理。
 
-读取性能（本地记录）来自 pXLqTe。启动时双向 HS-G5 双通道，接收最高档位为 5。E3 复用启动时采集的值。累计 172375 条读命令，计时 836.4 秒，平均 4.852 毫秒。计时包含主机侧路由核对、缓存维护、控制器访问和等待。E2 相邻快照平均每条约 17 KiB，睡眠轮询次数为 0。没有数据支持通过提升链路档位改善此瓶颈。
+[读取性能](../../private/boot-log.xc6Qnq/ufs-performance.txt)来自 pXLqTe。启动时双向 HS-G5 双通道，接收最高档位为 5。E3 复用启动时采集的值。累计 172375 条读命令，计时 836.4 秒，平均 4.852 毫秒。计时包含主机侧路由核对、缓存维护、控制器访问和等待。E2 相邻快照平均每条约 17 KiB，睡眠轮询次数为 0。没有数据支持通过提升链路档位改善此瓶颈。
 
 对照 Linux ufshcd_devfreq_scale 与 ufs_qcom_clk_scale_notify，动态变档依赖主机时钟、队列和链路状态协调。Iceland 的 hakios_iceland_ufs.c 使用固件协商的 G5 双通道并可独立配置自动休眠。HES 现有批量读取按启动链路限制 8、12 或 14 页，14 页受 64 KiB DMA 区约束。尚未修改硬件档位。
 
 ## 上游同步与 X8OWqr
 
-UniXNU c0748a3 与所固定的五个更新子模块已同步，保留本地 ArmCpu 和 Metal 适配。Iceland main 4600ec2，另一参考仓库 a059578。ArmCpu 新增外接显示活动标志，HES 内屏版提供初始为零的弱定义。防息屏版 预检（本地记录）和测试记录（本地记录）已通过。
+UniXNU c0748a3 与所固定的五个更新子模块已同步，保留本地 ArmCpu 和 Metal 适配。Iceland main 4600ec2，另一参考仓库 a059578。ArmCpu 新增外接显示活动标志，HES 内屏版提供初始为零的弱定义。防息屏版 [预检](../../private/ufs-active.X8OWqr/release/preflight.txt)和[测试记录](../../private/ufs-active.X8OWqr/release/desktop-tests.txt)已通过。
 
 ```sh
 HES_DESKTOP_AWAKE=1 HES_STORE_PROBE=1 HES_PERSONA_DIAG=1 HES_DPU=1 HES_AUTO_LOGIN=1 HES_A840_ONLY=1 HES_HWSCHED_RENDER=1 HES_HWSCHED_PROBE=1 HES_PAGE_SIZE=4096 HES_DESKTOP=1 HES_EDGE=0 HES_METAL=1 bash hes/build-hes16.sh
@@ -165,17 +165,17 @@ pXLqTe 的三段长采集间隔中平均读命令耗时 3.327、3.278、3.295 �
 
 ### X8OWqr 实机桌面基线
 
-HES-W00 仅刷 boot_a，激活 A 后重试次数 7。开启主机自适应 USB 采集。重启后约 670 秒首次同时收到 Finder 和 Dock 累计启动标志。tick 462985 的第 128 帧采样中，左上角 4053/4096、其他区域 3236/3236 有正 RGB 值。用户确认看到菜单栏或 Dock。该结果没有验证输入、长期防息屏或持久化。保留 启动镜像预检（本地记录） 和 日志（本地记录）。
+HES-W00 仅刷 boot_a，激活 A 后重试次数 7。开启主机自适应 USB 采集。重启后约 670 秒首次同时收到 Finder 和 Dock 累计启动标志。tick 462985 的第 128 帧采样中，左上角 4053/4096、其他区域 3236/3236 有正 RGB 值。用户确认看到菜单栏或 Dock。该结果没有验证输入、长期防息屏或持久化。保留 [启动镜像预检](../../private/ufs-active.X8OWqr/release/preflight.txt) 和 [日志](../../private/boot-log.lzmsa4/live.txt)。
 
 首个桌面进程快照附近的 seq 2018 共 173960 次读、781072 页，平均每次 17.96 KiB。按 (781072 − 617850 + 39837 − 114875) / 4 估算校验表读取 22046 次，约占 12.7%。计数器分开更新，可能含在途请求。启动链路 G5×2，sleep_polls 为 0。原厂 running.dts 的 ufshc@1d84000 含两条通道、MCQ 寄存器和 OPP。IcelandUfs.cpp 的 28 页请求超出当前 HES 64 KiB DMA 窗口扣除命令页和退出记录页后的 14 页上限。
 
-后续试验在 HesWindow 中将每卷校验表缓存上限从 256 提至 1024，按卷大小裁剪，分配失败回退。保持单页验证。CHECK_EVICTION、CHECK_ADAPTIVE、CHECK_AHEAD、CHECK_TABLES 全开时，512 组循环访问三遍的模拟读命令从 3072 降至 2048。该场景专门覆盖缓存淘汰，不代表启动耗时降幅。对照结果见 原版（本地记录） 与 新版（本地记录）。
+后续试验在 HesWindow 中将每卷校验表缓存上限从 256 提至 1024，按卷大小裁剪，分配失败回退。保持单页验证。CHECK_EVICTION、CHECK_ADAPTIVE、CHECK_AHEAD、CHECK_TABLES 全开时，512 组循环访问三遍的模拟读命令从 3072 降至 2048。该场景专门覆盖缓存淘汰，不代表启动耗时降幅。对照结果见 [原版](../../private/boot-log.lzmsa4/before.txt) 与 [新版](../../private/boot-log.lzmsa4/after.txt)。
 
 ### Q1eRor 读取优化候选版
 
-基于 53tFlN，将每卷可跟踪的交错读取流从 8 增至 32，每卷预读缓存从 448 KiB 增至 1792 KiB。分配失败时先回退 8 路，再关闭预读。单命令上限仍为 14 页，保留所有权检查、逐页验证与临时 Data。原版（本地记录） 和 候选版（本地记录） 对照中，模拟 32 路延迟重读的命令数从 1032 降至 520。离线分配和回收测试见 test_window_alloc.py。
+基于 53tFlN，将每卷可跟踪的交错读取流从 8 增至 32，每卷预读缓存从 448 KiB 增至 1792 KiB。分配失败时先回退 8 路，再关闭预读。单命令上限仍为 14 页，保留所有权检查、逐页验证与临时 Data。[原版](../../private/hes-perf.32VIO0/before.txt) 和 [候选版](../../private/hes-perf.32VIO0/after.txt) 对照中，模拟 32 路延迟重读的命令数从 1032 降至 520。离线分配和回收测试见 test_window_alloc.py。
 
-每 128 次原有 USB 回复中，用序号余数 56 的普通 DA 位置传送一次 E7，不增加请求。UFS CUMULATIVE 的 route 是完整 GR0 清点时间占批处理服务时间的比例，未包含所有控制器访问。table_reads 统计校验表读取，batches 是调度批次，一批可有多条命令。root_KiB_per_batch 的分子只含完成的系统卷及校验表页，实验持久版的分母同时包含 Data 批次。旧日志的 table_ops 分母、KiB_per_op 分母和 UFS TIME commands 也是批次。MCQ 的 commands 才统计控制器完成数。计数器独立采样。E6 保留旧协议。下一次实测应对照 X8OWqr 首个 Finder 与 Dock 同时出现的快照、实机可见时间及 E3 累计耗时。不能从单个缓存测试外推原厂性能。预检（本地记录） 已通过，未刷写。
+每 128 次原有 USB 回复中，用序号余数 56 的普通 DA 位置传送一次 E7，不增加请求。UFS CUMULATIVE 的 route 是完整 GR0 清点时间占批处理服务时间的比例，未包含所有控制器访问。table_reads 统计校验表读取，batches 是调度批次，一批可有多条命令。root_KiB_per_batch 的分子只含完成的系统卷及校验表页，实验持久版的分母同时包含 Data 批次。旧日志的 table_ops 分母、KiB_per_op 分母和 UFS TIME commands 也是批次。MCQ 的 commands 才统计控制器完成数。计数器独立采样。E6 保留旧协议。下一次实测应对照 X8OWqr 首个 Finder 与 Dock 同时出现的快照、实机可见时间及 E3 累计耗时。不能从单个缓存测试外推原厂性能。[预检](../../private/ufs-active.Q1eRor/release/preflight.txt) 已通过，未刷写。
 
 ### GN5KNX 桌面与读取候选版
 

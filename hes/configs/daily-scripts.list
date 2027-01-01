@@ -36,6 +36,7 @@ scripts/fastboot_lab.py
 scripts/finish-daily.py
 scripts/frame-report.py
 scripts/guest-bluetooth.command
+scripts/guest-device.command
 scripts/guest-devices.command
 scripts/guest-fastboot.command
 scripts/guest-lighting.command
@@ -88,6 +89,7 @@ scripts/hes_fb_key.py
 scripts/hes_handoff.py
 scripts/hes_high_ram.py
 scripts/hes_hygiene.py
+scripts/hes_identity.py
 scripts/hes_iceland_display.py
 scripts/hes_irq_site.py
 scripts/hes_large_seed.py

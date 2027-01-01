@@ -9,8 +9,8 @@ payload=block-64
 magic=0x32425348
 key=os.urandom(32)
 def mac(secret,data):return hmac.digest(secret,data,'sha256')
-def spawn(side,verb,name,stream=False):
-    return subprocess.Popen([tool,verb,name],env=dict(os.environ,HES_TEST_FD=str(side.fileno()),HES_USB_PROGRESS=str(int(stream))),
+def spawn(side,verb,name,stream=False,infer=False):
+    return subprocess.Popen([tool,verb,name],env=dict(os.environ,HES_TEST_FD=str(side.fileno()),HES_USB_PROGRESS=str(int(stream)),HES_USB_AUTOTYPE=str(int(infer))),
             pass_fds=[side.fileno()],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
 def check(p,code):
     try:
@@ -159,6 +159,36 @@ with tempfile.TemporaryDirectory() as work:
         task.terminate()
         check(task,1)
         assert not a.exists() and not list(t.glob('*.hes.*'))
+    # Replay the .mp4 produced by AVAssetWriter and named/unnamed files.
+    mp4=bytes.fromhex('0000001c')+b'ftypmp42'+bytes.fromhex('00000001')+b'isommp41mp42'
+    for content,ext in ((mp4,'mp4'),(mp4.replace(b'mp42',b'qt  '),'mov'),
+                        (b'\x89PNG\r\n\x1a\n','png'),(b'\xff\xd8\xff\xe0','jpg'),
+                        (b'%PDF-1.7','pdf'),(b'PK\x03\x04',None),(mp4[:16],None),
+                        (mp4.replace(b'mp42',b'xxxx'),None),(b'#!/bin/zsh',None)):
+        for explicit in (False,True):
+            dest=a.with_suffix('.keep') if explicit else a
+            inferred=ext and not explicit
+            actual=dest.with_suffix('.'+ext) if inferred else dest
+            source=t/'send';source.write_bytes(content)
+            x,y=socket.socketpair()
+            with x,y:
+                one=spawn(x,'send',source)
+                two=spawn(y,'receive',dest,True,True)
+            check(one,0);rows,err=two.communicate(timeout=5)
+            assert not two.returncode and actual.read_bytes()==content,(rows,err)
+            assert (b'HES_TYPE ' in rows)==bool(inferred) and os.fsencode(dest) not in rows
+            if inferred:assert not dest.exists()
+            actual.unlink();source.unlink()
+    existing=a.with_suffix('.mp4')
+    existing.write_bytes(b'preserve')
+    source=t/'send';source.write_bytes(mp4)
+    x,y=socket.socketpair()
+    with x,y:
+        one=spawn(x,'send',source)
+        two=spawn(y,'receive',a,True,True)
+    check(two,1);check(one,1)
+    assert existing.read_bytes()==b'preserve' and not a.exists() and not list(t.glob('*.hes.*'))
+    print("HES USB touch receive: local suffix, known headers, ambiguous types, explicit names and exclusive publish OK")
     a.symlink_to(b)
     x,y=socket.socketpair()
     with x,y:

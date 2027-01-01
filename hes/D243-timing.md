@@ -5,7 +5,7 @@
 仅适用于已刷入带 hes_reset_trace243 的 D243 镜像、当前槽位为 a 的测试机。将 Mac 接电并保持开盖。脚本只执行一次 fastboot reboot，不刷分区。每次指定未使用过的输出文件名。
 
 ```sh
-caffeinate -i python3 hes/scripts/timing243.py --profile reset --serial ${ANDROID_SERIAL} \
+caffeinate -i python3 hes/scripts/timing243.py --profile reset --serial AKDPBB6B17000023 \
   --baseline private/d243-{caller,dma,regs}/usb.jsonl \
   --out private/d243-work/next.jsonl
 ```

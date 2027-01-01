@@ -3,11 +3,41 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "QcomQshAls.h"
+#include "HesQshIntents.h"
 
 // HES .117 libsnsapi.so, SNS_CLIENT_SVC IDL 0x0020 response. The standard
 // QMI result is followed by optional client id (0x10 u64) and service
 // result (0x11 u32). Keep parsing after QMI success. Never expose an ID.
 namespace hes { namespace sns {
+// QRTR v1 reserves 32 bytes in every intent. .117 also uses 0x22
+// jumbo indications. Accept only a single complete array TLV, including
+// its 16-bit element count. Never parse padding or a duplicate payload.
+constexpr size_t wireLimit=HES_QRTR_LIMIT-32u;
+inline bool report(const uint8_t *p,size_t n,const uint8_t *&pb,size_t &bytes){
+    if(!p || n<7 || n>wireLimit || p[0]!=QSH_QMI_TYPE_IND ||
+       (qsh_rd16(p+3)!=QSH_SNS_CLIENT_REPORT_IND && qsh_rd16(p+3)!=QSH_SNS_CLIENT_JUMBO_IND) ||
+       size_t(qsh_rd16(p+5))+7!=n)return false;
+    bool haveClient=false;
+    const uint8_t *payload=nullptr;
+    size_t amount=0;
+    for(size_t pos=7;pos<n;){
+        if(n-pos<3)return false;
+        const auto tag=p[pos];
+        const size_t item=qsh_rd16(p+pos+1);
+        pos+=3;
+        if(item>n-pos)return false;
+        if(tag==1){
+            if(haveClient || item!=8)return false;
+            haveClient=true;
+        }else if(tag==2){
+            if(payload || item<=2 || size_t(qsh_rd16(p+pos))+2!=item)return false;
+            payload=p+pos+2;amount=item-2;
+        }
+        pos+=item;
+    }
+    if(!payload)return false;
+    pb=payload;bytes=amount;return true;
+}
 struct Completion {
     uint32_t transport=0,service=0;
     bool hasService=false;

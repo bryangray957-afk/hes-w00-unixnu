@@ -21,6 +21,10 @@ static int hes_install_once(const char *directory,uid_t owner,const char *name,c
         at+=(size_t)n;
     }
     ok=at==length && !fchmod(fd,0644);
+#ifdef HES_AVC_CHART
+    if(ok && owner==501 && data==hes_avc_chart && length==sizeof hes_avc_chart)
+        ok=!fchown(fd,501,20) && !fchmod(fd,0600);
+#endif
 #ifdef HES_POWER_READER
     if(ok && owner==501 && data==hes_power_reader && length==sizeof hes_power_reader)
         ok=!fchown(fd,501,20) && !fchmod(fd,0700);
@@ -31,6 +35,7 @@ static int hes_install_once(const char *directory,uid_t owner,const char *name,c
 #ifdef HES_GUEST_REFRESH
         (data==hes_refresh && length==sizeof hes_refresh) ||
 #endif
+        (data==hes_device && length==sizeof hes_device) ||
         (data==hes_devices && length==sizeof hes_devices) ||
         (data==hes_transfer && length==sizeof hes_transfer)))
         ok=!fchown(fd,501,20) && !fchmod(fd,0700);

@@ -77,6 +77,16 @@ int main(){
         assert([hesConnectorDevices(info) containsString:@"地址缓存"]);
         info.result=0xe6106325;
         assert([hesConnectorDevices(info) containsString:@"重新接管"]);
+        info.result=0xe60a000c;
+        assert([hesConnectorDevices(info) containsString:@"复位后未就绪"]);
+        info.result=0xe60a0102;
+        assert([hesConnectorDevices(info) containsString:@"旧传输队列"]);
+        info.result=0xe60a0111;
+        assert([hesConnectorDevices(info) containsString:@"命令未完成"]);
+        info.result=0xe60a0112;
+        assert([hesConnectorDevices(info) containsString:@"仍在初始化"]);
+        info.result=0xe60a0304;
+        assert([hesConnectorDevices(info) containsString:@"映射未完成同步"]);
         info.result=~0u;
         hesusb::ObservedHost host{};
         host.post(12,0x01010302,0x0c03,0x1403);
@@ -90,7 +100,12 @@ int main(){
         assert([hesConnectorCable(reversed) containsString:@"USB 3"] && ![hesConnectorCable(reversed) containsString:@"USB 2"]);
         info.alt=0x2c4;accept(info);
         assert([hesConnectorDisplay(info) containsString:@"尚未确认"]);
-        info.displayStep=5;accept(info);assert([hesConnectorDisplay(info) containsString:@"AUX"]);
+        info.result=0xe60a000c;accept(info);
+        assert([hesConnectorDisplay(info) containsString:@"OTG 通道已停止"]);
+        info.result=~0u;
+        info.displayStep=4;accept(info);assert([hesConnectorDisplay(info) containsString:@"平板 AUX"] &&
+            ![hesConnectorDisplay(info) containsString:@"等待显示器"]);
+        info.displayStep=5;accept(info);assert([hesConnectorDisplay(info) containsString:@"等待显示器响应 AUX"]);
         info.displayStep=12;accept(info);assert([hesConnectorDisplay(info) containsString:@"首帧"]);
         info.displayStep=16;accept(info,NO);
         info.displayStep=0;info.flags=256;accept(info,NO);info.flags=0;

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>org.unixnu.hes-device</string>
+<key>CFBundleName</key><string>本机与定位</string>
+<key>CFBundleDisplayName</key><string>本机与定位</string>
+<key>CFBundleExecutable</key><string>hes-device</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>NSLocationUsageDescription</key><string>应你的要求检查一次无线局域网定位是否可用。工具不保存或显示坐标。</string>
+<key>NSLocationWhenInUseUsageDescription</key><string>仅在你点击检测后检查本次定位是否成功。工具不保存或显示坐标。</string>
+</dict></plist>

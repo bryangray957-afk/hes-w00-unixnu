@@ -9,23 +9,32 @@ struct Codec {
     unsigned count=0,fail=0,writes=0;
     uint8_t page=3;
     uint8_t data[0x500]{};
-    bool stale=false,reached=false,blocked=false;
+    bool stale=false,reached=false,blocked=false,waking=false,trace=false;
+    int actual=-1;
     Codec(){
         data[0x403]=0xf8;data[0x404]=0x14;data[0x415]=0x80;
         data[0x419]=0x11;data[0x081]=0x26;
         data[0x002]=data[0x02c]=0x22;data[0x025]=data[0x029]=1;
     }
     bool fault(){if(++count==fail)blocked=true;return blocked;}
-    void pause(unsigned us){assert(us==35 || us==40 || us==10000);}
+    void pause(unsigned us){
+        assert(us==35 || us==40 || us==10000);
+        if(us==10000){
+            waking=false;
+            if(trace)printf("sleep %u\n",us);
+        }
+    }
     bool get(uint8_t off,uint8_t &v){
+        assert(!waking);
         if(fault())return false;
         if(!off)v=page;
         else if(page==4 && off==7){
-            v=stale?0:((data[0x404]&0xc0)==0x40?0x48:0x84);
+            v=actual>=0?actual:stale?0:((data[0x404]&0xc0)==0x40?0x48:0x84);
         }else v=data[page*256+off];
         return true;
     }
     bool put(uint8_t off,uint8_t v){
+        assert(!waking);
         if(blocked)return false;
         const bool lost=fault();
         if(lost && !reached)return false;
@@ -44,6 +53,8 @@ struct Codec {
             default:assert(false);
             }
             assert(!((data[reg]^v)&~bits));
+            if(reg==0x419 && !(v&0x10))waking=true;
+            if(trace)printf("set %u %u %u\n",reg,bits,v&bits);
             data[reg]=v;
         }
         return !lost;
@@ -67,7 +78,21 @@ static unsigned run(bool rev,unsigned failure=0,bool reached=false){
     assert(!aux.pending() && before.page==w.page && !memcmp(before.data,w.data,sizeof w.data));
     return w.count;
 }
-int main(){
+int main(int argc,char **argv){
+    if(argc==2 && !strcmp(argv[1],"--stock")){
+        for(bool reverse:{false,true}){
+            Codec sample;WcdAux mux;sample.trace=true;
+            assert(mux.apply(sample,true,reverse));
+            for(unsigned v=0;v<=255;v++){
+                Codec w;WcdAux aux;w.actual=v;
+                const bool good=aux.apply(w,true,reverse);
+                if(good)printf("MG %u %u\n",unsigned(reverse),v);
+                assert(aux.apply(w,false,false) && !aux.pending());
+            }
+        }
+        return 0;
+    }
+    assert(argc==1);
     unsigned tests=0;
     for(bool reverse:{false,true}){
         Codec all;WcdAux mux;
@@ -90,6 +115,8 @@ int main(){
         const auto before=w;
         assert(!aux.apply(w,true,false) && !aux.pending() && before.page==w.page &&
                !memcmp(before.data,w.data,sizeof w.data));
+        assert(aux.reason==(reason==0?9:reason==1?6:reason==3?7:8));
+        assert(aux.faultReg==(reason==0?0x407:reason==1 || reason==3?0x403:0x404));
         if(reason)assert(w.writes==2); // select, restore, no register writes
     }
     printf("HES WCD939x SBU polarity, USB2 coexistence, MG readback and %u disconnect points OK\n",tests);

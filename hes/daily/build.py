@@ -56,6 +56,12 @@ def firmware():
 
 def adsp(sensor_rail=False):
     s=(audio/'IcelandAdspProbe.cpp').read_text()
+    # The same allocation expression is used on the failed registration
+    # path. All non-IPCRTR clients retain their normal fixed stride.
+    s=once(s,'#include "QcomGlink.h"','#include "QcomGlink.h"\n#include "HesQshIntents.h"')
+    extent='(vm_size_t)intent_size * intent_count'
+    if s.count(extent)!=2:raise ValueError('unexpected ADSP GLINK storage layout')
+    s=s.replace(extent,'hes_rx_bytes(name,intent_size,intent_count)')
     # The DSP retains TCS1 and its wait loop. TCS0 users share its summary
     # SPI, so service their completion without taking the DSP client lock.
     s='#include "HesRsc.h"\n'+s
@@ -771,15 +777,30 @@ def rpc(dest,motion=False):
         # The listener handles both registry file access and ADSP RPCs.
         # Count successful, nonempty directories and actual file hits only.
         s=once(s,'int flisReadCb(void *ctx,', '''extern "C" {
-unsigned hes_sensor_io[4];
+unsigned hes_sensor_io[12];
 }
 int flisReadCb(void *ctx,''')
-        s=once(s,'    if (rc == 0) native_fastrpc_stats[5]', '''    if (!rc && path && outLen && *outLen) {
-        const char *file = sheng_sns_basename(path);
-        if (sheng_sns_starts_ci(file,"HES_honor_rgb_light.json"))
-            __atomic_add_fetch(hes_sensor_io+2,1u,__ATOMIC_RELAXED);
-        if (sheng_sns_starts_ci(file,"HES_bmi3x0_0.json"))
-            __atomic_add_fetch(hes_sensor_io+3,1u,__ATOMIC_RELAXED);
+        s=once(s,'    if (rc == 0) native_fastrpc_stats[5]', '''    // Only fixed-class totals leave the guest. Never emit a path or data.
+    if (path && (rc || (outLen && *outLen))) {
+        char norm[256];
+        sheng_sns_norm_path(path,norm,sizeof norm);
+        const char *file=sheng_sns_basename(norm);
+        const size_t n=sheng_sns_len(file);
+        unsigned slot=0;
+        if (sheng_sns_eq_ci(norm,"proc/device-tree/honor_sensor_info/product_name"))
+            slot=rc?5:4;
+        else if (sheng_sns_starts_ci(file,"HES_honor_rgb_light.json") ||
+                 sheng_sns_starts_ci(file,"honor_rgb_light"))slot=rc?6:2;
+        else if (sheng_sns_starts_ci(file,"HES_bmi3x0_0.json") ||
+                 sheng_sns_starts_ci(file,"bmi3x0"))slot=rc?7:3;
+        else if (rc) {
+            if(n>=3 && sheng_sns_eq_ci(file+n-3,".so"))slot=8;
+            else if(sheng_sns_starts_ci(norm,"sys/") || sheng_sns_starts_ci(norm,"proc/"))slot=9;
+            else if(sheng_sns_starts_ci(norm,"mnt/vendor/persist/sensors/") ||
+                    sheng_sns_starts_ci(norm,"vendor/etc/sensors/"))slot=10;
+            else slot=11;
+        }
+        if(slot)__atomic_add_fetch(hes_sensor_io+slot,1u,__ATOMIC_RELAXED);
     }
     if (rc == 0) native_fastrpc_stats[5]''')
         s=once(s,'    const int rc = sheng_sns_vfs_list_dir(&gFrpc.vfs, path, outNames, outLen);',
@@ -836,9 +857,33 @@ def manual_qrtr():
                                 'qcom_servloc_answer(', 'sheng_adsp_channel("IPCRTR"'))
     return s
 
+def sensor_glink():
+    """Apply the .117 ADSP intent sizes without changing Sheng's shared ABI."""
+    s=(shared/'QcomGlink.c').read_text()
+    s=once(s,'#include "QcomGlink.h"','#include "QcomGlink.h"\n#include "HesQshIntents.h"')
+    s=once(s,'put32(m + 8, c->intent_size);','put32(m + 8, hes_rx_capacity(c,index));')
+    s=once(s,'static void progress(QcomGlink *g)', '#include "HesQshRx.inc"\nstatic void progress(QcomGlink *g)')
+    s=once(s,'        if (c->up)\n            for (unsigned k',
+        '''        if(c->up && hes_qrtr_profile(c->name,c->intent_size,c->intent_count))
+            for(unsigned k=0;k<c->intent_count;++k)
+                if(c->local[k].busy==2)hes_qrtr_done(g,c,k);
+        if (c->up)
+            for (unsigned k''')
+    s=once(s,'if (avail < 16 + chunk)', 'if (avail < align8(16 + chunk))')
+    s=once(s,'    } else {\n        uint32_t fill = cmd',
+           '''    } else if(hes_qrtr_profile(c->name,c->intent_size,c->intent_count)){
+        hes_qrtr_receive(g,c,index,cmd,chunk,left);
+    } else {
+        uint32_t fill = cmd''')
+    s=once(s,'if (!c->local[k].advertised && !c->local[k].busy) {',
+           'if (!c->local[k].advertised && !c->local[k].busy && param2<=hes_rx_capacity(c,k)) {')
+    return s
+
 def motion_qrtr():
     """Sensor PD and audio share IPCRTR. Never attach the brightness controller."""
     s=(shared/'ShengQrtr.c').read_text()
+    s='#include "HesQshIntents.h"\n'+once(s,'"IPCRTR", 1200, 8,',
+        '"IPCRTR", HES_QRTR_LIMIT, HES_QRTR_COUNT,')
     s=region(s,'static const QcomPdDomain kDomains[]','static const QcomPdDomain kDomainsAls[]')
     s=once(s,'kDomainsAls[]','kDomains[]')
     s=region(s,'extern void sheng_als_attach','static QcomQrtr gQrtr;', '''extern int hes_motion_attach(void);
@@ -867,7 +912,9 @@ def build(env,peripherals_only=False):
     def obj(src,*,mac=False,bs=False,late=False):
         out=dest/(src.stem+'.o')
         args=flags+(('-DXNU_TARGET_OS_OSX=1',) if mac else ())
-        if src.name=='HesBacklight.cpp' and os.getenv('HES_DFPS')=='1':args+=('-DHES_DFPS=1',)
+        if src.name=='HesBacklight.cpp':
+            if os.getenv('HES_DFPS')=='1':args+=('-DHES_DFPS=1',)
+            if motion:args+=('-DHES_MOTION_HID=1',)
         if bs:bsd(env,src,out,args)
         else:env['compile_c' if src.suffix=='.c' else 'compile_cpp'](src,out,args)
         if late:
@@ -879,9 +926,10 @@ def build(env,peripherals_only=False):
         src=dest/name
         src.write_text(body)
         obj(src,**kw)
-    for name in ('QcomSmem','QcomGlink','QcomSmp2p','QcomQmp','QcomMdt','ShengGpr','GeniI2c','QcomQrtr'):
-        obj(shared/(name+'.c'))
     motion=os.getenv('HES_REUSE_M6')=='1' and os.getenv('HES_BALDUR_DESKTOP')=='1'
+    for name in ('QcomSmem','QcomGlink','QcomSmp2p','QcomQmp','QcomMdt','ShengGpr','GeniI2c','QcomQrtr'):
+        if motion and name=='QcomGlink':emit('QcomGlink.c',sensor_glink())
+        else:obj(shared/(name+'.c'))
     usb=motion and os.getenv('HES_ROOT_STAGE')=='1'
     if motion:
         emit('ShengQrtr.c',motion_qrtr())

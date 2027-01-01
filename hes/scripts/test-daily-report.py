@@ -190,6 +190,10 @@ qmp=parse([marker(12,'DAILY USBROLE 1 0 7 24816'),marker(12,'DAILY USBROLE 1 11 
 assert qmp.usb==['USB QMP role=unknown generation=0 path=HS status=readback offset=0x183c',
                  'USB QMP role=device generation=1 path=SS CC2 status=ok',
                  'USB QMP role=host generation=1 path=failed status=timeout PCS=0x40']
+mapped=parse([marker(12,'DAILY XHCI 13 412 412 0'),
+              marker(12,'DAILY XHCI 14 0 0 0'),
+              marker(12,'DAILY XHCI 13 -1 0 0')])['12']
+assert mapped.usb==['xHCI DMA maps=412 unmaps=412 rejected=0','xHCI private IOMapper unavailable']
 clocks=parse([marker(12,'DAILY USBCLOCK 1 0 1'),marker(12,'DAILY USBCLOCK 0 1 0'),
               marker(12,'DAILY USBCLOCK 4 0 0'),marker(12,'DAILY USBCLOCK 3 2 1'),
               marker(12,'DAILY USBCLOCK 2 1 2')])['12']
@@ -226,6 +230,15 @@ assert 'RGB PD=1 SUID=1 zones=0x3f source=board pending=0x00 ACK=3 errors=0' in 
 assert not any(row.startswith('RGB ') for row in rgb['19'].report())
 print("USB Type-C, OTG, bulk, RGB and actual port negotiation reports OK")
 
+wcd=parse([marker(11,'DAILY WCDPATH 2 3 9 0 1 3 0 16 0 0'),
+           marker(11,'DAILY WCDPATH 2 3 14 9 1545 515 0 245 1031 0'),
+           marker(11,'DAILY WCDPATH 3 1 15 0 1 3 0 245 0 72'),
+           marker(11,'DAILY WCDPATH 0 0 1 0 0 0 0 0 0 0'),
+           marker(11,'DAILY WCDPATH 0 1 17 0 0 0 0 0 0 0'),
+           marker(11,'DAILY WCDPATH 2 1 15 0 1 3 0 245 0 256')])['11']
+assert len(wcd.usb)==3 and 'AUX-enable attempts=3 stage=line-level' in wcd.usb[0]
+assert 'restore_pending=1' in wcd.usb[1] and 'reg=0x407' in wcd.usb[1]
+assert 'AUX-restore attempts=1 stage=ready' in wcd.usb[2]
 dp=parse([marker(14,'DAILY DPALT 45 707 1 0'),
           marker(14,'DAILY DPALT 45 643 1 0'),
           marker(14,'DAILY DPHEAD 1 1 1 1'),
@@ -355,11 +368,24 @@ print('Offline Bluetooth status, per-port RGB and bounded fan retry diagnostics 
 e=parse([marker(29,'DAILY UCSI 5 0 8 3221225472 544 0 3 2'),
          marker(29,'DAILY UCSI 5 8 8 0 0 0 0 0'),
          marker(29,'DAILY SENSORFS 81 16 2 0 1 1 4 6'),
+         marker(29,'DAILY SENSOPEN 1 0 1 0 2 3 4 5'),
+         marker(29,'DAILY SENSOPEN 0 0 0 0 0 0 -1 0'),
+         marker(29,'DAILY IMUEVENT 2 3 4 5 6 7 8 9'),
+         marker(29,'DAILY UNIT 1 1 1'),
+         marker(29,'DAILY UNIT 1 0 1'),
+         marker(29,'DAILY UNIT 2 1 1'),
+         marker(29,'DAILY IMUDROP 3 4 5 6 7 8 9 10'),
+         marker(29,'DAILY IMUDROP 0 0 -1 0 0 0 0 0'),
+         marker(29,'DAILY IMUEVENT 1 0 0 0 0 0 4294967296 0'),
          marker(29,'DAILY RGBQUERY 4 0 0 0'),
          marker(29,'DAILY RGBQUERY -1 1 0 0')])['29']
 assert e.usb==['UCSI op=status phase=5 last=status CCI=0xc0000000 bytes=544 rc=0 setup=1 status=0 errors=2']
 assert any('nonempty_dirs=1/1 RGB_reads=4 IMU_reads=6' in row for row in e.report())
 assert any('RGB lookup empty=4 rejected=0' in row for row in e.report())
+assert any('product read/miss=1/0 misses RGB=1 IMU=0 library=2 platform=3 registry=4 other=5' in row for row in e.report())
+assert any('HES unit bound=1 published=1 match=1' in row for row in e.report())
+assert any('rejects wire=3 ACK=4 event=5 vector=6 discovery=7 source=8 stale=9 inactive=10' in row for row in e.report())
+assert any('config=2 empty=3 notices=4 events_failed=5 QMI_failed=6 last=7 malformed=8 HID_failed=9' in row for row in e.report())
 for hz in (60,90,120,165,185,240):
     events=parse([marker(1,'DAILY '+row) for row in [
         f'PANELRATE {hz} 3 2 0 0 165', 'VIDEO 6 0 0 2 3 5239 0 1034 1034 992 0 6129 0 0',

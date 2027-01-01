@@ -42,7 +42,14 @@ def params(dt):
     check(wcd,'phandle',[0x635])
     check(wcd,'wcd-dpdm-ctr',[])
     check(wcd,'wcd-usb-sbu-compliance',[])
+    check(wcd,'vdd-usb-cp-supply',[0x77])
+    check(wcd,'vdd-l5b-supply',[0x78])
     check(wcd,'mode-switch',[])
+    sleep='/soc/pinctrl@f000000/qupv3_se3_i2c_pins/qupv3_se3_i2c_sleep'
+    check(i2c,'pinctrl-1',[0x2d7])
+    check(sleep,'phandle',[0x2d7])
+    check(sleep+'/mux','pins','gpio44 gpio45')
+    check(sleep+'/mux','function','gpio')
     for i,line in enumerate(('sda','scl')):
         pin='/soc/pinctrl@f000000/qupv3_se3_i2c_pins/qupv3_se3_i2c_'+line+'_active'
         check(pin,'phandle',[0x2d5+i])

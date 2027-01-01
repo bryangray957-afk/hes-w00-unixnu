@@ -1,6 +1,6 @@
 # HES-W00 的 UFS 与 macOS Data
 
-**2026-12-30 已暂停。** JAiJ4P 仅 首启（本地记录） 成功，精确匹配 GPT 后检查了 4194433 个空白页才启用读写，首启读、写、同步均有成功记录。再次正常启动（本地记录） 在 data_stage=0、data_status=2 时触发 offline scratch Data mount failed。尚未进入正常 APFS 挂载，现有数据完整性待确认。保留已有分区，勿重置或重试写入。后续只读版本使用临时 Data，禁用下方实验选项。
+**2026-12-30 已暂停。** JAiJ4P 仅 [首启](../../private/boot-log.5fsy40y0/boot/live.txt) 成功，精确匹配 GPT 后检查了 4194433 个空白页才启用读写，首启读、写、同步均有成功记录。[再次正常启动](../../private/boot-log.5fsy40y0/resume/live.txt) 在 data_stage=0、data_status=2 时触发 offline scratch Data mount failed。尚未进入正常 APFS 挂载，现有数据完整性待确认。保留已有分区，勿重置或重试写入。后续只读版本使用临时 Data，禁用下方实验选项。
 
 配套版本为 26C5035r、HES-W00、4 KiB 页、M6 外置底包。构建时显式指定 `--ufs-data --reuse-m6 --baldur-desktop`。普通构建仍只探测首块并用临时 Data。检查日志时应同时看 MODE 和 ACTIVE。
 

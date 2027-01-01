@@ -20,6 +20,8 @@ struct Sim {
     // of snapshots. Exercise changes during the *next* ownership check.
     unsigned disturbed=0,afterAddress=0;
     unsigned udeviceResets=0,gateWaits=0,bulkWait=0;
+    unsigned resetWrites=0,resetWait=0,notReady=0,loseRole=0;
+    bool resetting=false,fatalHost=false;
     bool deviceOnly=false;
     static inline Sim *hw;
     static void step(){
@@ -40,8 +42,12 @@ struct Sim {
         if(s.d[449]&(1u<<30))++s.udeviceResets;
         if(s.mode!=StuckDevice)s.d[449]&=~(1u<<30);
         if((s.d[68]&0x3000)==0x1000 && s.mode!=StuckHalt){
-            if(s.mode!=StuckHost)s.host[8]&=~2u;
-            s.host[9]=(s.host[8]&1)?0u:1u;
+            if((s.host[8]&2) && !s.resetting){s.resetting=true;++s.resetWrites;}
+            if(s.mode!=StuckHost && !s.resetWait){
+                s.host[8]&=~2u;
+                s.resetting=false;
+            }
+            s.host[9]=((s.host[8]&1)?0u:1u)|(s.notReady?0x800u:0u)|(s.fatalHost?0x1000u:0u);
         }
         if(s.domain[0]&1){
             ++s.pulses;
@@ -99,6 +105,11 @@ struct Sim {
     }
     static void delay(unsigned us){
         auto &s=*hw;
+        if(us==1000){
+            if(s.loseRole && !--s.loseRole)s.d[68]=(s.d[68]&~0x3000u)|0x2000;
+            if(s.resetting && s.resetWait)--s.resetWait;
+            if(s.notReady)--s.notReady;
+        }
         if(us==1000 && s.bulkWait && !--s.bulkWait)s.d[523]=s.d[527]=0;
         if(us==10){
             ++s.gateWaits;
@@ -275,6 +286,7 @@ int main(int argc,char **){
             s.q[Qmp::select]|=2;
             uint32_t ctrl=s.d[68],guctl=s.d[71],usb2=s.d[128],pipe=s.d[176],mux=s.q[0x810/4];
             assert(core.enter() && core.isHost() && !core.resetHost);
+            assert(s.resetWrites==i); // no HCRST before AppleUSBXHCI
             assert(!(s.q[Qmp::select]&2));
             assert(s.hostWait==i+1 && s.roleWait==i*4+2);
             assert((s.d[71]&0x30500)==0x30500 && (s.d[71]&0xe00000)==
@@ -286,6 +298,7 @@ int main(int argc,char **){
             assert(!core.halted() && !core.leave());
             core.failure=0;
             assert(core.halt() && core.halted() && core.leave() && !core.isHost());
+            assert(s.resetWrites==i+1); // after retirement, exactly once
             assert(s.q[Qmp::select]&2);
             assert(s.roleWait==i*4+4 && s.d[0x12c/4]==0x1891 && s.link[9]==ctl);
             assert(ctrl==s.d[68] && guctl==s.d[71] && usb2==s.d[128] && pipe==s.d[176] && mux==s.q[0x810/4]);
@@ -342,12 +355,69 @@ int main(int argc,char **){
         s.mode=f;
         if(f==Sim::StuckDevice){assert(!core.resetDevice() && core.failure==2);continue;}
         assert(core.resetDevice());
-        if(f==Sim::StuckHost){assert(!core.enter() && core.failure==12);continue;}
+        if(f==Sim::StuckHost){
+            assert(core.enter() && !s.resetWrites);
+            assert(!core.halt() && core.failure==RoleCore::HostResetCommand && !core.resetHost);
+            assert(!core.leave() && !core.halt() && s.resetWrites==1);
+            continue;
+        }
         s.mode=Sim::Normal;assert(core.enter());s.mode=f;s.host[8]=1;s.host[9]=0;
         assert(!core.halt() && core.failure==11 && !core.leave());
     }
     {Sim s;RoleCore core{s.board,s.qmp,s.host};s.host[4]=0;
-     assert(core.resetDevice() && !core.enter() && core.failure==17 && core.halted() && core.leave());}
+     assert(core.resetDevice() && !core.enter() && core.failure==17 && core.halted() && core.halt() && core.leave());}
+    for(bool ss:{false,true})for(unsigned f=0;f<12;++f){
+        Sim s;RoleCore core{s.board,s.qmp,s.host};
+        assert(s.qmp.selectSpeed(s.board,ss) && core.resetDevice());
+        if(f<5){
+            const unsigned word[]={6,7,12,13,14};
+            s.host[8+word[f]]=f==4?1:64;
+            assert(!core.enter() && core.failure==RoleCore::HostStartDirty && !s.resetWrites);
+        }else if(f==5){
+            s.host[8]=1;
+            assert(!core.enter() && core.failure==RoleCore::HostStartBusy && s.host[8]==1);
+        }else if(f==6){
+            s.fatalHost=true;
+            assert(!core.enter() && core.failure==RoleCore::HostStartError && !s.resetWrites);
+        }else{
+            s.host[8+6]=1; // CRCR.RCS is not a ring base
+            s.notReady=8;
+            assert(core.enter() && !s.resetWrites && !s.notReady);
+            if(f==7){
+                s.resetWait=200;s.host[8]=2;Sim::step();
+                assert(core.halt() && s.resetWrites==1 && core.resetHost && !s.resetWait);
+            }else if(f==8){
+                s.notReady=501;Sim::step();
+                assert(!core.halt() && core.failure==RoleCore::HostResetReady && !s.resetWrites);
+            }else if(f==9){
+                s.resetWait=499;
+                assert(core.halt() && core.resetHost && !s.resetWait && s.resetWrites==1);
+            }else if(f==10){
+                s.fatalHost=true;
+                assert(!core.halt() && core.failure==RoleCore::HostResetError && !core.leave());
+            }else{
+                s.notReady=2;Sim::step();
+                assert(core.halt() && core.resetHost && s.resetWrites==1);
+            }
+        }
+        if(f<7){
+            const unsigned cmd=s.host[8],reason=core.failure;
+            assert(!core.hostAdmitted && !core.halt() && !core.suspendSchedule());
+            assert(!core.leave() && !s.resetWrites && s.host[8]==cmd && core.failure==reason);
+        }
+    }
+    for(bool ss:{false,true})for(bool duringReset:{false,true}){
+        Sim s;RoleCore core{s.board,s.qmp,s.host};
+        assert(s.qmp.selectSpeed(s.board,ss) && core.resetDevice() && core.enter());
+        if(duringReset)s.resetWait=30;
+        else{s.notReady=30;Sim::step();}
+        s.loseRole=3;
+        assert(!core.halt() && core.failure==RoleCore::HostResetOwner);
+        assert(!core.halt() && !core.suspendSchedule() && !core.leave());
+        assert(s.resetWrites==unsigned(duringReset) && !core.resetHost);
+        assert((duringReset?s.resetWait:s.notReady)==27);
+    }
+    puts("HES xHCI: clean idle admission, rejected foreign rings, owner loss, in-progress reset and 500 ms deadline OK");
     for(unsigned side:{0u,1u}){
         Sim s;
         s.pin[1]=side;

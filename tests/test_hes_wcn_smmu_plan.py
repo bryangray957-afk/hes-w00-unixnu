@@ -23,8 +23,10 @@ static void fixture(void) {
 }
 static enum hes_wcn_smmu_choice choose(void) {
     saved = c;
+    const struct hes_wcn_smmu_exclusions before=x;
     enum hes_wcn_smmu_choice rc = hes_wcn_smmu_choose(&c, &x, table, &p);
-    assert(!memcmp(&c, &saved, sizeof(c))); return rc;
+    assert(!memcmp(&c, &saved, sizeof(c)));
+    assert(!memcmp(&x, &before, sizeof(x))); return rc;
 }
 static void refuse(enum hes_wcn_smmu_choice expected) {
     struct hes_wcn_smmu_plan before; memset(&p, 0xa5, sizeof(p)); before=p;
@@ -54,6 +56,7 @@ static void result_valid(void) {
     }
     assert(p.stream[0]<streams && p.stream[1]<streams && p.stream[0]!=p.stream[1]);
     for(unsigned n=0;n<2;++n) {
+        assert(!marked(x.streams,p.stream[n]));
         if(p.reuse[n]) assert(c.smr[p.stream[n]]==(valid| (n?0x1401U:0x1400U)));
         else assert(!(c.smr[p.stream[n]]&valid));
     }
@@ -66,6 +69,20 @@ static void basic(void) {
     fixture(); result_valid();
     assert(p.stream[0]==0 && p.stream[1]==1 && p.reservation.context.bank==1);
     assert(p.reservation.context.asid==3);
+    // Invalid SMRs may already belong to an incomplete software owner.
+    mark(x.streams,0); mark(x.streams,1); result_valid();
+    assert(p.stream[0]==2 && p.stream[1]==3);
+    memset(x.streams,255,sizeof(x.streams)); refuse(HES_WCN_SMMU_NO_STREAM);
+    fixture(); c.smr[4]=valid|0x1400; c.s2cr[4]=2U<<16;
+    mark(x.streams,4); refuse(HES_WCN_SMMU_AMBIGUOUS);
+    fixture(); c.smr[7]=valid|0x1401; c.s2cr[7]=2U<<16;
+    mark(x.streams,7); refuse(HES_WCN_SMMU_AMBIGUOUS);
+    fixture(); c.id0=0x48000080; c.id1=0x60000080;
+    memset(x.streams,255,sizeof(x.streams));
+    x.streams[1]&=~((1ULL<<62)|(1ULL<<63)); result_valid();
+    assert(p.stream[0]==126 && p.stream[1]==127);
+    mark(x.streams,126); refuse(HES_WCN_SMMU_NO_STREAM);
+    fixture();
     mark(x.reserved,1); mark(x.shared,2); live(3,1);
     c.ttbr0_hi[3]=3U<<16; c.ttbr1_hi[3]=4U<<16; c.contextidr[3]=5;
     mark(x.used_asids,5); mark(x.used_asids,6); result_valid();
@@ -214,7 +231,10 @@ static void randomized(void) {
             c.s2cr[i]=(random32()%3)<<16;
             if(!c.s2cr[i]) c.s2cr[i]=random32()%8;
         }
-        unsigned free_streams=0; for(unsigned i=0;i<8;++i) if(!(c.smr[i]&valid)) ++free_streams;
+        for(unsigned i=0;i<8;++i) if(random32()%4==0) mark(x.streams,i);
+        unsigned free_streams=0;
+        for(unsigned i=0;i<8;++i)
+            if(!(c.smr[i]&valid) && !marked(x.streams,i)) ++free_streams;
         bool bank=false;
         for(unsigned b=1;b<6;++b) {
             bool taken=(c.sctlr[b]&1) || marked(x.reserved,b) || marked(x.shared,b);
@@ -225,7 +245,7 @@ static void randomized(void) {
         else if(!bank) refuse(HES_WCN_SMMU_NO_BANK);
         else result_valid();
     }
-    puts("WCN SMMU: 10000 independent randomized resource censuses passed (no hardware writes).");
+    puts("WCN SMMU: stream leases and 10000 independent randomized resource censuses passed (no hardware writes).");
 }
 int main(void) { basic();invalid();census();randomized();return 0; }
 '''

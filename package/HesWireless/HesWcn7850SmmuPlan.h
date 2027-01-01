@@ -19,6 +19,9 @@ struct hes_wcn_smmu_census {
 };
 struct hes_wcn_smmu_exclusions {
     uint64_t reserved[2], shared[2], used_asids[4];
+    /* Software-held stream slots, including invalid SMRs left quarantined
+     * by an incomplete owner. A clear hardware VALID bit is not a lease. */
+    uint64_t streams[2];
 };
 struct hes_wcn_smmu_plan {
     struct hes_wcn_reservation reservation;
@@ -40,7 +43,8 @@ enum hes_wcn_smmu_choice {
 bool hes_wcn_smmu_census_read(const struct hes_wcn_pcie_io *,
     struct hes_wcn_smmu_census *);
 /* On refusal out is unchanged. The exclusions carry reservations invisible
- * in hardware. Always exclude the last two UFS banks and ASIDs 0/1/2/0xa3,
+ * in hardware, including stream-slot reservations. Always exclude the last
+ * two UFS banks and ASIDs 0/1/2/0xa3,
  * plus ASIDs observed in enabled Stage-1 banks. Both long-descriptor TTBRs
  * cover TCR.A1; short-descriptor contexts use CONTEXTIDR instead.
  * An exact disabled WCN route may be redirected; a live route, duplicate or

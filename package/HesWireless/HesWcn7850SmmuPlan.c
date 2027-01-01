@@ -110,7 +110,7 @@ enum hes_wcn_smmu_choice hes_wcn_smmu_choose(const struct hes_wcn_smmu_census *c
         for (unsigned n = 0; n < 2; ++n) {
             const uint32_t sid = n ? HES_WCN_EP_SID : HES_WCN_RC_SID;
             if (((smr ^ sid) & ~mask & 0x7fffU) != 0) continue;
-            if (smr != (VALID | sid) || p.reuse[n] ||
+            if (smr != (VALID | sid) || p.reuse[n] || marked(x->streams, i) ||
                 (type == 0 && (c->sctlr[bank] & 1U))) return HES_WCN_SMMU_AMBIGUOUS;
             p.stream[n] = i; p.reuse[n] = true; matching = n;
         }
@@ -119,7 +119,8 @@ enum hes_wcn_smmu_choice hes_wcn_smmu_choose(const struct hes_wcn_smmu_census *c
     for (unsigned n = 0; n < 2; ++n) {
         if (p.reuse[n]) continue;
         for (uint32_t i = 0; i < g.streams; ++i)
-            if (!(c->smr[i] & VALID) && (n == 0 || i != p.stream[0])) {
+            if (!(c->smr[i] & VALID) && !marked(x->streams, i) &&
+                (n == 0 || i != p.stream[0])) {
                 p.stream[n] = i; break;
             }
         if (p.stream[n] == g.streams) return HES_WCN_SMMU_NO_STREAM;

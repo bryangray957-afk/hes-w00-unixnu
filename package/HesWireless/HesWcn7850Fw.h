@@ -54,7 +54,11 @@ struct hes_wcn_runtime {
 };
 
 /* Host shadows. Caller serializes operations and publishes successful TREs
- * before ringing the returned doorbells. An event ring is device-produced. */
+ * before ringing the returned doorbells. An event ring is device-produced.
+ * rt must be zero-initialized before its first init or have been explicitly
+ * drained/retired so its qmi member is fresh (hes_wcn_qmi_fresh). fw_init
+ * refuses to memset over live grants, a pending QMI RPC or retained readiness
+ * state; callers must quiesce and retire that ownership before reinitializing. */
 bool hes_wcn_fw_init(struct hes_wcn_runtime *rt, const struct hes_wcn_fw_plan *plan,
                      const struct hes_wcn_ring rings[HES_RING_COUNT]);
 bool hes_wcn_fw_transition(struct hes_wcn_runtime *rt, uint32_t mhi_status);
@@ -85,12 +89,25 @@ struct hes_wcn_ipcr {
 	void *ctx;
 	uint8_t *tx, *rx;
 	size_t tx_cap, rx_cap;
-	/* Synchronous IPCR transport, returns exactly one reply's byte count. */
+	/* Synchronous IPCR exchange, returns the matching QMI reply's byte count.
+	 * Supported asynchronous indications interleaved before that reply are
+	 * retained in the transport's bounded queue instead of being discarded
+	 * or applied before the reply; hes_wcn_fw_wlfw() dispatches them only
+	 * after the relevant positive reply and in the source-backed phase. */
 	size_t (*exchange)(void *, struct hes_wcn_runtime *, size_t tx_bytes);
+	/* Return one supported zero-transaction indication (including one that
+	 * raced an earlier reply and was retained by the transport) in io->rx,
+	 * while no request is outstanding. Returns its byte count, or zero on
+	 * timeout/error. Fw applies it through hes_wcn_qmi_indication() only in
+	 * the source-backed waiting phase. Grants are retained on every failure
+	 * path and are released only by hes_wcn_qmi_retire_memory() after DMA
+	 * quiesce. */
+	size_t (*receive)(void *, struct hes_wcn_runtime *);
 };
 
 /* The initial RX datagram is QRTR NEW_SERVER. The transport handles
- * unrelated indications and QRTR flow control outside the handshake. */
+ * unrelated traffic and QRTR flow control outside the handshake. Ordinary
+ * RPC completion never substitutes for FW_MEM_READY or FW_READY. */
 bool hes_wcn_fw_wlfw(struct hes_wcn_runtime *rt, const struct hes_wcn_qmi_config *config,
                      const struct hes_wcn_ipcr *io, size_t server_len);
 

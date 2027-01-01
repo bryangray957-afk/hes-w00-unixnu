@@ -13,6 +13,11 @@ extern "C" {
 #define HES_WCN_MAX_CHANNELS 128U
 #define HES_WCN_OPEN_TIMEOUT_MS 10000U
 #define HES_WCN_EXCHANGE_TIMEOUT_MS 2000U
+/* Bounded retention for supported zero-transaction indications that race an
+ * outstanding request/reply barrier. A supported REQUEST_MEM with 52 maximal
+ * segments and a maximal compact QRTR header fits in 2112 bytes. */
+#define HES_WCN_IND_QUEUE 4U
+#define HES_WCN_IND_MAX 2112U
 
 /* All device references belong to one pinned, exclusively mapped arena.
  * Each region starts on a 4K boundary. Ring regions follow ring-id order. */
@@ -54,9 +59,14 @@ struct hes_wcn_transport {
 	uint8_t *arena;
 	size_t rx_bytes;
 	bool failed, rx_ready, opened, hello_replied;
+	uint8_t ind_queue[HES_WCN_IND_QUEUE][HES_WCN_IND_MAX];
+	uint16_t ind_len[HES_WCN_IND_QUEUE];
+	uint8_t ind_read, ind_write, ind_count;
 };
-/* No allocation or MMIO. rt must be freshly initialized by fw_init().
- * Writes only context, ring and payload regions; retains images/vectors.
+/* No allocation or MMIO. rt must be freshly initialized by fw_init() with
+ * its qmi member still fresh (no live grants/pending handshake); init refuses
+ * to overwrite a runtime carrying QMI ownership. Writes only context, ring and
+ * payload regions; retains images/vectors.
  * The owner must publish these contexts during READY, reserve the two MSI
  * vectors, and hold M0 and DMA mappings throughout polling. */
 bool hes_wcn_transport_init(struct hes_wcn_transport *, struct hes_wcn_runtime *,
@@ -65,12 +75,20 @@ bool hes_wcn_transport_init(struct hes_wcn_transport *, struct hes_wcn_runtime *
 /* After the owner's bounded BHI/READY/M0 launch, observe mission-mode EE,
  * start TX20/RX21, post RX and exchange HELLO for WLFW announcements.
  * Returns the actual matching NEW_SERVER length in the RX region.
- * Exchange returns only the outstanding QMI response. Other traffic is
- * drained, and addressed confirm_rx data receives RESUME_TX. Single caller,
- * one datagram per direction. Any error/timeout poisons the transport and
+ * Exchange returns only the outstanding QMI response. Supported zero-txn
+ * indications that arrive before a reply are preserved in a bounded queue
+ * (overflow fails closed) and returned later by hes_wcn_transport_receive();
+ * they are never applied before the barrier reply. Other traffic is drained,
+ * and addressed confirm_rx data receives RESUME_TX. Single caller, one
+ * datagram per direction. Any error/timeout poisons the transport and
  * requires the owner to quiesce DMA before releasing or reusing the arena. */
 size_t hes_wcn_transport_open(struct hes_wcn_transport *, const struct hes_wcn_qmi_config *);
 size_t hes_wcn_transport_exchange(struct hes_wcn_transport *, size_t tx_bytes);
+/* Return one validated supported indication (queued early or newly received)
+ * in the RX region, waiting at most HES_WCN_EXCHANGE_TIMEOUT_MS for new
+ * traffic. Zero means timeout/error and poisons the transport. The caller
+ * dispatches it through hes_wcn_qmi_indication() only while awaiting it. */
+size_t hes_wcn_transport_receive(struct hes_wcn_transport *);
 
 #ifdef __cplusplus
 }

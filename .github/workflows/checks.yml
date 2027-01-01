@@ -91,6 +91,25 @@ jobs:
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_wcn7850_stage.py' -v
 
+      - name: bound optimized production wireless C stack frames
+        working-directory: device
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/hes-wcn-stack
+          for unit in Proto Pcie BtUart BtFw Qmi Fw Transport StageProto Tables; do
+            gcc -std=c11 -O2 -Wall -Wextra -Werror -fstack-usage -Wframe-larger-than=2048 \
+              -Ipackage/HesWireless -c "package/HesWireless/HesWcn7850$unit.c" \
+              -o "/tmp/hes-wcn-stack/$unit.o"
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          frames = [int(line.split(chr(9))[1])
+                    for path in Path('/tmp/hes-wcn-stack').glob('*.su')
+                    for line in path.read_text().splitlines()]
+          assert frames and max(frames) <= 2048, frames
+          print('WCN production stack: maximum static frame', max(frames), 'bytes')
+          PY
+
       - name: host-test production ArmCpu interrupt entry and LPI routes
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_armcpu_irq.py' -v
@@ -127,6 +146,12 @@ jobs:
             package/HesWireless/HesWcn7850StageProto.c \
             -o /tmp/test_hes_wcn7850_proto
           /tmp/test_hes_wcn7850_proto
+          gcc $flags -Ipackage/HesWireless tests/test_hes_wcn7850_envelopes.c \
+            package/HesWireless/HesWcn7850Proto.c package/HesWireless/HesWcn7850Pcie.c \
+            package/HesWireless/HesWcn7850BtUart.c package/HesWireless/HesWcn7850Qmi.c \
+            package/HesWireless/HesWcn7850Fw.c package/HesWireless/HesWcn7850BtFw.c \
+            package/HesWireless/HesWcn7850StageProto.c -o /tmp/test_hes_wcn7850_envelopes
+          /tmp/test_hes_wcn7850_envelopes
           gcc $flags -Ipackage/HesWireless tests/test_hes_wcn7850_tables.c package/HesWireless/HesWcn7850Tables.c -o /tmp/test_hes_wcn7850_tables
           /tmp/test_hes_wcn7850_tables
           gcc $flags -Ipackage/HesWireless tests/test_hes_wcn7850_transport.c \

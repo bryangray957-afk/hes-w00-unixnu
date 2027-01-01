@@ -79,7 +79,8 @@ hes_wcn_transport_init(struct hes_wcn_transport *out, struct hes_wcn_runtime *rt
                         size_t cap, const struct hes_wcn_transport_io *io)
 {
 	struct hes_wcn_dma_layout expected;
-	if (!out || !rt || !l || !arena || ((uintptr_t)arena & 4095U) || !io ||
+	if (!out || !rt || !hes_wcn_qmi_fresh(&rt->qmi) || !l || !arena ||
+	    ((uintptr_t)arena & 4095U) || !io ||
 	    !io->doorbell || !io->producer || !io->now_ms || !io->sleep_ms ||
 	    rt->state != HES_MHI_BHI || rt->mission || rt->starting || rt->tx_started ||
 	    rt->rx_started || rt->tx_bytes || rt->rx_bytes ||
@@ -99,23 +100,28 @@ hes_wcn_transport_init(struct hes_wcn_transport *out, struct hes_wcn_runtime *rt
 		    s->rp || s->wp)
 			return false;
 	}
-	struct hes_wcn_transport t = { .rt = rt, .layout = *l, .io = *io, .arena = arena };
+	/* All checks above are complete; initialize directly without copying a
+	 * queue-bearing transport through this stack frame. */
+	memset(out, 0, sizeof(*out));
+	out->rt = rt;
+	out->layout = *l;
+	out->io = *io;
+	out->arena = arena;
 	uint32_t first = l->region[HES_DMA_CHANNEL_CONTEXTS].offset;
 	memset(arena + first, 0, l->bytes - first);
 	/* All channel/ring preconditions were checked above. */
-	(void)hes_wcn_mhi_channel(context(&t, HES_RING_TX), HES_WCN_CONTEXT_BYTES,
+	(void)hes_wcn_mhi_channel(context(out, HES_RING_TX), HES_WCN_CONTEXT_BYTES,
 	                          HES_MHI_IPCR_TX, &l->rings[HES_RING_TX]);
-	(void)hes_wcn_mhi_channel(context(&t, HES_RING_RX), HES_WCN_CONTEXT_BYTES,
+	(void)hes_wcn_mhi_channel(context(out, HES_RING_RX), HES_WCN_CONTEXT_BYTES,
 	                          HES_MHI_IPCR_RX, &l->rings[HES_RING_RX]);
-	ring_context(context(&t, HES_RING_COMMAND), &rt->rings[HES_RING_COMMAND]);
+	ring_context(context(out, HES_RING_COMMAND), &rt->rings[HES_RING_COMMAND]);
 	for (unsigned i = HES_RING_CONTROL_EVENT; i <= HES_RING_DATA_EVENT; ++i) {
-		uint8_t *p = context(&t, (enum hes_wcn_ring_id)i);
+		uint8_t *p = context(out, (enum hes_wcn_ring_id)i);
 		put32(p, i == HES_RING_DATA_EVENT ? 1U << 16 : 0);
 		put32(p + 4, 1);
 		put32(p + 8, i == HES_RING_CONTROL_EVENT ? 1 : 2);
 		ring_context(p, &rt->rings[i]);
 	}
-	*out = t;
 	return true;
 }
 
@@ -245,8 +251,57 @@ control(struct hes_wcn_transport *t, uint32_t type, uint32_t node, uint32_t port
 	return n && send_sync(t, HES_DMA_CONTROL_BUFFER, n, b);
 }
 
+static bool
+qmi_peer_matches(const struct hes_wcn_transport *t, const struct hes_wcn_qmi_msg *m)
+{
+	const struct hes_wcn_qmi *q = &t->rt->qmi;
+	return q->txn && m->packet.src_node == q->peer_node &&
+	       m->packet.src_port == q->peer_port &&
+	       m->packet.dst_node == t->client.node &&
+	       m->packet.dst_port == t->client.port;
+}
+
+static bool
+ind_enqueue(struct hes_wcn_transport *t, const uint8_t *src, size_t len)
+{
+	if (!src || !len || len > HES_WCN_IND_MAX ||
+	    t->ind_count >= HES_WCN_IND_QUEUE) {
+		t->failed = true;
+		return false;
+	}
+	uint8_t slot = t->ind_write;
+	memcpy(t->ind_queue[slot], src, len);
+	t->ind_len[slot] = (uint16_t)len;
+	t->ind_write = (uint8_t)((slot + 1U) % HES_WCN_IND_QUEUE);
+	++t->ind_count;
+	return true;
+}
+
 static size_t
-receive(struct hes_wcn_transport *t, bool discovery, struct wait_budget *b)
+ind_dequeue(struct hes_wcn_transport *t, uint8_t *dst, size_t cap)
+{
+	if (!t->ind_count)
+		return 0;
+	uint8_t slot = t->ind_read;
+	size_t n = t->ind_len[slot];
+	if (!dst || !n || n > cap || n > HES_WCN_IND_MAX) {
+		t->failed = true;
+		return 0;
+	}
+	memcpy(dst, t->ind_queue[slot], n);
+	t->ind_len[slot] = 0;
+	t->ind_read = (uint8_t)((slot + 1U) % HES_WCN_IND_QUEUE);
+	--t->ind_count;
+	return n;
+}
+
+/* Return a validated indication/response/server packet in the RX region.
+ * In exchange mode supported indications that race the reply are queued,
+ * never applied before the reply. In indication mode one supported
+ * indication is returned; unrelated traffic is drained as before. */
+static size_t
+receive(struct hes_wcn_transport *t, bool discovery, bool indication,
+        struct wait_budget *b)
 {
 	for (;;) {
 		while (!t->rx_ready)
@@ -254,7 +309,8 @@ receive(struct hes_wcn_transport *t, bool discovery, struct wait_budget *b)
 				return 0;
 		struct hes_wcn_qrtr p;
 		const uint8_t *rx = region(t, HES_DMA_RX_BUFFER);
-		if (!hes_wcn_qrtr_decode(rx, t->rx_bytes, &p))
+		const size_t rx_len = t->rx_bytes;
+		if (!hes_wcn_qrtr_decode(rx, rx_len, &p))
 			return 0;
 		bool local = p.dst_node == t->client.node;
 		bool to_ctrl = p.dst_port == HES_QRTR_CTRL_PORT &&
@@ -270,16 +326,31 @@ receive(struct hes_wcn_transport *t, bool discovery, struct wait_budget *b)
 				return 0;
 		}
 		if (discovery && to_ctrl && p.type == HES_QRTR_NEW_SERVER) {
-			struct hes_wcn_qmi found;
-			if (hes_wcn_qmi_init(&found, &t->client, rx, t->rx_bytes, 1))
-				return t->rx_bytes;
+			if (hes_wcn_qmi_server(&t->client, rx, rx_len))
+				return rx_len;
 		} else if (!discovery && to_data && p.type == HES_QRTR_DATA) {
-			struct hes_wcn_qmi_msg reply;
+			struct hes_wcn_qmi_msg msg;
 			const struct hes_wcn_qmi *q = &t->rt->qmi;
-			if (hes_wcn_qmi_decode(rx, t->rx_bytes, &reply) &&
-			    reply.type == HES_QMI_RESPONSE && reply.txn == q->txn && reply.id == q->phase &&
-			    p.src_node == q->peer_node && p.src_port == q->peer_port)
-				return t->rx_bytes;
+			if (hes_wcn_qmi_decode(rx, rx_len, &msg)) {
+				if (msg.type == HES_QMI_INDICATION &&
+				    hes_wcn_qmi_indication_id(msg.id) &&
+				    qmi_peer_matches(t, &msg)) {
+					if (indication) {
+						/* The caller has the bytes in RX now. */
+						t->rx_ready = false;
+						t->rx_bytes = 0;
+						return rx_len;
+					}
+					if (!ind_enqueue(t, rx, rx_len))
+						return 0;
+					/* Drop this copy and let the outstanding
+					 * request continue to its matching reply. */
+				} else if (msg.type == HES_QMI_RESPONSE &&
+				           msg.txn == q->txn && msg.id == q->phase &&
+				           qmi_peer_matches(t, &msg)) {
+					return rx_len;
+				}
+			}
 		}
 		if (!discovery && to_ctrl && p.src_node == t->rt->qmi.peer_node &&
 		    p.src_port == HES_QRTR_CTRL_PORT && p.len == 20 && get32(p.payload) == p.type &&
@@ -313,7 +384,7 @@ hes_wcn_transport_open(struct hes_wcn_transport *t, const struct hes_wcn_qmi_con
 	    !start_channel(t, HES_MHI_IPCR_RX, &b) || !post_rx(t) ||
 	    !control(t, HES_QRTR_HELLO, UINT32_MAX, HES_QRTR_CTRL_PORT, HES_QRTR_CTRL_PORT, &b))
 		goto fail;
-	size_t n = receive(t, true, &b);
+	size_t n = receive(t, true, false, &b);
 	if (!n)
 		goto fail;
 	t->opened = true;
@@ -334,7 +405,33 @@ hes_wcn_transport_exchange(struct hes_wcn_transport *t, size_t bytes)
 	t->rx_bytes = 0;
 	if (!post_rx(t) || !send_sync(t, HES_DMA_TX_BUFFER, bytes, &b))
 		goto fail;
-	size_t n = receive(t, false, &b);
+	size_t n = receive(t, false, false, &b);
+	if (n)
+		return n;
+fail:
+	t->failed = true;
+	return 0;
+}
+
+size_t
+hes_wcn_transport_receive(struct hes_wcn_transport *t)
+{
+	if (!t || t->failed || !t->rt || !t->opened)
+		return 0;
+	uint8_t *rx = region(t, HES_DMA_RX_BUFFER);
+	size_t cap = t->layout.region[HES_DMA_RX_BUFFER].bytes;
+	t->rx_ready = false;
+	t->rx_bytes = 0;
+	if (t->ind_count != 0) {
+		size_t n = ind_dequeue(t, rx, cap);
+		if (!n)
+			t->failed = true;
+		return n;
+	}
+	struct wait_budget b = budget(t, HES_WCN_EXCHANGE_TIMEOUT_MS);
+	if (!post_rx(t) || !pump(t, &b))
+		goto fail;
+	size_t n = receive(t, false, true, &b);
 	if (n)
 		return n;
 fail:

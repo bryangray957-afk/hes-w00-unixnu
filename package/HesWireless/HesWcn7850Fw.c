@@ -3,6 +3,8 @@
 #include "HesWcn7850Hw.h"
 #include "HesWcn7850Wire.h"
 
+#include <string.h>
+
 bool
 hes_wcn_fw_validate(const uint8_t *src, size_t len)
 {
@@ -102,11 +104,11 @@ hes_wcn_fw_init(struct hes_wcn_runtime *rt, const struct hes_wcn_fw_plan *p,
                 const struct hes_wcn_ring rings[HES_RING_COUNT])
 {
 	struct hes_wcn_image first;
-	if (!rt || !rings || !hes_wcn_fw_chunk(p, 0, &first) || !image_ok(&p->m3) ||
+	if (!rt || !rings || !hes_wcn_qmi_fresh(&rt->qmi) ||
+	    !hes_wcn_fw_chunk(p, 0, &first) || !image_ok(&p->m3) ||
 	    p->bhie.addr_high || p->bhie.size != p->chunks * HES_BHIE_VEC_BYTES ||
 	    !hes_wcn_iova_span(p->bhie.addr_low, p->bhie.size))
 		return false;
-	struct hes_wcn_runtime tmp = { .state = HES_MHI_BHI };
 	const uint32_t counts[HES_RING_COUNT] = {
 		HES_MHI_COMMAND_ENTRIES, HES_MHI_CONTROL_ENTRIES, HES_MHI_DATA_ENTRIES,
 		HES_MHI_IPCR_ENTRIES, HES_MHI_IPCR_ENTRIES
@@ -124,11 +126,15 @@ hes_wcn_fw_init(struct hes_wcn_runtime *rt, const struct hes_wcn_fw_plan *p,
 		for (unsigned j = 0; j < i; ++j)
 			if (overlap(r->base, bytes, rings[j].base, ring_bytes(&rings[j])))
 				return false;
-		tmp.rings[i] = *r;
-		if (i == HES_RING_CONTROL_EVENT || i == HES_RING_DATA_EVENT)
-			tmp.rings[i].wp = r->entries - 1; /* advertise all but one event slot */
 	}
-	*rt = tmp;
+	/* All checks passed. Initialize in place; no large temporary runtime. */
+	memset(rt, 0, sizeof(*rt));
+	rt->state = HES_MHI_BHI;
+	for (unsigned i = 0; i < HES_RING_COUNT; ++i) {
+		rt->rings[i] = rings[i];
+		if (i == HES_RING_CONTROL_EVENT || i == HES_RING_DATA_EVENT)
+			rt->rings[i].wp = rings[i].entries - 1; /* advertise all but one event slot */
+	}
 	return true;
 }
 
@@ -268,17 +274,36 @@ hes_wcn_fw_wlfw(struct hes_wcn_runtime *rt, const struct hes_wcn_qmi_config *con
                 const struct hes_wcn_ipcr *io, size_t server_len)
 {
 	if (!rt || rt->state != HES_MHI_M0 || !rt->mission || !rt->tx_started || !rt->rx_started ||
-	    rt->qmi.txn || !io || !io->exchange || !io->tx || !io->rx || server_len > io->rx_cap ||
+	    !hes_wcn_qmi_fresh(&rt->qmi) || !io || !io->exchange || !io->receive ||
+	    !io->tx || !io->rx || !config || server_len > io->rx_cap ||
 	    !hes_wcn_qmi_init(&rt->qmi, config, io->rx, server_len, 1))
 		return false;
-	while (rt->qmi.phase != HES_WLFW_DONE) {
-		size_t n = hes_wcn_qmi_request(&rt->qmi, io->tx, io->tx_cap);
-		if (!n)
+	const size_t segments = 1 + (config->bdf_size - 1) / HES_WLFW_BDF_BYTES;
+	const size_t max_steps = 32 + 2 * segments;
+	for (size_t step = 0; step < max_steps; ++step) {
+		if (rt->qmi.phase == HES_WLFW_DONE)
+			return rt->qmi.fw_ready && rt->qmi.fw_mem_ready &&
+			       rt->qmi.mem_acknowledged && rt->qmi.acknowledged == config->bdf_size;
+		if (rt->qmi.phase == HES_WLFW_FAILED)
 			return false;
-		size_t reply = io->exchange(io->ctx, rt, n);
-		if (reply > io->rx_cap || !hes_wcn_qmi_response(&rt->qmi, io->rx, reply) ||
-		    rt->qmi.phase == HES_WLFW_FAILED)
+		if (hes_wcn_qmi_can_request(&rt->qmi)) {
+			size_t n = hes_wcn_qmi_request(&rt->qmi, io->tx, io->tx_cap);
+			if (!n)
+				return false;
+			const size_t reply = io->exchange(io->ctx, rt, n);
+			if (!reply || reply > io->rx_cap ||
+			    !hes_wcn_qmi_response(&rt->qmi, io->rx, reply) ||
+			    rt->qmi.phase == HES_WLFW_FAILED)
+				return false;
+		} else if (hes_wcn_qmi_awaiting_indication(&rt->qmi)) {
+			const size_t n = io->receive(io->ctx, rt);
+			if (!n || n > io->rx_cap ||
+			    !hes_wcn_qmi_indication(&rt->qmi, io->rx, n) ||
+			    rt->qmi.phase == HES_WLFW_FAILED)
+				return false;
+		} else {
 			return false;
+		}
 	}
-	return true;
+	return false;
 }

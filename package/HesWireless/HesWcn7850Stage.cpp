@@ -129,6 +129,13 @@ void resetWifiStageLocked()
 {
 	if (gCtx.claimed || gCtx.quarantined)
 		return; /* An unsuccessful teardown must retain every DMA reference. */
+	if (!hes_wcn_qmi_fresh(&gCtx.stage.runtime.qmi)) {
+		/* Never memset away retained grants or an in-flight QMI handshake.
+		 * Only an explicit quiesced retire may return the QMI object to
+		 * UNINIT; otherwise retain the arena/tables and quarantine Stage. */
+		gCtx.quarantined = true;
+		return;
+	}
 	releaseBuffer(gCtx.tables);
 	releaseBuffer(gCtx.arena);
 	memset(&gCtx.mapping, 0, sizeof(gCtx.mapping));
@@ -258,11 +265,22 @@ void stageFinish(void *ctx, bool attached)
 	if (!sc)
 		return;
 	if (!attached) {
-		if (sc->claimed && !sc->owner.shutdown(sc->owner.ctx)) {
-			sc->quarantined = true;
-			printf("HES WIFI: teardown unconfirmed; retaining pinned DMA arena\n");
+		bool quiesced = false;
+		if (sc->claimed) {
+			if (!sc->owner.shutdown(sc->owner.ctx)) {
+				sc->quarantined = true;
+				printf("HES WIFI: teardown unconfirmed; retaining pinned DMA arena\n");
+			} else {
+				sc->claimed = false;
+				quiesced = true;
+			}
 		} else {
 			sc->claimed = false;
+		}
+		if (quiesced &&
+		    !hes_wcn_qmi_retire_memory(&sc->stage.runtime.qmi, true)) {
+			sc->quarantined = true;
+			printf("HES WIFI: QMI retirement failed; retaining pinned DMA arena\n");
 		}
 		if (baldur_ethernet_wifi_link)
 			baldur_ethernet_wifi_link(false);
@@ -282,6 +300,14 @@ size_t stageIpcrExchange(void *ctx, hes_wcn_runtime *rt, size_t txBytes)
 	    txBytes > sc->stage.ipcr.tx_cap || !sc->stage.ipcr.rx)
 		return 0;
 	return hes_wcn_transport_exchange(&sc->stage.transport, txBytes);
+}
+
+size_t stageIpcrReceive(void *ctx, hes_wcn_runtime *rt)
+{
+	auto *sc = static_cast<StageContext *>(ctx);
+	if (!sc || !sc->claimed || sc->quarantined || rt != &sc->stage.runtime || !sc->stage.ipcr.rx)
+		return 0;
+	return hes_wcn_transport_receive(&sc->stage.transport);
 }
 
 int stageKernelRequest(unsigned long cmd, void *req, void *data, uint32_t len)
@@ -439,6 +465,7 @@ extern "C" struct hes_wcn_wifi_stage *hes_wcn_staged_kiwi_v2(void)
 	gCtx.stage.ipcr.rx = base + layout.region[HES_DMA_RX_BUFFER].offset;
 	gCtx.stage.ipcr.rx_cap = layout.region[HES_DMA_RX_BUFFER].bytes;
 	gCtx.stage.ipcr.exchange = stageIpcrExchange;
+	gCtx.stage.ipcr.receive = stageIpcrReceive;
 
 	gCtx.stage.claim = stageClaim;
 	gCtx.stage.boot = stageBoot;

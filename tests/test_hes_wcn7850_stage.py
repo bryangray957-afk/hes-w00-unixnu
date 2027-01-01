@@ -58,7 +58,7 @@ HARNESS = r"""
 #include <assert.h>
 #include "HesWcn7850Stage.cpp"
 #include "HesWcn7850Wire.h"
-static unsigned mode, shutdowns, callbacks;
+static unsigned mode, shutdowns, callbacks, ownerReleases;
 static uint8_t elf[88], m3[16], bdf[2];
 static uint8_t btPatch[244], btNvm[64];
 static bool btPatchAvailable=true, btNvmAvailable=true;
@@ -68,6 +68,8 @@ static uint32_t btStatus=1U<<12, btM=0x11, btS=0x11, btTxFifo, btRxFifo;
 static uint8_t btTx[4+255], btRx[32];
 static size_t btTxLen, btTxPos, btRxLen, btRxPos;
 static bool btSeOff;
+static void owner_release(void *,const hes_wcn_qmi_mem_grant *) { ++ownerReleases; }
+static const hes_wcn_qmi_mem_owner mem_owner={nullptr,nullptr,owner_release};
 extern "C" int baldur_addon_fw_get_cached(const char *name,const uint8_t **p,uint32_t *n) {
   if(!strcmp(name,"amss.bin")) { *p=elf; *n=sizeof(elf); return 0; }
   if(!strcmp(name,"m3.bin")) { *p=m3; *n=sizeof(m3); return 0; }
@@ -224,7 +226,7 @@ static bool transition(void *,enum hes_wcn_mhi_state state,uint32_t *status) {
 }
 static bool db(void *,hes_wcn_ring_id,uint64_t) { ++callbacks; return false; }
 static bool prod(void *,hes_wcn_ring_id,uint64_t *) { ++callbacks; return false; }
-static bool shutdown(void *) { ++shutdowns; return mode!=3 && mode!=4 && mode!=11; }
+static bool shutdown(void *) { ++shutdowns; return mode!=3 && mode!=4 && mode!=11 && mode!=31; }
 int main(int argc,char **argv) {
   assert(argc==2); mode=(unsigned)atoi(argv[1]); hostFailPrepare=mode==6;
   hostFailTableAlloc=mode==12; hostFailTablePrepare=mode==13;
@@ -238,7 +240,7 @@ int main(int argc,char **argv) {
   if(mode==17) { o.msi_target=0x08000000; assert(!hes_wcn_stage_bind(&o)); o.msi_target=HES_WCN_MSI_TARGET; }
   if(mode==21) { o.msi_target=0x17050000; assert(!hes_wcn_stage_bind(&o)); o.msi_target=HES_WCN_MSI_TARGET; }
   if(mode==16) o.msi_target=0;
-  if(mode>=22) {
+  if(mode>=22 && mode<=28) {
     o.se5_root_hz=48000000ULL;
     if(mode==23) btNvmAvailable=false;
     if(mode==24) btPatchAvailable=false;
@@ -249,7 +251,7 @@ int main(int argc,char **argv) {
   }
   assert(hes_wcn_stage_bind(&o)); assert(!hes_wcn_stage_bind(&o));
   if(mode==18) o.msi_target=0; /* Caller cannot change the copied grant. */
-  if(mode>=22) {
+  if(mode>=22 && mode<=28) {
     if(mode==22) {
       const hes_wcn_bt_stage *bt=hes_wcn_staged_hmtbtfw20();
       assert(bt==&gCtx.bt && bt && gCtx.btReady);
@@ -313,8 +315,17 @@ int main(int argc,char **argv) {
   assert(s->ipcr.tx==static_cast<uint8_t *>(gCtx.arena->getBytesNoCopy())+s->dma_layout.region[HES_DMA_TX_BUFFER].offset);
   if(mode==19) gCtx.mapping.msi_phys=0;
   if(mode==20) gCtx.mapping.msi_iova+=4096;
-  bool claimed=s->claim(s->ipcr.ctx);
-  assert(claimed==(mode==1 || mode==4 || (mode>=7 && mode<=9) || mode==17 || mode==18 || mode==21));
+  if(mode==29) {
+    s->runtime.qmi.config.mem_owner=&mem_owner;
+    s->runtime.qmi.mem_count=1;
+    s->runtime.qmi.mem[0]={0x9a000000ULL,4096,1};
+    s->runtime.qmi.mem_size[0]=4096;
+    s->runtime.qmi.mem_requested=true; s->runtime.qmi.mem_acknowledged=true;
+    s->runtime.qmi.phase=HES_WLFW_DONE;
+    s->runtime.qmi.fw_ready=true; s->runtime.qmi.fw_mem_ready=true;
+  }
+  bool claimed=mode==29 ? false : s->claim(s->ipcr.ctx);
+  assert(claimed==(mode==1 || mode==4 || (mode>=7 && mode<=9) || mode==17 || mode==18 || mode==21 || mode==30 || mode==31));
   if(claimed) {
     assert(!hes_wcn_staged_kiwi_v2());
     if(mode>=7 && mode<=9) {
@@ -324,15 +335,42 @@ int main(int argc,char **argv) {
       assert(callbacks==(mode==7 ? 1U : mode==8 ? 2U : 4U));
       if(mode==9) assert(s->transport.failed);
     }
+    if(mode==30 || mode==31) {
+      s->runtime.qmi.config.mem_owner=&mem_owner;
+      s->runtime.qmi.mem_count=1;
+      s->runtime.qmi.mem[0]={0x9a000000ULL,4096,1};
+      s->runtime.qmi.mem_size[0]=4096;
+      s->runtime.qmi.mem_requested=true; s->runtime.qmi.mem_acknowledged=true;
+      s->runtime.qmi.phase=HES_WLFW_DONE;
+      s->runtime.qmi.fw_ready=true; s->runtime.qmi.fw_mem_ready=true;
+    }
     s->finish(s->ipcr.ctx,false);
+    if(mode==30) {
+      assert(gCtx.claimed==false && !gCtx.quarantined);
+      assert(ownerReleases==1 && hes_wcn_qmi_fresh(&s->runtime.qmi));
+      assert(s->runtime.qmi.phase==HES_WLFW_UNINIT && !s->runtime.qmi.fw_ready);
+    }
+    if(mode==31) {
+      assert(gCtx.claimed && gCtx.quarantined && ownerReleases==0);
+      assert(s->runtime.qmi.mem_count==1 && s->runtime.qmi.phase==HES_WLFW_DONE &&
+             s->runtime.qmi.fw_ready && s->runtime.qmi.fw_mem_ready);
+    }
   }
-  if(mode==3 || mode==4 || mode==11) {
-    assert(gCtx.claimed && gCtx.quarantined && shutdowns==1);
+  if(mode==3 || mode==4 || mode==11 || mode==29 || mode==31) {
+    if(mode==29) assert(!gCtx.claimed && !gCtx.quarantined && shutdowns==0);
+    else assert(gCtx.claimed && gCtx.quarantined && shutdowns==1);
     auto *retained=gCtx.arena; auto *tables=gCtx.tables; resetWifiStageLocked();
+    assert(gCtx.quarantined);
     assert(gCtx.arena==retained && gCtx.tables==tables && hostAlive==2 && !hostReleased);
     assert(!hes_wcn_staged_kiwi_v2() && !hes_wcn_stage_bind(&o));
     uint64_t p=0; assert(!stageDoorbell(&gCtx,HES_RING_TX,0));
     assert(!stageProducer(&gCtx,HES_RING_DATA_EVENT,&p) && !callbacks);
+    if(mode==29 || mode==31) {
+      assert(s->runtime.qmi.mem_count==1 && ownerReleases==0);
+      assert(!hes_wcn_qmi_retire_memory(&s->runtime.qmi,false) && ownerReleases==0);
+      assert(hes_wcn_qmi_retire_memory(&s->runtime.qmi,true) && ownerReleases==1);
+      assert(hes_wcn_qmi_fresh(&s->runtime.qmi));
+    }
   } else {
     assert(!gCtx.claimed && !gCtx.quarantined); resetWifiStageLocked();
     assert(!hostAlive && hostReleased==2 && hostComplete==2);
@@ -406,6 +444,12 @@ for number, label in enumerate((
         'staged_bt_sleep_nvm_rejected', 'staged_bt_unsupported_mode_rejected',
         'staged_bt_missing_callbacks_rejected',
         'staged_bt_missing_se5_root_rejected'), start=22):
+    setattr(StageLifetime, 'test_' + label, stage_case(number))
+
+
+for number, label in enumerate((
+        'live_qmi_reset_quarantines', 'finish_retires_after_shutdown',
+        'failed_shutdown_retains_qmi_grants'), start=29):
     setattr(StageLifetime, 'test_' + label, stage_case(number))
 
 

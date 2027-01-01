@@ -1,10 +1,25 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 #include "HesFanTrialProto.h"
 
+const struct hes_fan_trial_profile *hes_fan_trial_profile_for_pct(uint32_t pct)
+{
+	static const struct hes_fan_trial_profile low = { HES_FAN_TRIAL_PCT, HES_FAN_TRIAL_COUNT,
+	    HES_FAN_TRIAL_RUN_MS, HES_FAN_TRIAL_BACKUP_MS };
+	/* Six-bit PWM saturates at 63; 64 would overflow the hardware field. */
+	static const struct hes_fan_trial_profile full = { 100U, 63U, 3000U, 5000U };
+	return pct == low.pct ? &low : (pct == full.pct ? &full : 0);
+}
+
 bool hes_fan_trial_begin(struct hes_fan_trial_gate *gate, uint64_t now_ms)
 {
-	if (!gate || gate->used || gate->closed) return false;
+	return hes_fan_trial_begin_for_pct(gate, now_ms, HES_FAN_TRIAL_PCT);
+}
+
+bool hes_fan_trial_begin_for_pct(struct hes_fan_trial_gate *gate, uint64_t now_ms, uint32_t pct)
+{
+	if (!gate || gate->used || gate->closed || !hes_fan_trial_profile_for_pct(pct)) return false;
 	gate->started_ms = now_ms;
+	gate->pct = pct;
 	gate->used = true;
 	return true;
 }
@@ -37,10 +52,11 @@ bool hes_fan_trial_write_allowed(struct hes_fan_trial_gate *gate, uint64_t now_m
 		return false;
 	/* Expiry and clock regression latch closed even if a later clock sample
 	 * would appear valid. Only the independently checked stop writes remain. */
-	if (hes_fan_trial_due(gate, now_ms, HES_FAN_TRIAL_RUN_MS)) gate->closed = true;
+	const struct hes_fan_trial_profile *profile = hes_fan_trial_profile_for_pct(gate->pct);
+	if (!profile || hes_fan_trial_due(gate, now_ms, profile->run_ms)) gate->closed = true;
 	if (bytes == 1U && value <= 0xFFU && stop_write(block, reg, value)) return true;
 	if (gate->closed) return false;
-	if (bytes == 2U) return block == HES_FAN_HW_PWM && reg == 0x44U && value == HES_FAN_TRIAL_COUNT;
+	if (bytes == 2U) return block == HES_FAN_HW_PWM && reg == 0x44U && value == profile->count;
 	if (bytes != 1U || value > 0xFFU) return false;
 	if (block == HES_FAN_HW_PWM)
 		return (reg == 0x41U && value == 3U) || (reg == 0x42U && value == 0x22U) ||

@@ -15,12 +15,19 @@ extern "C" {
 #define HES_FAN_TRIAL_COUNT       19U
 #define HES_FAN_TRIAL_RUN_MS      5000U
 #define HES_FAN_TRIAL_BACKUP_MS   7000U
+struct hes_fan_trial_profile {
+	uint32_t pct, count, run_ms, backup_ms;
+};
+/* Only these two fixed profiles exist; arbitrary duty/time overrides do not. */
+const struct hes_fan_trial_profile *hes_fan_trial_profile_for_pct(uint32_t pct);
 struct hes_fan_trial_gate {
 	uint64_t started_ms;
+	uint32_t pct;
 	bool used;
 	bool closed;
 };
 bool hes_fan_trial_begin(struct hes_fan_trial_gate *gate, uint64_t now_ms);
+bool hes_fan_trial_begin_for_pct(struct hes_fan_trial_gate *gate, uint64_t now_ms, uint32_t pct);
 void hes_fan_trial_close(struct hes_fan_trial_gate *gate);
 bool hes_fan_trial_due(const struct hes_fan_trial_gate *gate, uint64_t now_ms, uint32_t delay_ms);
 bool hes_fan_trial_write_allowed(struct hes_fan_trial_gate *gate, uint64_t now_ms,

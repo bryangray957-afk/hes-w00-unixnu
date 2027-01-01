@@ -101,7 +101,7 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(args['hes-batt-oem'], '1')
         self.assertEqual(args['hes-batt-ocv'], '1')
         self.assertLessEqual(len(entry['args'].encode('ascii')), 1023)
-        for profile in (PACK.daily_check_args, PACK.fan_trial_args):
+        for profile in (PACK.daily_check_args, PACK.fan_trial_args, PACK.fan_full_trial_args):
             args = profile('hes-batt-oem=1').split()
             self.assertIn('hes-batt-oem=0', args)
 
@@ -171,11 +171,34 @@ class MenuTests(unittest.TestCase):
             self.assertEqual(values[key], '0')
         self.assertIn('data-persist=0', result)
         self.assertIn('custom=retained', result)
+        full = PACK.fan_full_trial_args(source).split()
+        self.assertEqual(full, ['hes-fan-test-pct=100' if t == 'hes-fan-test-pct=30' else t for t in result])
+
+    def test_full_fan_trial_requires_separate_opt_in(self):
+        baseline = generate_menu('--stage4c', '--fan-trial', '--daily-check')
+        self.assertNotIn('xnu-f4', [e['id'] for e in baseline['entry']])
+        menu = generate_menu('--stage4c', '--fan-trial', '--fan-full-trial', '--daily-check',
+                             '--default-entry', 'xnu-f4')
+        full = next(e for e in menu['entry'] if e['id'] == 'xnu-f4')
+        low = next(e for e in menu['entry'] if e['id'] == 'xnu-f3')
+        self.assertEqual([e for e in menu['entry'] if e is not full], baseline['entry'])
+        self.assertEqual(menu['boot']['default'], 'xnu-f4')
+        self.assertIn('hes-fan-test-pct=30', low['args'].split())
+        self.assertIn('hes-fan-test-pct=100', full['args'].split())
+        self.assertEqual(full['args'].split(),
+                         ['hes-fan-test-pct=100' if t == 'hes-fan-test-pct=30' else t for t in low['args'].split()])
+        self.assertLessEqual(len(full['args'].encode('ascii')), 1023)
+        with self.assertRaisesRegex(SystemExit, '> 1023'):
+            generate_menu('--stage4c', '--fan-full-trial', '--extra-args', 'extra=' + 'x' * 60)
 
     def test_fan_trial_requirements_before_build(self):
         for options in (['--kernel', 'missing', '--fan-trial'],
                         ['--adt-only', '--stage4c', '--fan-trial'],
-                        ['--kernel', 'missing', '--stage4c', '--default-entry', 'xnu-f3']):
+                        ['--kernel', 'missing', '--stage4c', '--default-entry', 'xnu-f3'],
+                        ['--kernel', 'missing', '--fan-full-trial'],
+                        ['--adt-only', '--stage4c', '--fan-full-trial'],
+                        ['--kernel', 'missing', '--stage4c', '--default-entry', 'xnu-f4'],
+                        ['--kernel', 'missing', '--stage4c', '--fan-trial', '--default-entry', 'xnu-f4']):
             with self.subTest(options=options), patch.object(sys, 'argv', ['pack', *options]), \
                     patch.object(PACK, 'compile_dtb') as compile_dtb:
                 with self.assertRaises(SystemExit):

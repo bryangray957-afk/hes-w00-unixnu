@@ -1,0 +1,223 @@
+{
+  "recorded_local": "2027-01-01T22:19:38+08:00",
+  "kernel_commit": "b6e08aebb396ae255df516310fd084a545eccbb9",
+  "efi_sha256": "b0e711f192a796a5738355d70a46d099d88ed8ce7e396c786c47db8fbbfb4248",
+  "issued_local": "2027-01-01T22:09:06+08:00",
+  "user_authorization": "现在测风扇，工作已保存",
+  "user_readiness": "已回 MagicOS，数据线已连接",
+  "hardware_fan_trial": true,
+  "pwm_percent": 30,
+  "pulses_per_revolution_assumed": 2,
+  "fg_samples": [
+    {
+      "valid": 1,
+      "edges": 0,
+      "samples": 641,
+      "elapsed_ms": 200,
+      "rpm": 0
+    },
+    {
+      "valid": 1,
+      "edges": 0,
+      "samples": 642,
+      "elapsed_ms": 200,
+      "rpm": 0
+    },
+    {
+      "valid": 1,
+      "edges": 0,
+      "samples": 643,
+      "elapsed_ms": 200,
+      "rpm": 0
+    },
+    {
+      "valid": 1,
+      "edges": 8,
+      "samples": 644,
+      "elapsed_ms": 200,
+      "rpm": 1200
+    },
+    {
+      "valid": 1,
+      "edges": 51,
+      "samples": 643,
+      "elapsed_ms": 200,
+      "rpm": 7650
+    },
+    {
+      "valid": 1,
+      "edges": 52,
+      "samples": 641,
+      "elapsed_ms": 200,
+      "rpm": 7800
+    },
+    {
+      "valid": 1,
+      "edges": 49,
+      "samples": 643,
+      "elapsed_ms": 200,
+      "rpm": 7350
+    },
+    {
+      "valid": 1,
+      "edges": 48,
+      "samples": 642,
+      "elapsed_ms": 200,
+      "rpm": 7200
+    },
+    {
+      "valid": 1,
+      "edges": 48,
+      "samples": 645,
+      "elapsed_ms": 200,
+      "rpm": 7200
+    },
+    {
+      "valid": 1,
+      "edges": 48,
+      "samples": 644,
+      "elapsed_ms": 200,
+      "rpm": 7200
+    },
+    {
+      "valid": 1,
+      "edges": 48,
+      "samples": 641,
+      "elapsed_ms": 200,
+      "rpm": 7200
+    },
+    {
+      "valid": 1,
+      "edges": 49,
+      "samples": 644,
+      "elapsed_ms": 200,
+      "rpm": 7350
+    },
+    {
+      "valid": 1,
+      "edges": 48,
+      "samples": 643,
+      "elapsed_ms": 200,
+      "rpm": 7200
+    },
+    {
+      "valid": 1,
+      "edges": 49,
+      "samples": 643,
+      "elapsed_ms": 200,
+      "rpm": 7350
+    },
+    {
+      "valid": 1,
+      "edges": 49,
+      "samples": 640,
+      "elapsed_ms": 200,
+      "rpm": 7350
+    },
+    {
+      "valid": 1,
+      "edges": 48,
+      "samples": 641,
+      "elapsed_ms": 200,
+      "rpm": 7200
+    }
+  ],
+  "fg_steady_rpm_range": [
+    7200,
+    7800
+  ],
+  "rpm_source": "FG edge estimate using configured PPR=2; not external tachometer",
+  "start_to_confirmed_stop_ms": 4808,
+  "stop_rc": 0,
+  "stop_verified_mask": 15,
+  "backup_stop_observed": false,
+  "capture_seconds": 125.036,
+  "telemetry": [
+    {
+      "capture_seconds": 7.785,
+      "message": "census=matched; automatic policy stays disconnected"
+    },
+    {
+      "capture_seconds": 68.049,
+      "message": "begin pct=30 window_ms=5000 backup_ms=7000"
+    },
+    {
+      "capture_seconds": 68.05,
+      "message": "apply rc=0 recovery=0 output=2"
+    },
+    {
+      "capture_seconds": 68.156,
+      "message": "FG valid=1 edges=0 samples=641 elapsed_ms=200 rpm=0"
+    },
+    {
+      "capture_seconds": 68.484,
+      "message": "FG valid=1 edges=0 samples=642 elapsed_ms=200 rpm=0"
+    },
+    {
+      "capture_seconds": 68.809,
+      "message": "FG valid=1 edges=0 samples=643 elapsed_ms=200 rpm=0"
+    },
+    {
+      "capture_seconds": 69.137,
+      "message": "FG valid=1 edges=8 samples=644 elapsed_ms=200 rpm=1200"
+    },
+    {
+      "capture_seconds": 69.357,
+      "message": "FG valid=1 edges=51 samples=643 elapsed_ms=200 rpm=7650"
+    },
+    {
+      "capture_seconds": 69.684,
+      "message": "FG valid=1 edges=52 samples=641 elapsed_ms=200 rpm=7800"
+    },
+    {
+      "capture_seconds": 70.012,
+      "message": "FG valid=1 edges=49 samples=643 elapsed_ms=200 rpm=7350"
+    },
+    {
+      "capture_seconds": 70.345,
+      "message": "FG valid=1 edges=48 samples=642 elapsed_ms=200 rpm=7200"
+    },
+    {
+      "capture_seconds": 70.558,
+      "message": "FG valid=1 edges=48 samples=645 elapsed_ms=200 rpm=7200"
+    },
+    {
+      "capture_seconds": 70.891,
+      "message": "FG valid=1 edges=48 samples=644 elapsed_ms=200 rpm=7200"
+    },
+    {
+      "capture_seconds": 71.218,
+      "message": "FG valid=1 edges=48 samples=641 elapsed_ms=200 rpm=7200"
+    },
+    {
+      "capture_seconds": 71.544,
+      "message": "FG valid=1 edges=49 samples=644 elapsed_ms=200 rpm=7350"
+    },
+    {
+      "capture_seconds": 71.763,
+      "message": "FG valid=1 edges=48 samples=643 elapsed_ms=200 rpm=7200"
+    },
+    {
+      "capture_seconds": 72.09,
+      "message": "FG valid=1 edges=49 samples=643 elapsed_ms=200 rpm=7350"
+    },
+    {
+      "capture_seconds": 72.423,
+      "message": "FG valid=1 edges=49 samples=640 elapsed_ms=200 rpm=7350"
+    },
+    {
+      "capture_seconds": 72.751,
+      "message": "FG valid=1 edges=48 samples=641 elapsed_ms=200 rpm=7200"
+    },
+    {
+      "capture_seconds": 72.857,
+      "message": "primary stop rc=0 verified=0xf output=1"
+    }
+  ],
+  "user_desktop_touch_motion_confirmation": "pending",
+  "latest_user_request": "试试风扇满速",
+  "full_speed_tested": false,
+  "automatic_thermal_control_tested": false,
+  "partition_writes": 0,
+  "scope": "One 30% transaction; no claim of long-term fan or system stability"
+}

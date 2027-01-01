@@ -159,6 +159,7 @@ FanHw fanHw;
 bool fanTrialCensusOK;
 IOLock *fanTrialLock;
 hes_fan_trial_gate fanTrialGate;
+const hes_fan_trial_profile *fanTrialProfile;
 uint32_t fanTrialWatchdogReady, fanTrialArmed, fanTrialDone;
 
 struct Window {
@@ -579,7 +580,7 @@ void fanTrialWatchdog(void *, wait_result_t)
 	while (!__atomic_load_n(&fanTrialArmed, __ATOMIC_ACQUIRE) &&
 	       !__atomic_load_n(&fanTrialDone, __ATOMIC_ACQUIRE)) IOSleep(10);
 	while (!__atomic_load_n(&fanTrialDone, __ATOMIC_ACQUIRE)) {
-		if (fanTrialDue(HES_FAN_TRIAL_BACKUP_MS)) {
+		if (fanTrialDue(fanTrialProfile->backup_ms)) {
 			(void)fanTrialStop("backup");
 			__atomic_store_n(&fanTrialDone, 1U, __ATOMIC_RELEASE);
 			break;
@@ -592,7 +593,8 @@ void fanTrialWatchdog(void *, wait_result_t)
 void runFanTrial()
 {
 	// Separate opt-in mode: no thermal curve, duty escalation, or auto-retry.
-	if (!fanTrialCensusOK || fanTestPct != HES_FAN_TRIAL_PCT || fanPpr != 2U ||
+	const hes_fan_trial_profile *profile = hes_fan_trial_profile_for_pct(fanTestPct);
+	if (!fanTrialCensusOK || !profile || fanPpr != 2U ||
 	    !baldur_spmi_write8 || !baldur_spmi_write16le || fan.thermal_fault ||
 	    baldur_cpu_temp_dc() >= 650 || baldur_cpu_temp_dc() < -400) {
 		printf("HES POWER: fan one-shot refused: census/arguments/temperature/transport\n");
@@ -600,6 +602,8 @@ void runFanTrial()
 	}
 	fanTrialLock = IOLockAlloc();
 	if (!fanTrialLock) return;
+	// Published before worker creation and never changed during the transaction.
+	fanTrialProfile = profile;
 	thread_t guard = THREAD_NULL;
 	if (kernel_thread_start(&fanTrialWatchdog, nullptr, &guard) != KERN_SUCCESS) {
 		printf("HES POWER: fan one-shot refused: backup worker unavailable\n");
@@ -611,7 +615,7 @@ void runFanTrial()
 		IOSleep(10);
 	IOLockLock(fanTrialLock);
 	const bool opened = __atomic_load_n(&fanTrialWatchdogReady, __ATOMIC_ACQUIRE) &&
-	    hes_fan_trial_begin(&fanTrialGate, nowMs());
+	    hes_fan_trial_begin_for_pct(&fanTrialGate, nowMs(), profile->pct);
 	IOLockUnlock(fanTrialLock);
 	if (!opened) {
 		__atomic_store_n(&fanTrialDone, 1U, __ATOMIC_RELEASE);
@@ -619,14 +623,15 @@ void runFanTrial()
 		return;
 	}
 	__atomic_store_n(&fanTrialArmed, 1U, __ATOMIC_RELEASE);
-	printf("HES POWER: fan one-shot begin pct=30 window_ms=5000 backup_ms=7000\n");
+	printf("HES POWER: fan one-shot begin pct=%u window_ms=%u backup_ms=%u\n",
+	       profile->pct, profile->run_ms, profile->backup_ms);
 	hes_fan_hw_state state = {};
 	int rc = hes_fan_hw_candidate_prepare(&fanTrialIo, &state);
-	if (rc == 0) rc = hes_fan_hw_candidate_apply(&fanTrialIo, &state, HES_FAN_TRIAL_PCT);
+	if (rc == 0) rc = hes_fan_hw_candidate_apply(&fanTrialIo, &state, profile->pct);
 	printf("HES POWER: fan one-shot apply rc=%d recovery=%d output=%u\n",
 	       rc, state.recovery_error, static_cast<unsigned>(state.output));
 	// Leave time for one 200-ms FG window and the 100-ms inter-sample sleep.
-	while (rc == 0 && !fanTrialDue(HES_FAN_TRIAL_RUN_MS - 300U)) {
+	while (rc == 0 && !fanTrialDue(profile->run_ms - 300U)) {
 		uint64_t endMs = 0U;
 		uint32_t elapsedMs = 0U, rpm = 0U;
 		unsigned samples = 0U;
@@ -641,7 +646,7 @@ void runFanTrial()
 		IOSleep(100);
 	}
 	if (fanTrialStop("primary")) __atomic_store_n(&fanTrialDone, 1U, __ATOMIC_RELEASE);
-	// A failed primary readback leaves the separate seven-second worker armed.
+	// A failed primary readback leaves the separate profile backup worker armed.
 }
 
 void battery(const hes_power_poll &poll)

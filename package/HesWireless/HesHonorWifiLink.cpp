@@ -9,6 +9,7 @@
 #include "HesHonorWifiFirmware.h"
 #include "HesWcn7850Hw.h"
 #include "../HesUsbHost/HesHonorMmio.h"
+#include "../HesTouch/HesAppsGcc.h"
 
 extern "C" int baldur_addon_fw_get_cached(const char *, const uint8_t **, uint32_t *);
 extern "C" bool hes_display_first_flip_seen(void);
@@ -82,6 +83,14 @@ bool write(void *, uint64_t pa, uint32_t value)
     if (!w || pa == HES_WCN_OBSERVED_EP_BASE + 0x224 ||
         (pa >= cfg && pa < cfg + 0x18 && pa != cfg + 4 &&
          pa != cfg + 0x10 && pa != cfg + 0x14)) return false;
+    // The sequencer's read occurred outside the shared clock owner. Pass
+    // only WLAN's requested bits; never replay its stale unowned bit values.
+    if (pa == HES_WCN_GCC_BASE + 0x52000)
+        return hes_apps_gcc_vote_or(0x52000, value & ((1u << 12) | (1u << 19) | (1u << 22)));
+    if (pa == HES_WCN_GCC_BASE + 0x52008)
+        return hes_apps_gcc_vote_or(0x52008, value & 0x7f);
+    if (pa == HES_WCN_GCC_BASE + 0x52018)
+        return hes_apps_gcc_vote_or(0x52018, value & (1u << 31));
     w->words[(pa - w->physical) / 4] = value;
     return true;
 }

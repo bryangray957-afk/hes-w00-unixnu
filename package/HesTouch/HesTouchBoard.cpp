@@ -32,6 +32,7 @@
 
 #include "HesQcomRpmh.h"
 #include "HesAppsRscProto.h"
+#include "HesAppsGcc.h"
 #include "HesTouchProto.h"
 #include "HesTouchTrack.h"
 
@@ -213,7 +214,7 @@ mapAll()
 bool
 clocksOn()
 {
-	update(gVote, kVoteReg, kVoteBits, kVoteBits);
+	if (!hes_apps_gcc_vote_or(0x52008, kVoteBits)) return false;
 	for (unsigned i = 0U; i < 500U; ++i) {
 		uint32_t state = rd(gRcg, kRcgRootOff);
 		for (uint32_t reg : kHaltRegs) {

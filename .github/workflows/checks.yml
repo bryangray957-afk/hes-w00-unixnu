@@ -183,6 +183,7 @@ jobs:
           g++ -std=c++17 $flags -Ipackage/HesWireless tests/test_hes_honor_wifi_link.cpp /tmp/hes-wifi-link.o /tmp/hes-wifi-link-fw.o -o /tmp/hes-wifi-link
           /tmp/hes-wifi-link
           python3 -m unittest discover -s tests -p 'test_hes_honor_wifi_link_runtime.py' -v
+          python3 -m unittest discover -s tests -p 'test_hes_apps_gcc.py' -v
 
       - name: bound optimized production wireless C stack frames
         working-directory: device

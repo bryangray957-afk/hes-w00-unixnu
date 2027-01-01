@@ -46,6 +46,10 @@ SID LUT programming, MSI, Bluetooth reset, host-SOL or network attachment.
 Both root and endpoint Bus Master remain disabled. Retained power and the
 link-only mode have no standby-power acceptance.
 
+The three shared AP clock vote words also use one retained GPU/touch/WLAN
+owner; see SHARED_GCC_VOTES_20270102.md. Disjoint bit fields are insufficient
+to make independent read-modify-write sequences safe.
+
 The active radio still needs exclusive SMMU stream/bank/ASID ownership,
 Ath12k platform callbacks, bounded engine MMIO, interrupt delivery and the
 production Ethernet/Wi-Fi ABI. Firmware transfer, scan, association, HCI and

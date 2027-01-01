@@ -71,6 +71,7 @@ extern "C" int baldur_addon_fw_get_cached(const char *name,const uint8_t **data,
 extern "C" bool hes_honor_wifi_qmp_valid(const uint8_t *p,size_t n){assert(p==qmp && n==4);return mode!=10;}
 extern "C" int hes_honor_wcn_power_get(unsigned radio){assert(!radio);++powerCalls;return 0;}
 extern "C" int hes_honor_pcie0_phy_power_get(){++powerCalls;return 0;}
+extern "C" bool hes_apps_gcc_vote_or(uint32_t off,uint32_t bits){assert(off>=0x52000 && off<=0x52018 && bits);return true;}
 extern "C" bool hes_honor_wifi_firmware_load(uint32_t sel,bool seen,hes_honor_wifi_cache_get,hes_honor_wifi_firmware *){
     assert(seen && sel==2);++pairCalls;return mode!=12;
 }

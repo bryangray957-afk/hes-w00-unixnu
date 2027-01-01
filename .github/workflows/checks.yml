@@ -184,13 +184,14 @@ jobs:
           /tmp/hes-wifi-link
           python3 -m unittest discover -s tests -p 'test_hes_honor_wifi_link_runtime.py' -v
           python3 -m unittest discover -s tests -p 'test_hes_apps_gcc.py' -v
+          python3 -m unittest discover -s tests -p 'test_hes_wcn_smmu_plan.py' -v
 
       - name: bound optimized production wireless C stack frames
         working-directory: device
         run: |
           set -euo pipefail
           mkdir -p /tmp/hes-wcn-stack
-          for unit in Proto Pcie BtUart BtFw Qmi Fw Transport StageProto Tables; do
+          for unit in Proto Pcie BtUart BtFw Qmi Fw Transport StageProto SmmuPlan Tables; do
             gcc -std=c11 -O2 -Wall -Wextra -Werror -fstack-usage -Wframe-larger-than=2048 \
               -Ipackage/HesWireless -c "package/HesWireless/HesWcn7850$unit.c" \
               -o "/tmp/hes-wcn-stack/$unit.o"

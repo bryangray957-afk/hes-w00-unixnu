@@ -43,7 +43,7 @@ struct State {
 struct World {
   unsigned tick=0, idleAt=0, txAt=0, rxAt=0, starts=0, unroutes=0, reads=0;
   unsigned moved=40, startedTick=0, writes=0, txEnabled=0, rxEnabled=0;
-  int rc=0; bool context=true, contextAfter=true, ours=true, loseOwner=false;
+  int rc=0; bool context=true, contextAfter=true, ours=true, loseOwner=false, allowUnroute=true;
 } world;
 uint32_t rd(volatile uint8_t *, uint32_t reg) {
   ++world.reads;
@@ -62,7 +62,10 @@ void wr(volatile uint8_t *,uint32_t reg,uint32_t value) {
 void IODelay(unsigned us) { world.tick+=us; }
 bool contextHealthy() { return world.starts ? world.contextAfter : world.context; }
 bool contextOurs() { return world.ours; }
-void unrouteStream() { ++world.unroutes; gDma.routed=false; }
+bool unrouteStream() {
+  if(!world.allowUnroute)return false;
+  ++world.unroutes;gDma.routed=false;return true;
+}
 void planSleep(unsigned) { gDma.sleepUntil=1; }
 int geni_spi_transfer(geni_spi *s,const uint8_t *,uint8_t *,size_t,int) {
   ++world.starts; world.startedTick=world.tick; s->last_rx_in=world.moved;
@@ -140,6 +143,11 @@ int main(int argc,char **argv) {
     world.moved=40; assert(transfer(40)==0 && gDma.faultStreak==0);
     assert(gDma.recovered==1 && !gDma.halted && gDma.drained); return 0;
   }
+  if(mode==30) {
+    world.allowUnroute=false;hes_touch_dma_stop();
+    assert(!gDma.ready && gDma.halted && gDma.routed && !world.unroutes);
+    assert(!strcmp(gDma.phase,"smmu-owner"));return 0;
+  }
   const int rc=transfer(40);
   if(mode==0 || mode==1 || mode==15) {
     assert(rc==0 && !gDma.halted && gDma.drained && gDma.transfers==1);
@@ -211,7 +219,7 @@ CASES = (
     'lost_context_after', 'lost_owner_after', 'not_ready', 'stop_not_ready',
     'stop_undrained', 'stop_foreign_context', 'stop_active_master', 'reset_at_deadline',
     'halted_buffer_immutable', 'read_write_success', 'undrained_buffer_immutable',
-    'reset_master_at_deadline', 'excess_rx', 'good_clears_fault_streak',
+    'reset_master_at_deadline', 'excess_rx', 'good_clears_fault_streak', 'stop_owner_refuses',
 )
 for index, name in enumerate(CASES):
     setattr(TouchDmaCompletion, 'test_' + name, case(index))

@@ -7,7 +7,8 @@
  * context bank is the lowest one nobody uses (the display and USB drivers search
  * from the top); anything ambiguous in the census refuses to start.
  *
- * All transfers come from the touch worker thread; there is no locking here.
+ * Transfers belong to the touch worker. Stream setup and removal share the
+ * Apps SMMU lock with storage, USB and wireless; DMA never holds that lock.
  *
  * QcomGeniSpi contract: the pinned UniXNU gitlink is
  * d73c35bae52f2404477c352239920ca5df8fba01. It returns after both DMA DONE
@@ -26,6 +27,7 @@
 #include <sys/errno.h>
 
 #include "HesTouchProto.h"
+#include "../BaldurMacos27Services/HesAppsSmmu.h"
 
 #if !__has_include("GeniSpi.h")
 #error "GeniSpi.h not found: initialise the UniXNU drivers/QcomGeniSpi submodule"
@@ -137,17 +139,28 @@ struct hes_touch_smmu_census gCensus; /* 1.5 KiB: too large for a kernel stack *
 inline uint32_t
 rd(volatile uint8_t *base, uint32_t off)
 {
-	const uint32_t v = *reinterpret_cast<volatile uint32_t *>(base + off);
+	uint32_t v;
+#if defined(__aarch64__)
+	const auto *p = base + off;
+	__asm__ volatile("ldr %w0, [%1]" : "=r"(v) : "r"(p) : "memory");
 	__asm__ volatile("dsb ld" ::: "memory");
+#else
+	v = *reinterpret_cast<volatile uint32_t *>(base + off);
+#endif
 	return v;
 }
 
 inline void
 wr(volatile uint8_t *base, uint32_t off, uint32_t v)
 {
-	__asm__ volatile("dsb st" ::: "memory");
-	*reinterpret_cast<volatile uint32_t *>(base + off) = v;
+#if defined(__aarch64__)
+	auto *p = base + off;
 	__asm__ volatile("dsb sy" ::: "memory");
+	__asm__ volatile("str %w0, [%1]" :: "r"(v), "r"(p) : "memory");
+	__asm__ volatile("dsb sy" ::: "memory");
+#else
+	*reinterpret_cast<volatile uint32_t *>(base + off) = v;
+#endif
 }
 
 void
@@ -257,7 +270,7 @@ contextHealthy()
 }
 
 void
-unrouteStream()
+unrouteStreamLocked()
 {
 	if (gDma.routed) {
 		if (gDma.plan.reuse_stream) {
@@ -272,9 +285,24 @@ unrouteStream()
 	(void)tlbInvalidate();
 }
 
+bool
+unrouteStream()
+{
+	HesAppsSmmuGuard owner;
+	// Recheck after acquiring the table lock; the caller's prior observation
+	// cannot authorize overwriting a route that changed while waiting.
+	if (!owner || !contextOurs())
+		return false;
+	unrouteStreamLocked();
+	return true;
+}
+
 int
 smmuStart()
 {
+	HesAppsSmmuGuard owner;
+	if (!owner)
+		return -EBUSY;
 	if (!gDma.smmu) {
 		IODeviceMemory *mem = IODeviceMemory::withRange(HES_TOUCH_SMMU_PA, HES_TOUCH_SMMU_SIZE);
 		gDma.smmuMap = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
@@ -348,7 +376,7 @@ smmuStart()
 	if (!synced || (rd(gDma.cb, kCbSctlr) & 1U) == 0U || rd(gDma.cb, kCbTtbr0Lo) != gDma.ttbr0 ||
 	    (rd(s, cba2rReg(bank)) & 1U) == 0U || ((rd(s, cbarReg(bank)) >> 16) & 3U) != 1U) {
 		printf("HES TOUCH: SMMU bank %u readback failed (sync=%d)\n", bank, synced ? 1 : 0);
-		unrouteStream();
+		unrouteStreamLocked();
 		return -EIO;
 	}
 
@@ -360,7 +388,7 @@ smmuStart()
 	gDma.smr = rd(s, smrReg(stream));
 	if ((gDma.smr & 0xFFFF7FFFU) != (0x80000000U | HES_TOUCH_SMMU_SID) || !contextHealthy()) {
 		printf("HES TOUCH: SMMU stream %u readback failed (smr=%08x fsr=%08x)\n", stream, gDma.smr, gDma.lastFsr);
-		unrouteStream();
+		unrouteStreamLocked();
 		return -EIO;
 	}
 	return 0;
@@ -548,7 +576,8 @@ hes_touch_dma_start(const struct hes_touch_dma_config *config)
 	if (rc != 0) {
 		gDma.phase = "engine";
 		if (engineIdle()) {
-			unrouteStream();
+			if (!unrouteStream())
+				gDma.halted = true;
 		}
 		return rc;
 	}
@@ -607,7 +636,11 @@ hes_touch_dma_stop(void)
 	gDma.ready = false;
 	/* Give the context back only when nothing can still be using it. */
 	if (gDma.drained && engineIdle() && contextOurs()) {
-		unrouteStream();
+		if (!unrouteStream()) {
+			gDma.halted = true;
+			gDma.phase = "smmu-owner";
+			return;
+		}
 		if (!gDma.halted) {
 			gDma.phase = "off";
 		}

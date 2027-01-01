@@ -128,7 +128,9 @@ jobs:
 
       - name: verify shared Apps SMMU lock
         working-directory: device
-        run: python3 -m unittest discover -s tests -p 'test_hes_apps_smmu.py' -v
+        run: |
+          python3 -m unittest discover -s tests -p 'test_hes_apps_smmu.py' -v
+          python3 -m unittest discover -s tests -p 'test_hes_touch_smmu_owner.py' -v
 
       - name: verify shared Apps RSC request lifetime and runtime
         working-directory: device

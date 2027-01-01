@@ -115,7 +115,7 @@ void spiWrite(void *,uint32_t off,uint32_t value) { wr(nullptr,off,value); }
 void spiDelay(void *,unsigned us) { IODelay(us); }
 bool contextHealthy() { return true; }
 bool contextOurs() { return true; }
-void unrouteStream() { ++world.unroutes; }
+bool unrouteStream() { ++world.unroutes; return true; }
 void planSleep(unsigned) { gDma.sleepUntil=1; }
 '''
 

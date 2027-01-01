@@ -380,7 +380,7 @@
   "new_efi_built": false,
   "opencode_latest_model": "opencode-go/deepseek-v4.1-flash#high",
   "complete_project_goals": "active",
-  "physical_tablet": "After verified MagicOS return and a separately authorized RAM boot, user confirmed #47 macOS desktop and initial touch normal; sustained test pending. #40 root cause remains undetermined.",
+  "physical_tablet": "On the separately authorized #47 RAM boot, the user first confirmed the macOS desktop and initial touch, then replied 正常 to the requested approximate five-minute touch/two display-cycle check. This is user-reported short-duration evidence only. #40 root cause remains undetermined; #48 has not been booted.",
   "pretest_return_check": {
     "checked_local": "2027-01-01T19:35:14+08:00",
     "user_report": "already_returned_to_magicos",
@@ -411,8 +411,19 @@
   "separate_build47_summary": {
     "desktop_verified": true,
     "touch_verified": true,
-    "long_term_touch_stability": "not_yet_verified; five-minute interaction check requested",
-    "current_system": "47_macos_desktop_user_confirmed"
+    "long_term_touch_stability": "not_yet_verified; user-reported short-duration touch/display check passed, not long-term evidence",
+    "current_system": "47_macos_desktop_user_confirmed",
+    "five_minute_check_passed": true,
+    "short_duration_check": {
+      "result": "passed_user_reported",
+      "approximate_duration_minutes": 5,
+      "display_off_on_cycles_reported": 2,
+      "touch_normal_throughout_user_reported": true,
+      "duration_and_cycle_count_source": "user response to the requested check; not independently timed or instrumented",
+      "long_term_stability_verified": false,
+      "true_sleep_tested": false
+    },
+    "latest_user_feedback": "正常"
   },
   "reference_review": "HONOR_WIN_PAD_REFERENCE_20270101.md"
 }

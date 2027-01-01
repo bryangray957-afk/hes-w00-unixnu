@@ -35,5 +35,16 @@
     "scratch-data.img": "5a9daa4c392cdac8ed466f3bb1408204211111c3a18e61238450237ea94d6fde"
   },
   "attended_retest_evidence": "DAILY_47_ATTENDED_20270101.json",
-  "initial_touch_user_confirmed": true
+  "initial_touch_user_confirmed": true,
+  "five_minute_check_passed": true,
+  "short_duration_check": {
+    "result": "passed_user_reported",
+    "approximate_duration_minutes": 5,
+    "display_off_on_cycles_reported": 2,
+    "touch_normal_throughout_user_reported": true,
+    "duration_and_cycle_count_source": "user response to the requested check; not independently timed or instrumented",
+    "long_term_stability_verified": false,
+    "true_sleep_tested": false
+  },
+  "long_term_touch_stability": "not_yet_verified; user-reported short-duration touch/display check passed, not long-term evidence"
 }

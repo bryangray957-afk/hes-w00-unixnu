@@ -41,9 +41,26 @@
   "touch_verified": true,
   "verification_source": "user_observation",
   "user_feedback": "已进桌面，触控正常",
-  "long_term_touch_stability": "not_yet_verified; five-minute interaction check requested",
+  "long_term_touch_stability": "not_yet_verified; user-reported short-duration touch/display check passed, not long-term evidence",
   "previous_build_40_fault_root_cause": "undetermined; no fault-time sysctl",
   "partition_writes": 0,
   "active_fan_trial": false,
-  "complete_project_goals": "active"
+  "complete_project_goals": "active",
+  "last_updated_local": "2027-01-01T20:03:38+08:00",
+  "followup_feedback": {
+    "recorded_local": "2027-01-01T20:03:38+08:00",
+    "user_reply": "正常",
+    "context": "Follow-up to the requested approximately five minutes of normal touch use and two power-button display off/on cycles.",
+    "verification_source": "user_observation"
+  },
+  "five_minute_check_passed": true,
+  "short_duration_check": {
+    "result": "passed_user_reported",
+    "approximate_duration_minutes": 5,
+    "display_off_on_cycles_reported": 2,
+    "touch_normal_throughout_user_reported": true,
+    "duration_and_cycle_count_source": "user response to the requested check; not independently timed or instrumented",
+    "long_term_stability_verified": false,
+    "true_sleep_tested": false
+  }
 }

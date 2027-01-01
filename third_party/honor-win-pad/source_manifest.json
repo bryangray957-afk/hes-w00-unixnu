@@ -56,7 +56,7 @@
     "tests/upstream_hes_usb_qmp.cpp": {
       "source_path": "hes/tests/usb-qmp.cpp",
       "source_sha256": "142184d323168aecdeb806ee86884e386e4df357278bf89edcb4849a5c1cf13a",
-      "imported_sha256": "abab7cb1c4434efbb170b8ba00963f12528215adac55f8ded773a40ec6a2b11b",
+      "imported_sha256": "a7855cceffb560be22ad51973977fa74abdb961967a0f997e0fba310b276dd71",
       "change": "Include path only; synthetic CI input is in a separate fixture."
     }
   },

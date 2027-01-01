@@ -111,6 +111,8 @@ jobs:
           /tmp/hes-honor-qmp
           g++ $flags tests/test_hes_honor_usb.cpp -o /tmp/hes-honor-usb
           /tmp/hes-honor-usb
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/test_hes_usb_tuning_cache.c package/HesUsbHost/HesHonorUsbCache.c -o /tmp/hes-honor-usb-cache
+          /tmp/hes-honor-usb-cache
 
       - name: verify RAM boot menus and joint acceptance profile
         working-directory: device

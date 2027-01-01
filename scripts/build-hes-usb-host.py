@@ -54,7 +54,6 @@ def main() -> None:
 
     c_rec = load_compile_record(tree, "osfmk/DEVELOPMENT/startup.o.json")
     cpp_rec = load_compile_record(tree, "iokit/DEVELOPMENT/IOPlatformExpert.cpo.json")
-    bsd_rec = load_compile_record(tree, "bsd/DEVELOPMENT/kern_exec.o.json")
     includes = [
         output,
         host_dir,
@@ -70,29 +69,17 @@ def main() -> None:
         host_dir / "HesUsbHostXhci.c",
         host_dir / "HesUsbHostApple.cpp",
         host_dir / "HesHonorUsb.cpp",
-        host_dir / "HesHonorUsbFile.c",
+        host_dir / "HesHonorUsbCache.c",
         host_dir / "HesUsbHostBoard.cpp",
     ]
 
     objects: list[Path] = []
     for path in sources:
         is_c = path.suffix == ".c"
-        rec = bsd_rec if path.name == "HesHonorUsbFile.c" else (c_rec if is_c else cpp_rec)
+        rec = c_rec if is_c else cpp_rec
         obj = output / (path.stem + ".o")
         extra = MMIO_FLAGS if path.stem in MMIO_SOURCES else []
         cmd = build_compile_cmd(rec, path, obj, includes, extra, c_only=is_c)
-        if path.name == "HesHonorUsbFile.c":
-            filtered = []
-            skip = False
-            for i, word in enumerate(cmd):
-                if skip:
-                    skip = False
-                    continue
-                if word == "-include" and i + 1 < len(cmd) and cmd[i + 1].endswith("owner-data-volume.h"):
-                    skip = True
-                    continue
-                filtered.append(word)
-            cmd = filtered
         (output / f"{path.stem}.command.json").write_text(json.dumps(cmd, indent=2) + "\n")
         res = subprocess.run(cmd, cwd=rec["directory"], text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

@@ -1,3 +1,7 @@
+<!-- BUILD51_CURRENT_BEGIN -->
+2027-01-01 当前覆盖：源码 b6e08ae 的检查 #117/#118、完整 #51、三份真实日志、归档/双 manifest/内核摘要及 40 个强定义全部核验。只在本机生成 #51 联合验收 EFI，默认 xnu-daily-check、1020 字节参数，风扇只读，真休眠禁用；未发送或启动。此次 BT 独立绑定和真实 FIFO UART 生命周期已编入内核，但没有实机 owner/下载/HCI 通过。Wi-Fi 仍缺实际资源接管、ITS/MSI、启动和 WMI/HTT 数据面，Stage.output 保持空。用户 #34 ZIP 是已核对历史快照，不回退覆盖新代码。参考 macOS 原生 cu.BLTH 路径已只读对照。全部 13 项目标 active；详见 BUILD_51_CI_20270101.md/json、BT_UART_LIFECYCLE_20270101.md/json、BT_NATIVE_REFERENCE_20270101.md。
+<!-- BUILD51_CURRENT_END -->
+
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
 
 <!-- STOCK_FW_20270101_BEGIN -->

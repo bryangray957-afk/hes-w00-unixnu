@@ -36,6 +36,15 @@
       "text": "98 一切正常",
       "macos_battery_percent": 98,
       "brief_stability": "pass"
+    },
+    {
+      "text": "屏幕突然无法触摸",
+      "late_touch_failure": true
+    },
+    {
+      "text": "仍在 macOS 桌面，键鼠能用，只有触控失灵",
+      "current_os": "macos",
+      "keyboard_mouse_alive": true
     }
   ],
   "preboot_magicos_battery": {
@@ -67,8 +76,11 @@
     "request": "Continue normal use for about two minutes without stress load.",
     "exact_observation_duration": "not_measured"
   },
-  "brief_stability": "pass_user_reported",
+  "brief_stability": "initial_short_interval_normal_later_touch_failure",
   "battery_live_update_result": "inconclusive_unchanged_98_percent",
-  "attended_input_display_acceptance": "complete",
-  "return_to_magicos": "requested_awaiting_user"
+  "attended_input_display_acceptance": "blocked_late_touch_failure",
+  "return_to_magicos": "paused_preserve_fault_state",
+  "current_touch_state": "unresponsive",
+  "keyboard_mouse_current_state": "working",
+  "current_issue": "DAILY_40_TOUCH_FAULT_20270101.json"
 }

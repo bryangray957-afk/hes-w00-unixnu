@@ -113,16 +113,33 @@ class Tables {
     }
     // All mappings are serialized by the domain owner. Check
     // the entire list first so an unavailable slice has no PTEs to unwind.
-    bool mapCoherentPages(uint64_t bus, const uint64_t *list, unsigned n) {
+    bool mapCoherentPages(uint64_t bus, const uint64_t *list, unsigned n, uint16_t *work=nullptr) {
         if (!list || !n || n > 512 || !range(bus, size_t(n)*4096) || !path(bus) ||
             !path(bus+(n-1)*4096))return false;
+        // One scratch index per large read, never on the kernel stack.
+        // At most half full. Collisions compare the complete page address.
+        // Small requests use the existing 64-bit bitmap without a clear.
+        if(n<=32)work=nullptr;
+        if(work){
+            if(n>256)return false;
+            __builtin_memset(work,0,512*sizeof(*work));
+        }
+        auto findPage=[&](uint64_t pa){
+            unsigned i=unsigned(((pa>>12)*2654435761u)>>23)&511;
+            while(work[i] && list[work[i]-1]!=pa)i=(i+1)&511;
+            return i;
+        };
         uint64_t candidates=0;
         auto bit=[](uint64_t pa){return 1ull<<(((pa>>12)^(pa>>19))&63);};
         for(unsigned j=0;j<n;j++){
             uint64_t pa=list[j];
             if(!pa || (pa&4095) || pa>limit || leaf(bus+j*4096))return false;
             if(tableAddress(pa))return false;
-            if(candidates&bit(pa))
+            if(work){
+                unsigned slot=findPage(pa);
+                if(work[slot])return false;
+                work[slot]=uint16_t(j+1);
+            }else if(candidates&bit(pa))
                 for(unsigned i=0;i<j;i++)if(list[i]==pa)return false;
             candidates|=bit(pa);
         }
@@ -136,7 +153,10 @@ class Tables {
                 size_t off=(group*32u+__builtin_ctz(pages))*4096u;
                 uint64_t pte=leaf(base+off);
                 if(!pte || !(candidates&bit(pte)))continue;
-                for(unsigned j=0;j<n;j++)if((pte&limit&~4095ull)==list[j])return false;
+                auto pa=pte&limit&~4095ull;
+                if(work){
+                    if(work[findPage(pa)])return false;
+                }else for(unsigned j=0;j<n;j++)if(pa==list[j])return false;
             }
         }
         for(unsigned j=0;j<n;j++){

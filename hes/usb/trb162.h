@@ -9,10 +9,21 @@ public:
     struct alignas(4096) Page {
         volatile uint32_t lo,hi,size,ctrl;
         uint8_t pad[48];
+#ifdef HES_USB_DUAL_ROLE
+        volatile uint8_t bytes[512];
+#ifdef HES_USB_BULK
+        struct alignas(64) BulkTrb {volatile uint32_t lo,hi,size,ctrl;} bulk[2];
+        static_assert(sizeof(BulkTrb)==64);
+#endif
+#else
         volatile uint8_t bytes[96];
+#endif
     };
     static_assert(sizeof(Page)==4096 && __builtin_offsetof(Page,bytes)==64);
     static constexpr uint32_t bus=0xa0001000;
+#ifdef HES_USB_BULK
+    static_assert(__builtin_offsetof(Page,bulk)==576);
+#endif
 private:
     Ep161 ep;
     Page *active=nullptr;
@@ -24,24 +35,35 @@ public:
                             badStatus, residual, badPhase, pendingLimit };
     Fault fault=clean;
     unsigned superseded=0,consecutive=0;
+    void restartSetup(Control160 &ctrl){ep.cancel(ctrl);}
     Trb162()=default;
     explicit Trb162(bool stream):streaming(stream){}
     Trb162(const Trb162&)=delete;
     Ep161::Phase phase()const{return ep.phase;}
+    bool waitingSetup()const{
+        return streaming && !failed && !draining && !consecutive && active &&
+               !endpoint && ep.phase==Ep161::setup && expected==8 &&
+               __atomic_load_n(&active->ctrl,__ATOMIC_ACQUIRE)==(flags|1u);
+    }
     bool arm(Page &p,unsigned physicalEp){
         if(active || failed || (p.ctrl&1))return false;
         unsigned kind=0,n=0,dir=0;
         switch(ep.phase){
         case Ep161::setup:kind=2;n=8;break;
         case Ep161::dataIn:kind=5;n=ep.response().size;dir=1;break;
+#ifdef HES_USB_DUAL_ROLE
+        case Ep161::dataOut:kind=5;n=512;break;
+        case Ep161::statusAfterOut:kind=4;dir=1;break;
+#endif
         case Ep161::statusIn:kind=3;dir=1;break;
         case Ep161::statusOut:kind=4;break;
         default:return false;
         }
-        if(physicalEp!=dir || n>sizeof(p.bytes))return false;
+        if(physicalEp!=dir || n>sizeof(p.bytes) || (dir && n>sizeof(ep.response().bytes)))return false;
         // DWC3 EP0 uses ISP_IMI with IOC and LST on single control TRBs.
         active=&p;endpoint=dir;expected=n;flags=(kind<<4)|(streaming?0xc02:0x802);
-        for(unsigned i=0;i<sizeof(p.bytes);++i)
+        const unsigned clear=ep.phase==Ep161::dataOut?unsigned(sizeof p.bytes):96u;
+        for(unsigned i=0;i<clear;++i)
             p.bytes[i]=(dir && i<n)?ep.response().bytes[i]:0;
         p.lo=bus+64;p.hi=0;p.size=n;
         __atomic_store_n(&p.ctrl,flags|1,__ATOMIC_RELEASE);
@@ -72,7 +94,8 @@ public:
             return true;
         }
         if(size>>24)return fail(badStatus);
-        if(size)return fail(residual);
+        if(size && ep.phase!=Ep161::dataOut)return fail(residual);
+        if(size>expected)return fail(residual);
         active=nullptr;
         if(ep.phase==Ep161::setup){
             uint8_t s[8];
@@ -80,7 +103,7 @@ public:
             ep.begin(c,s,8,vid,pid,report);
             return true;
         }
-        if(!ep.finish(c,endpoint!=0,expected,done))return fail(badPhase);
+        if(!ep.finish(c,endpoint!=0,expected-size,done))return fail(badPhase);
         if(ep.phase==Ep161::setup)draining=false;
         if(done)consecutive=0;
         return true;

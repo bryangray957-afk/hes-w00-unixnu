@@ -5,6 +5,21 @@ report=runpy.run_path(str(Path(__file__).with_name('frame-report.py')))['report'
 def row(e, s):
     return f'{e} tick=1 #critical-82 MARK {s}\n'
 
+press='TAP flip=41 submit_us=12000 latch_us=4000'
+other='TAP flip=43 submit_us=3000 latch_us=1000'
+timing='\n'.join(report([row(1,press),row(1,press),row(1,other),row(2,other)]))
+one,two=timing.split('USB 2\n')
+assert '2 个样本，中位数 10.00 ms，最长 16.00 ms' in one
+assert '1 个样本，中位数 4.00 ms' in two
+assert '按下到提交中位数 7.50 ms，提交到锁存中位数 2.50 ms' in one
+assert '按下到提交中位数 3.00 ms，提交到锁存中位数 1.00 ms' in two
+assert one.count('翻帧 41，按下到提交 12000 µs，提交到锁存 4000 µs，合计 16000 µs')==1
+assert '无效的源帧关联记录' not in timing and '不能据此判定应用首窗时间' in timing
+conflicts='\n'.join(report(row(1,m) for m in (press,press+'0',press,'TAP flip=3 submit_us=1',
+    'TAP flip=4294967296 submit_us=1 latch_us=2','TAP flip=0 submit_us=0 latch_us=0')))
+assert '跳过 4 条' in conflicts and '中位数' not in conflicts
+print('Per-USB press, submit and latch timing, replay and conflicts OK')
+
 trio='\n'.join(report([row(1,'TRIO 129 s=010 grid=1440/1436/1440 mid=1024/768/1024 diff=0/0/0'),
                         row(2,'TRIO 65 s=232 grid=12/1440/12 mid=0/1024/0 diff=0/0/0'),
                         row(3,'TRIO 257 s=101 grid=0/0/0 mid=0/0/0 diff=0/2464/0')]))
@@ -258,7 +273,18 @@ assert 'FP16 原页零拷贝' in halfscan and '行距 11520' in halfscan and 'CP
 for msg in ('HALF 1 23fff 3010002','INPUT 1 2d00 1950000','RGBA16 1 0 123','RGBA16 0 2 1','RGBA16 1 2'):
     assert '原页零拷贝' not in '\n'.join(report([row(9,'DPU '+msg)]))
 print('DPU direct RGhA, converted FP16, BGRA and fallback decoding OK')
-for status,expected in enumerate(('匹配，未挂载','未识别','校验失败','种子不匹配','读取失败','区域占用情况未知','未就绪')):
+for msg,expected in (
+    ('MODE result=1 rw=1 pages=4194304 ms=114','恢复已有卷'),
+    ('MODE result=5 rw=0 pages=4194304 ms=2930','预留区有非零内容'),
+    ('MODE result=5 rw=1 pages=4194304 ms=0','记录无效'),
+    ('CHECK pages=4194433 ms=8390','4194433/4194433'),
+    ('ACTIVE direct=0 cache=0 stages=0 state=0','临时内存盘'),
+    ('ACTIVE direct=1 cache=1 stages=16 state=2','设备已接入 UFS'),
+    ('ACTIVE direct=1 cache=1 stages=16 state=5','记录无效'),
+    ('IO ok=1 k=2 n=4 pages=0 us=3 max=2','刷新 本次成功'),
+    ('IO ok=0 k=1 n=4 pages=11 us=9 max=7','写 本次失败')):
+    assert expected in '\n'.join(report([row(1,'DATA '+msg)])),msg
+for status,expected in enumerate(('匹配，挂载状态见 DATA ACTIVE','未识别','校验失败','种子不匹配','读取失败','区域占用情况未知','未就绪')):
     assert expected in '\n'.join(report([row(1,'STORE RO status='+str(status))]))
 for invalid in ('','7','00','0 trimmed'):
     assert '探测记录无效' in '\n'.join(report([row(1,'STORE RO status='+invalid)]))
@@ -278,9 +304,81 @@ checks=['GEN 32 epoch=66 gen=a sub=86 hw=86 sw=0 reset=0',
 joined=[row(1,s) for s in checks]
 summary='\n'.join(report(joined))
 assert '提交和完成序号均为 134' in summary and '送显前非黑 84/3317760' in summary
+async_rows=joined[:-1]+[row(1,checks[-1]+' polls=14 yield_us=1740')]
+assert '送显前非黑 84/3317760' in '\n'.join(report(async_rows))
 for old,new in [('reset=0','reset=1'),('fatal=0','fatal=3'),('hw=86','hw=85'),
                 ('ok=1','ok=0'),('lit=84','lit=85'),('PIX 32','PIX 31')]:
     assert '送显前非黑' not in '\n'.join(report([s.replace(old,new) for s in joined]))
 for bad in (joined+joined[:1],joined[:-1],joined[::-1],joined[:2]+[row(2,s) for s in checks[2:]]):
     assert '送显前非黑' not in '\n'.join(report(bad))
 print('GPU generation, IRQ, full-frame audit and matching DPU commit OK')
+
+# A late writer that did complete, another backing in slot 0, then the
+# first backing again. The DPU slot alone never identifies a surface.
+raw=[
+    'HOLD 95 1 c 2 9/0 8/0',
+    'FLOW 95 2 4 9/0 9/0 0 150c','TAP 95 2 8/0 9 13210 1 1216/0/0',
+    'FLOW 96 3 7 0/d a/d 0 1500','TAP 96 3 a/d d 20af 0 6/0/0',
+    'FLOW 97 2 5 b/0 b/d 0 1500','TAP 97 2 a/d d 13210 1 1216/0/0',
+]
+def joined_flow(lines):
+    return '\n'.join(report(row(8,line) for line in lines))
+joined=joined_flow(raw)
+hint='第 95–97 帧在已记录写入完成后仍出现明暗交替'
+assert hint in joined and '暂缓第 95 帧，Surface 2，初查就绪' in joined
+assert '第 96 帧 Surface 3，代次 7' in joined and '源摘要 000020af' in joined
+for old,new in [('0/d a/d','0/d a/c'),('TAP 96 3','TAP 96 2'),('6/0/0','6/0/1'),
+                ('d 0 1500','d 1 1500'),('6/0/0','1441/0/0'),('6/0/0','6/1025/0'),
+                ('6/0/0','6/0/2465'),('0 1500','0 1d00'),('6/0/0','6/0/'),
+                ('d 20af','d 123456789'),('FLOW 96','FLOW 4294967296')]:
+    damaged=joined_flow([m.replace(old,new) for m in raw])
+    assert hint not in damaged,(old,new,damaged)
+    if new=='0/d a/c':assert '读取时写入未完成' in damaged
+    if new=='0 1d00':assert '写入覆盖不完整' in damaged
+assert hint not in joined_flow(raw+raw[3:4])
+assert hint not in joined_flow(raw[:3]+list(reversed(raw[3:5]))+raw[5:])
+assert hint not in '\n'.join(report(row(9 if i==4 else 8,m) for i,m in enumerate(raw)))
+assert '已记录的写入完成' in joined_flow(['FLOW 2 a 1 fffffffd/0 1/0 0 1500','TAP 2 a 1/0 1 ab 0 0/0/0'])
+assert '读取时写入未完成' in joined_flow(['FLOW 2 a 1 1/0 fffffffd/0 0 1500','TAP 2 a 1/0 1 ab 0 0/0/0'])
+assert '写入覆盖不完整' in joined_flow(['FLOW 2 0 0 0/0 0/0 0 1000','TAP 2 0 0/0 0 ab 0 0/0/0'])
+rt='RT 96 3 1/d 4 40 2/0/0 fff 62 2d00 0/8ff059f'
+mix='MIX 96 3 1/d 780/780 1 4 8ff059f/8ff059f'
+before=raw[3:5]
+check='首个直接绘制前'
+assert check in joined_flow(before+[rt,mix])
+assert check not in '\n'.join(report([row(1,v) for v in before+[rt]]+[row(2,mix)]))
+for extra in ([rt],[mix],[mix,rt],[rt,rt,mix],[rt,mix,mix],[rt,mix[:-8]],
+              [rt.replace('1/d','1/a'),mix.replace('1/d','1/a')],[rt,mix.replace('1/d','0/d')],
+              [rt,mix.replace('96 3','96 1')],[rt.replace('96 3','96 1'),mix],
+              [rt.replace(' 40 ',' 2001 '),mix],[rt.replace(' fff ',' 0 '),mix],
+              [rt,mix.replace('780/780','788/780')],[rt.replace(' 2d00 ',' 2d01 '),mix]):
+    assert check not in joined_flow(before+extra),extra
+assert check not in joined_flow([rt,mix]+before)
+assert check not in joined_flow([before[0].replace('1500','1d00'),before[1],rt,mix])
+assert '混合 RB/SP ?/?' in joined_flow(before+['RT 96 3 1/d 4 40 2/0/0 f 62 2d00 0/8ff059f',
+                                               'MIX 96 3 1/d 0/0 0 0 0/0'])
+assert '未见直接绘制' in joined_flow(before+['RT 96 3 1/d 4 4 0/1/0 0 0 0 0/0'])
+for i,status in enumerate(['命令流超出采样范围','命令缓冲不可读','命令流解析不完整'],1):
+    assert status in joined_flow(before+[f'RT 96 3 1/d {i} 40 0/0/0 0 0 0 0/0'])
+print('Frame, binding, submit, completion and source digest correlation with wrap and loss OK')
+
+rate='\n'.join(report(row(7,'DPU '+s) for s in ('HOST 1f5 14000000 4','HERTZ 3c 1 78','RATE 78 0 0','RATEBACK 1 3c 0')))
+for token in ('DSI0 控制 0x1f5','初测 60','复测 120','合成目标 120 Hz','复测 60'):
+    assert token in rate,token
+def rate_report(*marks):
+    return '\n'.join(report(row(7,'DPU '+s) for s in marks))
+
+diag=rate_report('FIFOCFG 30006 0 0','IDLEWAIT 5 0 a')
+assert 'FIFO 控制 0x30006' in diag and '等待空闲 10 ms，主机状态 0x5 → 0x0' in diag
+ok=rate_report('DCSSEQ f f 0','RATECHECK 3c 78 78','RATE 78 0 0')
+assert '指令完成 15/15' in ok and '两轮均测得 120 Hz' in ok and '合成目标 120 Hz' in ok
+mixed=rate_report('RATECHECK 3c 78 3c','DCSSEQ d d 0','RATEBACK 1 3c f','RATE 3c 0 0')
+assert '两轮复测 120 / 60 Hz，两轮未同时确认' in mixed and '已测得 60 Hz' in mixed and '合成目标 60 Hz' in mixed
+partial=rate_report('DCSSEQ f 5 8','DCSSEQ d 0 8','RATEBACK 0 0 5','RATE 3c 0 0')
+assert '指令完成 5/15' in partial and '未确认恢复 60 Hz' in partial and '已测得' not in partial
+assert '未确认恢复' in rate_report('RATEBACK 1 78 f')
+assert '两轮复测 未知 / 120 Hz，两轮未同时确认' in rate_report('RATECHECK 3c 0 78')
+assert '两轮均测得' not in rate_report('RATE 78 0 0','RATECHECK 3c 78 99')
+assert '两轮均测得 165 Hz' in rate_report('RATECHECK 3c a5 a5')
+assert '两轮复测 165 / 120 Hz，两轮未同时确认' in rate_report('RATECHECK 3c a5 78')
+print('HD224 rate reporting: dual TE, partial sequences, rollback and missing evidence OK')

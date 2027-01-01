@@ -1,10 +1,12 @@
 """Exercise the actual patched BSD queue with overflow and a real DE replay."""
-import json,runpy,subprocess,tempfile
+import json,os,runpy,subprocess,tempfile
 from pathlib import Path
 root=Path(__file__).resolve().parents[2]
-src=next(root.glob('upstream/out/hes/*/*/tree/.cache/xnu-work/bsd/dev/arm/systemcalls.c')).read_text()
+source=os.getenv('HES_SYSTEMCALLS_SOURCE')
+src=(Path(source) if source else next(root.glob('upstream/out/hes/*/*/tree/.cache/xnu-work/bsd/dev/arm/systemcalls.c'))).read_text()
 start=src.index('struct hes_events {')
-queue=src[start:src.index('extern void hes_early_line',start)]
+end=src.index('\n}',src.index('\nhes_take(char *',start))+2
+queue=src[start:end]+'\n'
 main=r'''
 int main(void) {
     char buf[96];
@@ -43,13 +45,34 @@ int main(void) {
     int ordinary=0;
     while(hes_take(buf))if(!strncmp(buf,"OD DB ",6))ordinary++;
     assert(ordinary==68);
+    if(getenv("HES_ROOT_STAGE") && !strcmp(getenv("HES_ROOT_STAGE"),"1")){
+        for(unsigned i=0;i<13;++i){
+            hes_record("MARK METER2 q=7");
+            for(unsigned j=0;j<30;++j)hes_record("MARK C4");
+        }
+        hes_record("MARK ROOT READ n=512");
+        hes_record("MARK ROOT DMA 1 100 1 15 16");
+        hes_record("MARK DAILY POWER 80 11 -1 -1 4401 418 4716000 502000");
+        hes_record("MARK DPU DRAG x");
+        unsigned meters=0,roots=0,drags=0,burst=0,power=0;
+        for(unsigned id;(id=hes_take(buf))!=0;){
+            if(id>>28==1){
+                ++burst;assert(burst<=3);
+                meters+=!strncmp(buf,"MARK METER2 ",12);
+                roots+=!strncmp(buf,"MARK ROOT ",10);
+                drags+=!strncmp(buf,"MARK DPU DRAG ",14);
+                power+=!strncmp(buf,"MARK DAILY POWER ",17);
+            }else{assert((id>>28)==3);burst=0;}
+        }
+        assert(meters==13 && roots==2 && drags==1 && power==1);
+    }
     return 0;
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'test'
     subprocess.run(['xcrun','clang','-fsanitize=address,undefined','-x','c','-','-o',exe],
-        input='#include <assert.h>\n#include <stdbool.h>\n#include <string.h>\n'+queue+main,text=True,check=True)
+        input='#include <assert.h>\n#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n'+queue+main,text=True,check=True)
     subprocess.run([exe],check=True)
 print('Compiled queue overflow, priority order, contention and drain passed')
 de=root/'private/boot-log.SwzVBv/raw.jsonl'

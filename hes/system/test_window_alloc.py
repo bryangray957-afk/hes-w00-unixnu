@@ -7,6 +7,8 @@ free = src[src.index('    if(scratch_)IOFree'):src.index('    IOBlockStorageDevi
 fields = src[src.index('    unsigned char *tables_'):src.index('    bool online_')]
 mock = r'''
 #include <cassert>
+#include <cstring>
+#include "HesTableIndex.h"
 #include <cstdlib>
 #include <map>
 #include <atomic>
@@ -25,6 +27,7 @@ void *IOMalloc(size_t bytes){
     assert(p && live.emplace(p,bytes).second);
     return p;
 }
+void *IOMallocZero(size_t n){ auto p=IOMalloc(n); return p ? memset(p,0,n) : nullptr; }
 void IOFree(void *p,size_t n){
     std::lock_guard<std::mutex> lock(guard);
     assert(live.at(p)==n);
@@ -108,7 +111,7 @@ int main(){
 with tempfile.TemporaryDirectory() as d:
     exe = Path(d)/'window-alloc'
     for flags in ([],['-DHES_UFS_WIDE']):
-        subprocess.run(['xcrun','clang++',*flags,'-std=c++17','-fsanitize=address,undefined',
+        subprocess.run(['xcrun','clang++','-I',str(Path(__file__).resolve().parent),*flags,'-std=c++17','-fsanitize=address,undefined',
                     '-x','c++','-','-o',exe], text=True, check=True,
                    input=mock.replace('FIELDS',fields).replace('ALLOC',alloc).replace('~Window(){ RELEASE }','~Window(){ '+free+' }'))
         subprocess.run([exe],check=True)

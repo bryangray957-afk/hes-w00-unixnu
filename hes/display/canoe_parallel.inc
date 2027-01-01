@@ -13,15 +13,27 @@
             if(first==host->pool.slots)return host->pop(job);
             unsigned id=first;first=host->pool.slots;job=host->pool.job[id];return id;
         }
+#ifdef HES_UFS_DATA
+        void dataError(unsigned id,unsigned status){host->dataError(id,status);}
+#endif
         void ready(unsigned id){
             __atomic_sub_fetch(&host->live,1u,__ATOMIC_RELAXED);
             __atomic_add_fetch(&host->served[q],1u,__ATOMIC_RELAXED);
             host->ready(id);
         }
+#ifdef HES_BALDUR_DESKTOP
+        bool refused(unsigned id){
+            __atomic_sub_fetch(&host->live,1u,__ATOMIC_RELAXED);
+            return host->refused(id);
+        }
+#endif
         bool current(){
             return !__atomic_load_n(&host->stop,__ATOMIC_ACQUIRE) && canoeIO.current();
         }
         bool held(){return current() && !diskIO.load(hesGrPage+0x48);}
+#ifdef HES_PANEL
+        void observeRead(unsigned lba,unsigned pages){canoeIO.observeRead(lba,pages);}
+#endif
         unsigned rd(unsigned a){return canoeIO.rd(a);}
         unsigned snapshotRead(unsigned a){return canoeIO.snapshotRead(a);}
         void snapshotEnd(){canoeIO.snapshotEnd();}
@@ -35,7 +47,11 @@
             canoeIO.wr(a,v);
         }
         void syncData(unsigned off,unsigned len){canoeIO.syncData(off,len);}
-        void wait(unsigned attempt,bool poll){canoeIO.waitQueue(q,state.pos[q],attempt,poll);}
+        void wait(unsigned attempt,bool poll,unsigned busy=0){
+            (void)busy;
+            canoeIO.waitQueue(q,state.pos[q],attempt,poll,
+                              __atomic_load_n(&host->live,__ATOMIC_RELAXED));
+        }
         void execute(){
             uint64_t mpidr;
             __asm__ volatile("mrs %0, mpidr_el1":"=r"(mpidr));

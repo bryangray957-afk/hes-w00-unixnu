@@ -1,0 +1,41 @@
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -106,6 +106,9 @@
+ /* Cache set, daemon read, reads, exec records, SIGABRT records, nil assertions. */
+ unsigned hes_persona_snapshot[6];
+ unsigned hes_dock_snapshot[7];
++/* Last observed PID, PID changes, BSD returns and last BSD call number. */
++unsigned hes_ws_bsd[4];
++unsigned hes_watchdog_exits[2];
+ void hes_record(const char *);
+ unsigned hes_take(char *);
+ void
+@@ -432,6 +435,13 @@
+ 		}
+ 	}
+ 	if (!strcmp(child_name, "WindowServer")) {
++		/* Count this return path only. Mach traps and continuations are separate. */
++		unsigned old_pid = __atomic_exchange_n(&hes_ws_bsd[0], (unsigned)pid, __ATOMIC_RELAXED);
++		if (old_pid != (unsigned)pid) {
++			__atomic_fetch_add(&hes_ws_bsd[1], 1, __ATOMIC_RELAXED);
++		}
++		__atomic_fetch_add(&hes_ws_bsd[2], 1, __ATOMIC_RELAXED);
++		__atomic_store_n(&hes_ws_bsd[3], (unsigned)code, __ATOMIC_RELAXED);
+ 		if (code == SYS_mmap || code == SYS_fcntl || code == SYS_fcntl_nocancel || code == SYS_close || code == SYS_close_nocancel) {
+ 			unsigned fd = (unsigned)uthread->uu_arg[code == SYS_mmap ? 4 : 0];
+ 			unsigned key = (unsigned)pid;
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1774,6 +1774,12 @@
+ 			__atomic_store_n(&hes_ws_state, 2, __ATOMIC_RELEASE);
+ 		}
+ 	}
++	/* Count once before the lossy EXIT text queue. Keep other codes separate. */
++	if ((rv & 127) == SIGKILL && exit_reason && exit_reason->osr_namespace == OS_REASON_WATCHDOG) {
++		extern unsigned hes_watchdog_exits[2];
++		unsigned slot = exit_reason->osr_code == 0x3e9ULL ? 0 : 1;
++		__atomic_fetch_add(&hes_watchdog_exits[slot], 1, __ATOMIC_RELAXED);
++	}
+ 	if (proc_getpid(p) < 256 || (rv & 127)) {
+ 		extern void hes_record(const char *);
+ 		char line[96];

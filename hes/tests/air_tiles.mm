@@ -4,6 +4,8 @@
 #import <IOSurface/IOSurface.h>
 #include "air_to_nir/desktop_profiles.hpp"
 #include "pm4_a740/mesa_a740_regs.hpp"
+#include <algorithm>
+#include <string>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -15,6 +17,10 @@ extern "C" BOOL nm_v2_host_test_emit_last_batch_pm4(id<MTLDevice>, uint32_t *, u
 extern "C" uint32_t nm_v2_host_test_hes_cache_count(bool);
 extern "C" void nm_v2_host_test_hes_ci(const char *);
 extern "C" const uint32_t *hes_air_draw_state(id<MTLRenderPipelineState>,uint64_t,uint32_t);
+extern "C" unsigned hes_air_take_texture_event();
+#if HES_TEST_QUARTZ
+extern "C" bool hes_test_quartz_url(NSURL *);
+#endif
 
 static void require(bool ok, const char *what, NSError *err = nil) {
     if (ok) return;
@@ -115,6 +121,13 @@ static void runPass(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLRenderPipeli
         require(n <= words - i, "PM4 payload");
         if (type == 4) {
             const uint32_t addr = (header >> 8) & 0x3ffffu;
+            // Decode RB_CCU_CACHE_CNTL even when bundled with adjacent registers.
+            const uint32_t ccu = 0x88e5u - addr;
+            if (ccu < n) {
+                const auto v = pm4[i + ccu];
+                require(v == 0x0fccd14cu || v == 0xced00ff0u, "A840 CCU partition");
+                sync += v == 0x0fccd14cu ? 'G' : 'S';
+            }
             for (unsigned j = 0; j < 3; ++j) {
                 uint32_t pos = reg + 2*j + 1 - addr;
                 if (pos < n) dims[j] = pm4[i + pos];
@@ -128,6 +141,11 @@ static void runPass(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLRenderPipeli
                     case CACHE_INVALIDATE7: sync += 'I'; break;
                     case CCU_CLEAN_COLOR: sync += 'b'; break;
                     case CCU_INVALIDATE_COLOR: sync += 'x'; break;
+                    case CCU_CLEAN_DEPTH: sync += 'v'; break;
+                    case CCU_INVALIDATE_DEPTH: sync += 'z'; break;
+                    case CCU_RESOLVE_CLEAN: sync += 'r'; break;
+                    case CCU_RESOLVE: sync += 'R'; break;
+                    case CCU_END_RESOLVE_GROUP: sync += 'g'; break;
                 }
             }
             if (op == CP_WAIT_FOR_IDLE) sync += 'W';
@@ -150,6 +168,14 @@ static void runPass(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLRenderPipeli
     // Check each hazard between its producer and consumer. A matching
     // writeback at command-buffer close would be too late to save RT0.
     size_t drawPos = sync.find('D');
+    const bool tiled = getenv("HES_AIR_EXPECT_GMEM") && target.w == 1440 && target.h == 2304 &&
+                       target.format == MTLPixelFormatBGRA8Unorm;
+    require(sync.find('F') == std::string::npos, "no Gen7 flush on A840");
+    const auto prefix = sync.substr(0, drawPos);
+    require(std::count(sync.begin(), sync.end(), 'G') == (tiled ? 1 : 0),
+            "expected number of A840 GMEM entries");
+    if (tiled) require(prefix.ends_with("bvrMWxzWGRg"),
+                       "drain both CCUs and resolve cache before entering GMEM");
     for (unsigned pass = 0; pass < 2; ++pass) {
         const size_t computePos = sync.find('K', drawPos + 1);
         const size_t nextDraw = sync.find('D', computePos + 1);
@@ -157,10 +183,14 @@ static void runPass(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLRenderPipeli
                 "draw/compute boundaries");
         auto before = sync.substr(drawPos + 1, computePos - drawPos - 1);
         auto after = sync.substr(computePos + 1, nextDraw - computePos - 1);
-        if (before != "bxIMW" || after != "bCMWxIW")
+        // The first full-screen BGRA8 draw can be tiled. It resolves to memory
+        // and must drain and re-partition before the first compute. The next
+        // two draws resume in Sysmem. Check every boundary independently.
+        const auto expected = tiled && !pass ? "RgWbvrMWxzIWS" : "bvxzIMW";
+        if (before != expected || after != "bvCMWxzIWS")
             fprintf(stderr, "unexpected tile barriers %s\n", sync.c_str());
-        require(before == "bxIMW", "clean color before invalidating CCU and shader cache");
-        require(after == "bCMWxIW", "clean color and drain shader writes before resuming draws");
+        require(before == expected, "clean color and depth before invalidating CCU and shader cache");
+        require(after == "bvCMWxzIWS", "drain shader writes before resuming Sysmem draws");
         drawPos = nextDraw;
     }
     fprintf(stderr, "%s threads=%zux%zu grid=%ux%u words=%u\n", name.UTF8String,
@@ -242,11 +272,24 @@ static void checkConstants(id<MTLDevice> dev, id<MTLLibrary> library, const char
     fprintf(stderr,"specialized %u functions / %u profiles\n", functions, tuples);
     require(tuples == expected, "typed profiles");
 }
-static id<MTLRenderPipelineState> drawState(id<MTLDevice> dev, id<MTLLibrary> lib, MTLPixelFormat format) {
+enum class Composite { Opaque, Premultiplied, AlphaOnly, RGBOnly };
+static id<MTLRenderPipelineState> drawState(id<MTLDevice> dev, id<MTLLibrary> lib, MTLPixelFormat format,
+                                            Composite mode=Composite::Opaque) {
     auto pd = [MTLRenderPipelineDescriptor new];
     pd.vertexFunction = [lib newFunctionWithName:@"SimpleColorVertex"];
     pd.fragmentFunction = [lib newFunctionWithName:@"SimpleColorFragment"];
     pd.colorAttachments[0].pixelFormat = format;
+    auto color=pd.colorAttachments[0];
+    if (mode==Composite::Premultiplied || mode==Composite::RGBOnly) {
+        color.blendingEnabled=YES;
+        color.sourceRGBBlendFactor=MTLBlendFactorOne;
+        color.sourceAlphaBlendFactor=MTLBlendFactorOne;
+        color.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+        color.destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+    }
+    if (mode==Composite::AlphaOnly) color.writeMask=MTLColorWriteMaskAlpha;
+    if (mode==Composite::RGBOnly)
+        color.writeMask=MTLColorWriteMaskRed|MTLColorWriteMaskGreen|MTLColorWriteMaskBlue;
     NSError *error = nil;
     auto pso = [dev newRenderPipelineStateWithDescriptor:pd error:&error];
     require(pso != nil, "SkyLight draw PSO", error);
@@ -257,19 +300,29 @@ static id<MTLRenderPipelineState> drawState(id<MTLDevice> dev, id<MTLLibrary> li
 // command buffer. Check the actual register state at each draw. A successful
 // PSO or a valid final fence says nothing about the inherited clipping rect.
 static void checkDesktopChain(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLibrary> sky,
-                              MTLPixelFormat fmt, bool shared) {
+                              MTLPixelFormat fmt, bool shared, bool composite) {
     const bool mixed = fmt==MTLPixelFormatInvalid;
     const auto half = mixed ? MTLPixelFormatRGBA16Float : fmt;
     const auto bgra = mixed ? MTLPixelFormatBGRA8Unorm : fmt;
     const auto srgb = mixed ? MTLPixelFormatBGRA8Unorm_sRGB : fmt;
     const Target layers[] = {{bgra,768,640}, {half,1440,2304}, {srgb,432,36},
                              {bgra,1440,2304}, {half,791,133}, {srgb,1440,2304}};
-    auto draw = drawState(dev, sky, half);
-    auto drawBgra = mixed ? drawState(dev, sky, bgra) : draw;
-    auto drawSrgb = mixed ? drawState(dev, sky, srgb) : draw;
+    const Composite modes[]={Composite::AlphaOnly,Composite::Opaque,Composite::RGBOnly,
+                             Composite::Premultiplied,Composite::AlphaOnly,Composite::Opaque};
+    static_assert(std::size(layers)==std::size(modes));
+    id<MTLRenderPipelineState> pipelines[std::size(layers)]={};
+    for (unsigned i=0;i<std::size(layers);++i) {
+        // Reuse a PSO only when the format AND blend state match.
+        for (unsigned j=0;j<i;++j)
+            if (layers[i].format==layers[j].format && (!composite || modes[i]==modes[j]))
+                pipelines[i]=pipelines[j];
+        if (!pipelines[i]) pipelines[i]=drawState(dev, sky, layers[i].format,
+            composite ? modes[i] : Composite::Opaque);
+    }
     auto args = [dev newBufferWithLength:8192 options:MTLResourceStorageModeShared];
     auto cb = [q commandBuffer];
-    for (auto target : layers) {
+    for (unsigned layer=0;layer<std::size(layers);++layer) {
+        auto target=layers[layer];
         const uint32_t bpp = target.format==MTLPixelFormatRGBA16Float ? 8 : 4;
         id<MTLTexture> color = nil;
         if (shared) {
@@ -285,8 +338,18 @@ static void checkDesktopChain(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLi
                    width:target.w height:target.h mipmapped:NO];
             td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
             td.storageMode = MTLStorageModeShared;
+            hes_air_take_texture_event();
+            if (target.w==1440 && target.h==2304 && target.format==MTLPixelFormatBGRA8Unorm) {
+                require([dev newTextureWithDescriptor:td iosurface:surface plane:1]==nil,
+                        "reject plane outside BGRA surface");
+                require(hes_air_take_texture_event()==0x383c, "invalid IOSurface plane marker");
+            }
             color = [dev newTextureWithDescriptor:td iosurface:surface plane:0];
             require(color && color.iosurface==surface, "import desktop IOSurface");
+            const unsigned want=target.format==MTLPixelFormatBGRA8Unorm ? 0x5139 :
+                                target.format==MTLPixelFormatBGRA8Unorm_sRGB ? 0x5159 : 0x517b;
+            require(hes_air_take_texture_event()==(target.w==1440 && target.h==2304 ? want : 0),
+                    "direct import marker with actual surface and texture formats");
             CFRelease(surface);
         } else color = texture(dev,target);
         auto rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -295,7 +358,7 @@ static void checkDesktopChain(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLi
         rp.colorAttachments[0].storeAction = MTLStoreActionStore;
         auto enc = [cb renderCommandEncoderWithDescriptor:rp];
         require(enc != nil, "start desktop layer", cb.error);
-        [enc setRenderPipelineState:target.format==half ? draw : target.format==bgra ? drawBgra : drawSrgb];
+        [enc setRenderPipelineState:pipelines[layer]];
         [enc setVertexBuffer:args offset:0 atIndex:0];
         [enc setVertexBuffer:args offset:0 atIndex:1];
         [enc setFragmentBuffer:args offset:0 atIndex:0];
@@ -339,8 +402,7 @@ static void checkDesktopChain(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLi
                     const uint32_t ctl=p[j], len=ctl&0xffff;
                     if (!len || (ctl&0x3f060000) || !(ctl&0x400000)) continue;
                     require(draws<std::size(layers),"draw-state target");
-                    auto format=layers[draws].format;
-                    auto pipeline=format==half ? draw : format==bgra ? drawBgra : drawSrgb;
+                    auto pipeline=pipelines[draws];
                     uint64_t va=p[j+1]|(uint64_t(p[j+2])<<32);
                     auto state=hes_air_draw_state(pipeline,va,len);
                     require(state!=nullptr,"current draw-state slab and extent");
@@ -369,6 +431,17 @@ static void checkDesktopChain(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLi
                 previous=base;
                 uint32_t srgbBit=target.format==MTLPixelFormatBGRA8Unorm_sRGB;
                 require(regs[0x880f]==srgbBit && regs[0xa98a]==srgbBit,"A840 RB/SP sRGB");
+                const auto mode=composite ? modes[draws-1] : Composite::Opaque;
+                // A8xx RB_MRT_CONTROL and SP_MRT_BLEND_CNTL both gate writes.
+                // Metal orders its color mask bits in the opposite direction.
+                const unsigned mask=mode==Composite::AlphaOnly ? 8 : mode==Composite::RGBOnly ? 7 : 15;
+                const bool blend=mode==Composite::Premultiplied || mode==Composite::RGBOnly;
+                const auto need=(mask<<7)|(blend ? 3u : 0u);
+                require((regs[0x8820]&0x783)==need && (regs[0xaa04]&0x783)==need,
+                        "A840 matching RB/SP component and blend masks");
+                if (blend) require((regs[0x8821]&0x1fff1fff)==0x07010701,
+                                  "A840 premultiplied source-over factors");
+                require(regs[0xab05]!=~0u && (regs[0xab05]&0xfffffff),"A840 fragment program length");
             }
             i+=n;
         }
@@ -376,8 +449,8 @@ static void checkDesktopChain(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLi
     decode(decode,pm4.data(),words,false);
     require(getenv("NM_DISABLE_SDS") ? groups==0 : groups>0,"expected pipeline state path");
     require(draws==std::size(layers),"all desktop layer draws emitted");
-    fprintf(stderr,"A840 %s format=%zu: %u layer/desktop transitions OK\n",
-            shared?"IOSurface":"private",(size_t)fmt,draws);
+    fprintf(stderr,"A840 %s format=%zu composite=%u: %u layer/desktop transitions OK\n",
+            shared?"IOSurface":"private",(size_t)fmt,unsigned(composite),draws);
 }
 static void checkRejections(id<MTLDevice> dev, id<MTLCommandQueue> queue,
                             id<MTLRenderPipelineState> state, id<MTLFunction> function) {
@@ -427,6 +500,30 @@ int main(int argc, char **argv) {
         require(dev != nil, "device");
         nm_v2_host_test_set_chip_id(dev, NM_AIR_CHIP_ADRENO_840);
         auto qc = library(dev, argv[1]);
+#if HES_TEST_QUARTZ
+        NSSet *expected = [NSSet setWithArray:qc.functionNames];
+        require(expected.count > 0, "original QuartzCore functions");
+        for (NSString *prefix in @[@"Versions/A/", @"Versions/Current/", @""]) {
+            NSString *path = [NSString stringWithFormat:
+                @"/System/Library/Frameworks/QuartzCore.framework/%@Resources/default.metallib",prefix];
+            NSURL *url = [NSURL fileURLWithPath:path];
+            require(hes_test_quartz_url(url), "local QuartzCore AIR selection");
+            NSError *err = nil;
+            qc = [dev newLibraryWithURL:url error:&err];
+            require(qc && !err && [expected isEqualToSet:[NSSet setWithArray:qc.functionNames]],
+                    "QuartzCore URL and original functions", err);
+        }
+        for (NSString *s in @[@"file:///tmp/QuartzCore.framework/Resources/default.metallib",
+                              @"file:///System/Library/Frameworks/QuartzCore.framework/Resources/other.metallib",
+                              @"file:///System/Library/Frameworks/QuartzCore.framework/Resources/default.metallib?x",
+                              @"file://remote/System/Library/Frameworks/QuartzCore.framework/Resources/default.metallib",
+                              @"https://example.invalid/System/Library/Frameworks/QuartzCore.framework/Resources/default.metallib"]) {
+            require(!hes_test_quartz_url([NSURL URLWithString:s]), "other library URL isolation");
+        }
+        require(!hes_test_quartz_url(nil), "missing URL");
+        fprintf(stderr,"QuartzCore local AIR URL matched %zu functions, unrelated URLs excluded\n",
+                (size_t)expected.count);
+#endif
         auto sky = library(dev, argv[2]);
         fprintf(stderr, "QC %zu SkyLight %zu\n", (size_t)qc.functionNames.count, (size_t)sky.functionNames.count);
         checkConstants(dev, qc, argv[1], 18);
@@ -434,7 +531,8 @@ int main(int argc, char **argv) {
         auto q = [dev newCommandQueue];
         for (bool shared : {true,false})
             for (auto fmt : {MTLPixelFormatRGBA16Float,MTLPixelFormatBGRA8Unorm,MTLPixelFormatInvalid})
-                @autoreleasepool {checkDesktopChain(dev,q,sky,fmt,shared);}
+                for (bool composite : {false,true})
+                    @autoreleasepool {checkDesktopChain(dev,q,sky,fmt,shared,composite);}
         const Target targets[] = {
             edge, {MTLPixelFormatRGBA8Unorm, 1, 1}, {MTLPixelFormatRGBA32Float, 33, 32},
             {MTLPixelFormatBGRA8Unorm, 1440, 2304}, {MTLPixelFormatRGBA16Float, 1440, 2304}

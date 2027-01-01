@@ -1,0 +1,155 @@
+"""Exercise the actual late class registration and child attach sequence."""
+from pathlib import Path
+import subprocess,tempfile
+src=Path('hes/usb/HesXdci.cpp').read_text()
+cpp=r'''
+#include <cstdint>
+#include <cassert>
+unsigned mode,refs,detaches,inits;
+struct OSSymbol {
+ static OSSymbol *withCString(const char*){static OSSymbol n; if(mode==1)return nullptr;refs++;return &n;}
+ void release()const{refs--;}
+};
+struct AppleUSBXDCI {};
+struct OSMetaClass {
+ static OSMetaClass *getMetaClassWithName(const OSSymbol*){static OSMetaClass m;return mode==2?nullptr:&m;}
+ unsigned getClassSize(){return mode==3?0:sizeof(AppleUSBXDCI);}
+ static void *preModLoad(const char *n){return mode==4?nullptr:(void*)n;}
+ static int postModLoad(void*){return mode==5;}
+};
+struct {const char *name;}g_kernel_kmod_info={"kernel"};
+void hes_xdci_init(){inits++;}
+constexpr unsigned kIOMapInhibitCache=0;
+struct IOMemoryMap {
+ uintptr_t getVirtualAddress(){static unsigned regs[1024];regs[72]=mode==12?0:0x33313130;return mode==10?0:uintptr_t(regs);}
+ unsigned getLength(){return mode==11?128:4096;}
+ void release(){refs--;delete this;}
+};
+struct IOService {
+ IOMemoryMap *mapDeviceMemoryWithIndex(int,int){if(mode==9)return nullptr;refs++;return new IOMemoryMap;}
+};
+struct QcomDwc3Xdci {
+ IOService *provider=nullptr;
+ QcomDwc3Xdci(){refs++;}
+ void start(IOService*){assert(mode==0);} bool init(){return mode!=7;}
+ bool attach(IOService *p){provider=p;return mode!=8;}
+ void detach(IOService *){detaches++;}
+ IOService *getProvider(){return mode==13?nullptr:provider;}
+ void release(){refs--;delete this;}
+};
+#define OSTypeAlloc(T) (mode==6?nullptr:new T)
+''' + src[src.index('extern "C" unsigned hes_attach_xdci'):] + '''
+int main(){
+ IOService nub;
+ unsigned expected[]={15,9,9,9,10,10,11,12,13,14,14,14,14,14};
+ for(mode=0;mode<14;mode++){
+  detaches=inits=0;
+  assert(hes_attach_xdci(&nub)==expected[mode]);
+  assert(refs==0 && detaches==(mode>=9) && inits==(mode==0 || mode>=5));
+ }
+}
+'''
+with tempfile.TemporaryDirectory() as d:
+    exe=d+'/xdci'
+    subprocess.run(['xcrun','clang++','-DHES_XDCI217','-std=c++17','-fsanitize=address,undefined','-x','c++','-','-o',exe],input=cpp,text=True,check=True)
+    subprocess.run([exe],check=True)
+print('D229 14 XDCI attachment and cleanup scenarios passed')
+body=src.split('#ifdef HES_XDCI217\n    bool start',1)[1].split('#else\n    bool start',1)[0]
+code=r'''
+#include <cassert>
+#include <cstdint>
+#define HES_XDCI218
+#define HES_XDCI219
+unsigned result217,mode,refs,flags;
+constexpr int kIOInterruptTypeLevel=1,kIOReturnSuccess=0,kIOReturnNotReady=1;
+using IOReturn=int;
+constexpr int kIOMapInhibitCache=0;
+struct Map{
+ unsigned getLength(){return mode==3?1824:1828;}
+ uintptr_t getVirtualAddress(){return 0;}
+ void release(){--refs;}
+};
+struct IOService{ virtual int XDCI_POWER_ON(){return 1;}
+ bool getProperty(const char*){return true;} bool getWorkLoop(){return flags&2;} int getInterruptType(int,int*t){*t=(flags&4)?1:0;return 0;} virtual bool start(IOService*){return mode!=1;}
+ Map* mapDeviceMemoryWithIndex(int,int){static Map m;if(mode==2)return nullptr;++refs;return &m;}
+};
+namespace hes216{bool powered(volatile const uint32_t*){return flags&1;}unsigned prepare(volatile const uint32_t*){return mode;}}
+struct Child:IOService{
+ IOService *parent;
+ IOService *getProvider(){return parent;}
+ '''+src.split('// Only accept',1)[1].split('\n',1)[1].split('#else',1)[0]+''' bool start''' + body + r'''
+};
+int main(){
+ Child c; IOService nub;
+ c.parent=&nub;
+ assert(!c.start(nullptr) && !c.start(&c));
+ for(flags=0;flags<8;flags++)for(mode=1;mode<64;++mode){
+    bool ok=mode==47 || mode==63; assert(c.start(&nub)==(ok && flags==7));
+    assert(!refs && result217==(ok?flags+(mode==63?8:0)+((24576u+((flags&4)?1:0))<<8):mode<4?24+mode:mode));
+ }
+}
+'''
+with tempfile.TemporaryDirectory() as d:
+    exe=d+'/start'
+    subprocess.run(['xcrun','clang++','-std=c++17','-x','c++','-','-o',exe],input=code,text=True,check=True)
+    subprocess.run([exe],check=True)
+print('D229 child start and map cleanup passed')
+native=code.split('int main(){')[0].replace('struct Child:IOService{',r'''
+struct AppleUSBXDCI:IOService{
+ bool start(IOService*) override {
+   assert(native225==1);
+   assert(XDCI_POWER_ON()==0);
+   return outcome;
+ }
+};
+struct Child:AppleUSBXDCI{
+''').replace('unsigned result217,mode,refs,flags;', 'unsigned result217,mode,refs,flags,outcome;\n'+src[src.index('static unsigned native225;'):].split('#endif',1)[0])
+native+=r'''
+int main(){
+ Child c;IOService n;c.parent=&n;
+ for(outcome=0;outcome<2;outcome++)for(flags=0;flags<8;flags++)for(mode=1;mode<64;mode++){
+    native225=0;
+    bool enter=mode==47 && flags==7;
+    assert(c.start(&n)==(enter && outcome));
+    assert(!refs && native225==(enter?(outcome?31u:27u):0u));
+ }
+}
+'''
+with tempfile.TemporaryDirectory() as d:
+    exe=d+'/native'
+    subprocess.run(['xcrun','clang++','-DHES_NATIVE225','-std=c++17','-x','c++','-','-o',exe],input=native,text=True,check=True)
+    subprocess.run([exe],check=True)
+print('D229 1008 simulated native entry and return cases passed')
+snap=src[src.index('    void snapshot228'):].split('#endif',1)[0]
+snap+=src[src.index('    void configure229'):].split('#endif',1)[0]
+case=r'''
+#include <cassert>
+#include <cstdint>
+#include <initializer_list>
+unsigned param228,marks; void hes_mark225(unsigned v){marks|=v;}
+struct AppleUSBXDCI {
+ unsigned char bytes[0x2650]{};
+''' + snap + r'''
+};
+int main(){
+ AppleUSBXDCI obj;
+ for(unsigned cap=0;cap<64;++cap)for(int blocked : {0,0x2628,0x2638,0x448,0x450}){
+    AppleUSBXDCI probe;
+    if(blocked)probe.bytes[blocked]=2;
+    marks=0;probe.configure229(cap);
+    bool wrote=!blocked && cap && cap<=32;
+    assert(marks==(wrote?0x80000000u:0));
+    assert(probe.bytes[0x2628]==(blocked==0x2628?2:wrote));
+    marks=0;probe.configure229(cap);assert(!marks);
+ }
+ obj.bytes[0x2628]=1;obj.bytes[0x2638]=2;obj.bytes[0x448]=1;
+ obj.snapshot228(0);assert(param228==0x5081);
+ obj.bytes[0x450]=1;obj.bytes[0x2628]=255;
+ obj.snapshot228(16);assert(param228==0x70bf5081);
+}
+'''
+with tempfile.TemporaryDirectory() as d:
+    exe=d+'/snap'
+    subprocess.run(['xcrun','clang++','-std=c++17','-fsanitize=address,undefined','-x','c++','-','-o',exe],input=case,text=True,check=True)
+    subprocess.run([exe],check=True)
+print('D229 two parameter snapshots passed')

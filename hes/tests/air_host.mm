@@ -6,6 +6,16 @@
 #endif
 #include "NativeAdrenoMetalV2.mm"
 
+#if HES_TEST_QUARTZ
+extern "C" bool hes_test_quartz_url(NSURL *url) {
+    return hes_quartz_air(url).length == 2786032;
+}
+#endif
+
+extern "C" unsigned hes_air_take_texture_event() {
+    return nm_hes_texture_last.exchange(0, std::memory_order_relaxed);
+}
+
 extern "C" const uint32_t *hes_air_draw_state(id<MTLRenderPipelineState> state,
                                                uint64_t va, uint32_t words) {
     if (![state isKindOfClass:[NMV2RenderPipelineState class]]) return nullptr;

@@ -1,0 +1,45 @@
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -2025,6 +2025,23 @@
+ }
+ #endif /* XNU_MONITOR */
+ 
++/* Only the HES peripheral image reserves these ranges in UEFI.
++ * This changes write-combine requests for the exact arenas, never the
++ * pmap's managed range or the mapping type of adjacent registers. */
++static inline bool
++hes_daily_dma(uint64_t start, uint64_t end)
++{
++#if defined(HES_DAILY_DMA) && HES_DAILY_DMA
++	return start < end &&
++	       ((start >= 0xafd00000ULL && end <= 0xafd70000ULL) ||
++	       (start >= 0xb0000000ULL && end <= 0xb8000000ULL));
++#else
++	(void)start;
++	(void)end;
++	return false;
++#endif
++}
++
+ vm_map_address_t
+ pmap_map_bd_with_options(
+ 	vm_map_address_t virt,
+@@ -2057,7 +2074,7 @@
+ 
+ 	switch (options & PMAP_MAP_BD_MASK) {
+ 	case PMAP_MAP_BD_WCOMB:
+-		if (is_dram_addr(start)) {
++		if (is_dram_addr(start) || hes_daily_dma(start, end)) {
+ 			mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
+ 		} else {
+ #if HAS_FEAT_XS
+@@ -6204,7 +6221,7 @@
+ 		pte |= ARM_PTE_NX | ARM_PTE_PNX;
+ 		break;
+ 	case VM_WIMG_WCOMB:
+-		if (is_dram_addr(pa)) {
++		if (is_dram_addr(pa) || hes_daily_dma(pa, pa + PAGE_SIZE)) {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
+ 		} else {
+ #if HAS_FEAT_XS

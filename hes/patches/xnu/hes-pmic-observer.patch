@@ -1,0 +1,87 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -625,6 +625,24 @@
+ /* D99: single IOKitBSDInit worker, HES-W00 PMK8850 only. Keep the D98
+  * timeout and reset policy untouched. Never replay a write. */
+ static unsigned hes_pings, hes_result = ~0u;
++static unsigned hes_spmi_busy, hes_observed;
++int hes_try_spmi(void);
++void hes_leave_spmi(void);
++unsigned hes_timer_observed(void);
++/* PON keys and the inherited PMIC timer have separate APIDs but use
++ * the same bus. Neither caller waits or spins behind the other. */
++int hes_try_spmi(void)
++{
++    return !__atomic_exchange_n(&hes_spmi_busy, 1u, __ATOMIC_ACQUIRE);
++}
++void hes_leave_spmi(void)
++{
++    __atomic_store_n(&hes_spmi_busy, 0u, __ATOMIC_RELEASE);
++}
++unsigned hes_timer_observed(void)
++{
++    return __atomic_load_n(&hes_observed, __ATOMIC_ACQUIRE);
++}
+ static volatile uint32_t *
+ hes_map_reg(uintptr_t pa)
+ {
+@@ -667,7 +685,11 @@
+         __asm__ volatile("dsb sy" ::: "memory");
+         unsigned err = hes_wait_spmi(obs);
+         if (err) { return 0x1000u | err; }
+-        if ((obs[6] & 0xffu) != expected[i]) { return 0x400u | reg[i]; }
++        unsigned value = obs[6] & 0xffu;
++        if (value != expected[i]) {
++            __atomic_store_n(&hes_observed, value, __ATOMIC_RELEASE);
++            return 0x400u | reg[i];
++        }
+     }
+     if ((*map & 0x1fffu) != 0x15 || (*owner & 7u)) { return 3; }
+     ch[4] = 0x80;
+@@ -681,7 +703,11 @@
+ int
+ hes_service_inherited_timer(void)
+ {
+-    unsigned rc = hes_pet_pmic();
++    unsigned rc = 0x1201u;
++    if (hes_try_spmi()) {
++        rc = hes_pet_pmic();
++        hes_leave_spmi();
++    }
+     if (!rc) { __atomic_add_fetch(&hes_pings, 1, __ATOMIC_RELEASE); }
+     __atomic_store_n(&hes_result, rc, __ATOMIC_RELEASE);
+     return rc == 0;
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -42,6 +42,7 @@
+ #include <kern/clock.h>
+ int hes_service_inherited_timer(void);
+ uint64_t hes_timer_health(void);
++unsigned hes_timer_observed(void);
+ void hes_record(const char *);
+ }
+ /* Adapted from UniXNU-sheng package/BootReset.c wdt_thread (MIT). */
+@@ -76,10 +77,19 @@
+             IOSleep(10000);
+             continue;
+         }
+-        /* SPMI v8 observer only: READ | ERROR | DONE | DROPPED.
+-         * The request never reached a write. Restart the full signature
+-         * and ownership check. Never retry a timeout, denial or write. */
+-        if (rc != 0x1109u || retry >= 2) {
++        /* Every allowed error is before the command channel write.
++         * 2nn5mn and 7JWsck stopped on a single inconsistent sample
++         * of ENABLE or PET after minutes of valid signatures. Re-read
++         * the complete signature, including timing and ownership.
++         * Never replay a write, retry denial/timeout or change policy. */
++        const bool mismatch = n && (rc == 0x446u || rc == 0x447u);
++        if (mismatch) {
++            char sample[80];
++            snprintf(sample, sizeof(sample), "MARK PMIC READ reg=%u value=%u n=%u",
++                rc & 255u, hes_timer_observed(), n);
++            hes_record(sample);
++        }
++        if (retry >= 2 || (!mismatch && rc != 0x1109u && rc != 0x1201u)) {
+             break;
+         }
+         ++retry;

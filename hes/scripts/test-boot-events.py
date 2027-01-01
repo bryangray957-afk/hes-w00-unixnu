@@ -3,12 +3,99 @@ import json,runpy,tempfile,zlib,subprocess,io,contextlib
 from pathlib import Path
 from unittest.mock import patch
 import watch190
+
+# The SS port is a companion of a direct connection on this controller,
+# never a guessed offset and never a hub or the Mac's other USB-C connector.
+hs=dict(IOObjectClass='AppleUSB20XHCIARMPort',PortNumber=1,locationID=101)
+ss=dict(IOObjectClass='AppleUSB30XHCIARMPort',PortNumber=1,locationID=203)
+def root(*ports):return dict(IORegistryEntryChildren=list(ports))
+assert watch190.direct_companion([root(hs,ss)],101)==203
+for bad in ([root(hs),root(ss)], [root(hs,dict(ss,PortNumber=2))],
+            [root(hs,ss,dict(ss,locationID=204))],[root(hs,ss),root(hs,ss)]):
+    assert not watch190.direct_companion(bad,101)
+dev=dict(locationID=203,idVendor=0x1209,idProduct=1,bcdUSB=0x310,
+         bMaxPacketSize0=9,UsbLinkSpeed=10000000000)
+assert watch190.diagnostic_port([dev],101,203)==203
+assert watch190.diagnostic_port([dict(dev,bcdUSB=0x300,UsbLinkSpeed=5000000000)],101,203)==203
+for bad in (None,[],[dev,dev],[dev,dict(locationID=101)],
+            [dict(dev,locationID=204)],[dict(dev,bcdUSB=512)],
+            [dict(dev,idProduct=2)],[dict(dev,UsbLinkSpeed=480000000)],[dict(dev,bMaxPacketSize0=64)]):
+    assert watch190.diagnostic_port(bad,101,203)==101
+assert watch190.diagnostic_port([dev],101,None)==101
+
+# A known dock advertises two physical buses. Identify the downstream
+# pair using their port numbers even when the locationIDs are unrelated.
+def hub(parent, kind, product, entry, number, address, taken=False):
+    data = number.to_bytes(4, 'little')
+    port = dict(IOObjectClass=kind+'Port', locationID=address, port=data, **{'usb-port-number':data})
+    if taken:
+        port['IORegistryEntryChildren'] = [dict(IOObjectClass='IOUSBHostDevice')]
+    driver = dict(root(port), IOObjectClass=kind)
+    device = dict(root(driver), IOObjectClass='IOUSBHostDevice', idVendor=0x05e3,
+                  idProduct=product, bDeviceClass=9, IORegistryEntryID=entry)
+    return dict(parent, **root(device))
+hs_hub=hub(hs,'AppleUSB20Hub',0x610,41,1,301)
+ss_hub=hub(ss,'AppleUSB30Hub',0x626,42,1,512)
+peer=watch190.hub_companion([root(hs_hub,ss_hub)],301)
+assert peer==watch190.HubCompanion(512,41,42)
+for alt in (hub(ss,'AppleUSB30Hub',0x626,42,2,512),
+            hub(ss,'AppleUSB30Hub',0x626,42,1,512,True),
+            hub(ss,'AppleUSB30Hub',0x627,42,1,512),
+            hub(dict(ss,PortNumber=2),'AppleUSB30Hub',0x626,42,1,512)):
+    assert watch190.hub_companion([root(hs_hub,alt)],301) is None
+assert watch190.hub_companion([root(hs_hub),root(ss_hub)],301) is None
+iface=dict(bInterfaceNumber=0,bInterfaceClass=255,bInterfaceSubClass=0,bInterfaceProtocol=0)
+guest=dict(dev,locationID=512,IOObjectClass='IOUSBHostDevice',**root(iface))
+host=dict(root(guest),IOObjectClass='IOUSBHostDevice',IORegistryEntryID=42)
+low=dict(IORegistryEntryID=41)
+assert watch190.diagnostic_port([low,host,guest],301,peer)==512
+# A SuperSpeed Fastboot device may return on the HS half. Do not lose
+# the first boot log or follow an unrelated device already on that port.
+reverse=watch190.hub_companion([root(hs_hub,ss_hub)],512)
+assert reverse==watch190.HubCompanion(301,41,42,True)
+assert not watch190.hub_companion([root(hub(hs,'AppleUSB20Hub',0x610,41,1,301,True),ss_hub)],512)
+restored=dict(guest,locationID=301,bcdUSB=0x200,bMaxPacketSize0=64,UsbLinkSpeed=480000000)
+parent=dict(low,**root(restored))
+assert watch190.diagnostic_port([parent,host,restored],512,reverse)==301
+for bad in ([parent,restored],[host,restored],[low,host,restored],
+            [parent,host,restored,dict(locationID=512)], [parent,host,host,restored]):
+    assert watch190.diagnostic_port(bad,512,reverse)==512
+direct=watch190.direct_companion([root(hs,ss)],203)
+assert direct==watch190.DirectHs(101)
+assert not watch190.direct_companion([root(hs_hub,ss)],203)
+direct_guest=dict(restored,locationID=101)
+assert watch190.diagnostic_port([direct_guest],203,direct)==101
+for bad in (dict(bcdUSB=0x310),dict(UsbLinkSpeed=5000000000),dict(bMaxPacketSize0=9),
+            dict(idVendor=0),dict(idProduct=2),root()):
+    assert watch190.diagnostic_port([dict(direct_guest,**bad)],203,direct)==203
+for rows in ([low,guest],[host,guest],[low,host,dict(guest)],
+             [low,dict(host,IORegistryEntryID=43),guest],[low,host,guest,dict(locationID=301)]):
+    assert watch190.diagnostic_port(rows,301,peer)==301
+guest['IORegistryEntryChildren']=[]
+assert watch190.diagnostic_port([low,host,guest],301,peer)==301
+
 summarize=runpy.run_path(str(Path(__file__).with_name('boot-events.py')))['summarize']
 def packet(words):
     body=('HES243-'+''.join('%08X'%w for w in words)+'-').encode()
     return body+b'%08X'%zlib.crc32(body)
 def line(entry,packets):
     return json.dumps(dict(entry=entry,ep0=[watch190.decode_d9(p) for p in packets]))
+quiet=packet([0xd5000243,41,42,256,10,7,5,2,1,0])
+assert 'TOUCH QUIET quiet_training=256 quiet_evaluated=10 quiet_raw_seed=7 quiet_cleared=5' in next(summarize([line(41,[quiet])]))
+try:watch190.decode_d9(packet([0xd5000243,40,42,256,10,7,5,2,1,0]))
+except ValueError:pass
+else:raise AssertionError('invalid D5 slot accepted')
+stable=packet([0xd6000243,39,41,35,10,3,1,2,1,0])
+ready=packet([0xd7000243,43,44,9,0x109,24,3,12,20,5])
+samples=list(summarize([line(41,[stable,ready])]))
+assert 'TOUCH STABILITY stable_scans=35 stable_churn=10' in samples[0]
+assert 'HID QUEUE ready generation=1' in samples[-1] and 'hid_head=12 hid_tail=20' in samples[-1]
+for seq,sample,status,drops in ((42,1,0x109,1),(43,1,9,1),(43,1,0x10b,0),(43,1,0x109,3),
+                               (43,1,0x103,0),(43,0,0x109,0)):
+    try:watch190.decode_d9(packet([0xd7000243,seq,44,sample,status,2,drops,0,0,0]))
+    except ValueError:pass
+    else:raise AssertionError('invalid D7 accepted')
+assert watch190.decode_d9(packet([0xd7000243,43,44]+[0]*7))['hid_status']==0
 for flags in (0,3,0x403,0x8403):
     state=watch190.decode_d9(packet([0xda000243,1,2,3,4,5,0,7,8,(flags<<16)|1025]))
     assert state.get('frame_transferred',False)==bool(flags&1024)
@@ -75,7 +162,7 @@ def perf(seq,pages,ops):
 def metric_row(seq,ns,pages,ops):
     return json.dumps(dict(entry=7,unix_ns=ns,ep0=[watch190.decode_d9(perf(seq,pages,ops))]))
 rates=list(summarize([metric_row(0,0,0xffffff00,20),metric_row(1,5_000_000_000,1024,30)]))
-assert len(rates)==1 and '1.00 MiB/s ops=10' in rates[0],rates
+assert len(rates)==1 and '1.00 MiB/s batches=10' in rates[0],rates
 for n,event,success in [(4,False,True),(3,False,False),(4,True,False),(32,True,True)]:
     data=b''.join(parts[i] if event and i<4 else perf(i,500,10) for i in range(n))
     batch=[]
@@ -119,7 +206,7 @@ report=list(summarize([timing(0,1,start,90),timing(1,5000000001,start+19200000,1
                        timing(2,6000000001,0,0),timing(3,7000000001,0,0,0),
                        timing(4,9000000001,0,0,entry=9)]))
 assert 'TX=G5x2 RX=G5x2' in report[0]
-assert 'mean_us=1000.0 peak_ms=5.00 service_s=1.000 wall_s=5.000' in report[1]
+assert 'batches=1000 batch_mean_us=1000.0 batch_peak_ms=5.00 service_s=1.000 wall_s=5.000' in report[1]
 assert sum('UFS LINK' in r for r in report)==3 and 'timer unavailable' in report[3]
 print('UFS timing counter carry, reset, zero frequency and reconnect OK')
 timeline=runpy.run_path(str(Path(__file__).with_name('login-display-report.py')))['timeline']
@@ -137,8 +224,8 @@ print('E5 mode, integrity, counters and timeline isolation OK')
 route=packet([0xe7000243,56,1,1,0,4,0,12,100,450])
 empty=packet([0xe7000243,184,2,0,0,0,0,0,0,0])
 samples=list(summarize([line(7,[route]),line(8,[empty])]))
-assert 'route=25.00% table_ops=12/100 KiB_per_op=18.00' in samples[0]
-assert 'route=NA table_ops=0/0 KiB_per_op=NA' in samples[1]
+assert 'route=25.00% table_reads=12 batches=100 root_KiB_per_batch=18.00' in samples[0]
+assert 'route=NA table_reads=0 batches=0 root_KiB_per_batch=NA' in samples[1]
 print('E7 route and table counters, 64-bit values and zero samples OK')
 mcq=packet([0xe8000243,120,4,0xe0000f,80,23,55,2,4,0])
 sample=list(summarize([line(9,[mcq])]))[0]
@@ -216,6 +303,80 @@ assert "hw_queues=8 poll_completed=1" in next(summarize([line(12,[extra])]))
 ahead=packet([0xed000243,108,6,3,512,492,450,4,20,0])
 assert "READ AHEAD ahead_jobs=3 ahead_read=512 ahead_saved=492 ahead_used=450 ahead_busy=4 ahead_discard=20 ahead_errors=0" in next(summarize([line(12,[ahead])]))
 print("ED background reads and first-use accounting OK")
+bsd=packet([0xfd000243,13,100,99,1,125,478,0,16,3])
+assert watch190.decode_d9(bsd)==dict(seq=13,tick=100,ws_pid=99,ws_pid_changes=1,
+    ws_bsd_returns=125,ws_last_bsd=478,ws_exits=0,watchdog_3e9=16,watchdog_other=3)
+assert list(summarize([line(42,[bsd])]))==['42 tick=100 WS BSD 99 1 125 478 0 16 3']
+try:
+    watch190.decode_d9(bsd[:50]+b'F'+bsd[51:])
+except ValueError:pass
+else:raise AssertionError('corrupt FD record accepted')
+display=packet([0xfe000243,14,105,80,49,3,15,14,2,1])
+assert watch190.decode_d9(display)==dict(seq=14,tick=105,sync_calls=80,sync_edges=49,sync_software=3,
+    dpu_programs=15,dpu_latches=14,dpu_boot_returns=2,dpu_lost=1)
+assert list(summarize([line(42,[display])]))==[
+    '42 tick=105 DPU COUNTS sync_calls=80 sync_edges=49 sync_software=3 dpu_programs=15 '
+    'dpu_latches=14 dpu_boot_returns=2 dpu_lost=1']
+try:
+    watch190.decode_d9(display[:50]+b'F'+display[51:])
+except ValueError:pass
+else:raise AssertionError('corrupt FE record accepted')
+present=packet([0xfc000243,52,7,85,42,17,3,21,9,129])
+assert 'PRESENT present_attempts=85 deferred=42 lock_busy=17 writer_pending=3 copy_changed=21 head_retries=9 last_reason=129' in next(summarize([line(12,[present])]))
+touch=packet([0xfb000243,36,7,12295,22,1,1,18,4,0])
+assert 'TOUCH touch_events=12295 contact_frames=22 active_contacts=1 hid_paired=1 hid_down=18 hid_up=4 hid_errors=0' in next(summarize([line(12,[touch])]))
+legacy=watch190.decode_d9(touch)
+assert 'goodix_stage' not in legacy
+def touch_v1(stage):
+    return packet([0xfb000243,36,7,0xa1003007|(stage<<16),22,1,1,18,4,0])
+for stage in (*range(10),*range(0x82,0x8a)):
+    frame=touch_v1(stage)
+    assert watch190.decode_d9(frame)==dict(legacy,goodix_stage=stage)
+    assert next(summarize([line(12,[frame])])).endswith(f' hid_errors=0 goodix_stage={stage}')
+for invalid in (10,0x80,0x81,0xff):
+    try:watch190.decode_d9(touch_v1(invalid))
+    except ValueError:pass
+    else:raise AssertionError('invalid FB stage accepted')
+print('FB v1 Goodix milestones, stopped flag and legacy GUI/HID counters OK')
+path=packet([0xdf000243,37,8,2,73,4,5,6,7,0xffffffff])
+assert watch190.decode_d9(path)==dict(seq=37,tick=8,touch_bad_points=2,touch_unconfirmed=73,
+    touch_guarded=4,touch_noise=5,touch_paced=6,touch_notify=7,touch_unacked=0xffffffff)
+assert list(summarize([line(12,[touch_v1(9),path])]))[-1]==(
+    '12 tick=8 TOUCH PATH touch_bad_points=2 touch_unconfirmed=73 touch_guarded=4 '
+    'touch_noise=5 touch_paced=6 touch_notify=7 touch_unacked=4294967295')
+for wrong in (path[:-1]+b'Z',packet([0xdf000243,36,8,2,73,4,5,6,7,0])):
+    try:watch190.decode_d9(wrong)
+    except ValueError:pass
+    else:raise AssertionError('invalid DF accepted')
+print('DF touch path, wire order, slot and CRC OK')
+live=packet([0xdc000243,166,8,123,41,1,99,2,22,21])
+assert watch190.decode_d9(live)==dict(seq=166,tick=8,touch_loops=123,touch_probes=41,
+    touch_spi_errors=1,touch_frames=99,touch_failures=2,touch_send_begin=22,touch_send_end=21)
+assert next(summarize([line(12,[live])]))==(
+    '12 tick=8 TOUCH LIVE touch_loops=123 touch_probes=41 touch_spi_errors=1 '
+    'touch_frames=99 touch_failures=2 touch_send_begin=22 touch_send_end=21')
+revoke=packet([0xd8000243,131,8,*range(7)])
+assert next(summarize([line(12,[revoke])]))==(
+    '12 tick=8 UFS S1 REVOKES revoke_solo=0 revoke_dual_prd=1 revoke_joined=2 '
+    'revoke_answered=3 revoke_busy=4 revoke_incomplete=5 revoke_errors=6')
+for magic,slot in ((0xdc000243,38),(0xe0000243,0),(0xd8000243,3)):
+    for bad in (packet([magic,slot+1,8,*range(7)]),packet([magic,slot,8,*range(7)])[:-1]+b'Z'):
+        try:watch190.decode_d9(bad)
+        except ValueError:pass
+        else:raise AssertionError('misplaced or corrupt DC/E0/D8 accepted')
+print('DC touch worker, DC/E0/D8 slots and CRC OK')
+for mode in (1,2,3):
+    cq=packet([0xe1000243,245,8,mode,19200000,32,116,1601,32,0])
+    assert next(summarize([line(12,[cq])]))==(
+        f'12 tick=8 UFS CQ cq_mode={mode} cq_hz=19200000 cq_timed=32 cq_requested_us=116 '
+        'cq_elapsed_us=1601 cq_ge44=32 cq_fallbacks=0')
+for seq,mode,hz in ((116,1,19200000),(117,0,19200000),(117,4,19200000),(117,2,0)):
+    try:watch190.decode_d9(packet([0xe1000243,seq,8,mode,hz,0,0,0,0,0]))
+    except ValueError:pass
+    else:raise AssertionError('invalid E1 accepted')
+print('E1 CQ wait modes, wire order, timebase and slot OK')
+prime=packet([0xfa000243,20,7,0xc0000000,2668800,4396800,22,14,1747200,7])
+assert 'CPU PRIME prime_attr=3221225472 selected_khz=2668800 cap_khz=4396800 last_set_code=22 get_code=14 get_khz=1747200 prime_reads=7' in next(summarize([line(12,[prime])]))
 perf=packet([0xf1000243,100,7,0x40000,0,1,2400000,2600000,2,0xfffffc18])
 assert 'UFS PDP perf_version=262144 perf_error=0 perf_mode=1 cpu0_khz=2400000 cpu1_khz=2600000 perf_sets=2 peak_deci_c=-1000' in next(summarize([line(12,[perf])]))
 lat=packet([0xf2000243,116,7,1024,80,32,1,13,0,44])
@@ -225,9 +386,13 @@ assert 'UFS BCM rsc_version=1029 rsc_error=0 bcm_read=127 bcm_raised=35 bcm_conf
 md=packet([0xf5000243,92,8,3,0,0x1027,448,16,450,0])
 irq=packet([0xf6000243,44,9,1,13170,0x12345678,99,10,20,30])
 view=packet([0xf7000243,28,9,140,170,3,4,2,2,2])
+diag=packet([0xe0000243,128,9,120,340,5611823,7000,1100,900,1300])
+path=packet([0xf9000243,4,3,35,34,34,87,86,105,104])
+assert list(summarize([line(45,[path])]))==['45 tick=3 WS PATH 35 34 34 87 86 105 104']
 preempt=packet([0xf8000243,4,3,2,171840,176675,0,0x08110000,0x08f03c0c,0x0bcac410])
 assert 'PREEMPT count=2 first_net=171840 first_gross=176675 bt=00000000/08110000/08f03c0c resume=0bcac410' in next(summarize([line(12,[preempt])]))
 assert 'UFS VIEW alias_pages=140 view_pages=170 alias_io=3 view_io=4 alias_unmanaged=2 alias_cache=2 alias_unwritable=2' in next(summarize([line(12,[view])]))
+assert 'UFS S1 DIAG map_calls=120 release_calls=340 lock_wait_ms=5611823 update_us=7000 publish_us=1100 sync_us=900 validate_us=1300' in next(summarize([line(12,[diag])]))
 observed=next(summarize([line(12,[irq])]))
 assert 'IRQ DMA irq_slow=1 irq_peak_ticks=13170 irq_site=305419896 md_setup_ms=99 s1_wait_ms=10 s1_install_ms=20 s1_revoke_ms=30' in observed
 timeline=runpy.run_path(str(Path(__file__).with_name('login-display-report.py')))['timeline']
@@ -237,3 +402,26 @@ assert '普通中断屏蔽 548 微秒，阈值 500 微秒' in summary
 assert 'UFS MD buffers=3 generic_md=0 bad_length=4135 bad_direction=448 prepare_fail=16 map_fail=450 generic_pages=0' in next(summarize([line(12,[md])]))
 s1=packet([0xf4000243,92,8,3,0,0x1027,448,16,450,0])
 assert 'UFS S1 s1_phase=3 s1_error=0 s1_control=4135 iova_pages=448 iova_releases=16 s1_commands=450 s1_fsr=0' in next(summarize([line(12,[s1])]))
+
+# A sparse pageout snapshot uses the existing 4 x 24-byte critical event.
+vps='MARK VPS 2147483648 free=12345 a=1048576 i=1048576 ext=128/128'
+chunks=vps.encode().ljust(96,b'\0')
+def vps_line(entry,part):
+    return json.dumps(dict(entry=entry,ep0=[dict(seq=part,tick=100+part,
+        event=0x30000001,part=part,chunk=chunks[24*part:24*(part+1)].hex())]))
+assert list(summarize([vps_line(41,i) for i in range(4)]))==['41 tick=103 #critical-1 '+vps]
+split_vps=list(summarize([vps_line(41 if i<3 else 42,i) for i in range(4)]))
+assert len(split_vps)==2 and all(' INCOMPLETE ' in row for row in split_vps)
+print('Pageout snapshots and USB enumeration isolation OK')
+for msg in ('MARK UPLMEM n=4 site=1 type=3 pages=16384 free=123',
+            'MARK WRITE ms=4294967295 pid=2147483647 ext=1 kind=d mib=17592186044415 ABCDEFGHIJKLMNOP',
+            'MARK VM4K ms=1200000 free=12345 goal=17795 avail=137774 wire=1499999 comp=800099',
+            'MARK GUI exec ms=120123 pid=845 WallpaperControlExtension',
+            'MARK DRAG ext=15 back=6 end=7 palm=1 split=1',
+            'MARK PDP fc=6 writes=900 sets=2100 want=3000000/3250000 get=2995200/3168000'):
+    assert len(msg)<96
+    chunks=msg.encode().ljust(96,b'\0')
+    assert list(summarize([vps_line(61,i) for i in range(4)]))==['61 tick=103 #critical-1 '+msg]
+    broken=list(summarize([vps_line(61 if i<2 else 62,i) for i in range(4)]))
+    assert len(broken)==2 and all(' INCOMPLETE ' in row for row in broken)
+print('EP0 GUI, VM, UPL, drag, DVFS integrity OK')

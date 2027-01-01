@@ -44,6 +44,24 @@ struct Stock243 {
     void (*sync)();
     void (*waitUs)(unsigned);
     unsigned fault=0;
+    // The controller's view of the cable is independent of QMP readiness.
+    // A parked peripheral owns no VBUS indication while the role changes.
+    bool parked=false;
+    // Only our .117 PHY sequence can claim the USB3+DP common layout.
+    // A firmware handoff with DP already enabled is not ours to reset.
+    bool comboOwned=false;
+    // The .117 disconnect state differs from a cold UEFI handoff. Only
+    // the PIPE branch has been gated. The common bank is still available
+    // to the DP worker. No PCS status/start read is valid in this state.
+    bool phySuspended=false;
+    bool pipeReady(unsigned branch) const {
+        if(branch==~0u || (phySuspended && (ss || comboOwned)))return false;
+        // On .117 the PIPE gate is BRANCH_HALT_DELAY. Once parked on
+        // UTMI, its CLK_OFF indication need not follow the enable vote.
+        // Keep the strict bootloader and active-link checks unchanged.
+        if(phySuspended)return !(branch&1);
+        return (branch&0x80000001u)==(ss?1u:0x80000001u);
+    }
     enum Reason : unsigned {mapping=1,ownership,phyState,repeaterState,unexpected,
                             unstable,readback,lostIdle,finalState};
     bool reject(unsigned step,Reason reason,unsigned detail=0){
@@ -55,8 +73,8 @@ struct Stock243 {
            !lane.common || lane.guard())return false;
         for(unsigned i=10;i<=11;++i)if((lane.gcc[i]&0x80000001)!=1)return false;
         unsigned branch=lane.gcc[28],present=q[0x830/4];
-        return branch!=~0u && (branch&0x80000001)==(ss?1:0x80000001u) &&
-            present!=~0u && bool(present&(1u<<24))==ss && !(eud[0]&1);
+        return pipeReady(branch) &&
+            present!=~0u && bool(present&(1u<<24))==(ss && !parked) && !(eud[0]&1);
     }
     bool powered() const {
         return wrapperReady() && d[72]==0x33313130 && d[80]==0x4020400a;
@@ -65,20 +83,140 @@ struct Stock243 {
         // The existing 0xc16 handoff has both SS resets asserted. An already
         // running SS link must have a live PIPE, no DP owner and both starts.
         if(!powered())return false;
+        if(phySuspended){
+            // Only the common bank and the always-on wrapper may be used
+            // after PCS power-down. The DP owner restores MODE before
+            // returning to this code. Reject a live/foreign DP owner.
+            for(unsigned i=0;i<2;i++){
+                sync();
+                if(!powered() || (q[0x808/4]&0x109)!=9 ||
+                   (lane.common[0]&3)!=1 || (lane.common[1]&1) ||
+                   !(lane.common[2]&1) || (lane.common[7]&15))return false;
+            }
+            return true;
+        }
         unsigned combo=lane.combo(d,sync),pcs=lane.sample(d,sync);
-        return combo==(ss?0x826u:0xc16u) && (pcs&~0x400u)==(ss?0x8aeu:0x871u);
+        return (!comboOwned || ss) && combo==(ss?(comboOwned?0x82eu:0x826u):0xc16u) &&
+            (pcs&~0x400u)==(ss?(parked?0x82eu:0x8aeu):0x871u);
     }
-    bool idle(bool allowHsSuspend=false) const {
+#ifdef HES_USB_DUAL_ROLE
+    // Retiring an owned USB lane is different from offering a live lane
+    // to a host. .117 msm_ssphy_qmp_set_suspend does not wait for the
+    // receiver to be ready with the cable out. Check the actual ownership,
+    // power and reset controls twice. Do not inspect PHYSTATUS here.
+    bool releaseReady() const {
+        if(!parked || !ss || phySuspended)return laneReady();
+        for(unsigned pass=0;pass<2;pass++){
+            sync();
+            if(!powered() || !refsOn() || !lane.pcs || !lane.common ||
+               (q[0x808/4]&0x109) || (q[0x810/4]&0x10100000)!=0x10000000 ||
+               (d[0x14c/4]&3)!=2 || (d[176]&0x80020000u))return false;
+            const unsigned mode=lane.common[0],reset=lane.common[1],on=lane.common[2];
+            // USB-only firmware hands off MODE=1. We can retire this
+            // receiver, never a MODE=3 combination that we did not train.
+            if(mode==~0u || (mode&3)!=(comboOwned?3u:1u) || (reset&1) || on==~0u ||
+               !(on&1) || (lane.common[7]&15))return false;
+            const unsigned sw=lane.pcs[0xe00/4],pwr=lane.pcs[0xe40/4],start=lane.pcs[0xe44/4];
+            if((sw&1) || pwr==~0u || !(pwr&1) || start==~0u || (start&3)!=3)return false;
+        }
+        return true;
+    }
+    // QSCRATCH is a local indication to DWC3. SOCCP still owns the
+    // physical source/sink switch, power negotiation and VBUS.
+    bool deviceSession(bool enable){
+        constexpr unsigned hs=0x810/4,ssCtl=0x830/4,hsValid=1u<<20,ssValid=1u<<24;
+        constexpr unsigned swSelect=1u<<28;
+        if(!powered() || !refsOn() || (d[68]&0x3800)!=0x2000 ||
+           (d[449]&(enable?0xc0000000u:0x40000000u)))return false;
+        const unsigned h=q[hs],s=q[ssCtl];
+        if(h==~0u || s==~0u || !(h&swSelect) || bool(h&hsValid)==parked)return false;
+        if(parked!=enable)return true;
+        // .117 dwc3_otg_start_peripheral, +0xcc / +0x314. Preserve the
+        // firmware's SW_SESSVLD_SEL. Changing bit 28 with VBUS_VALID
+        // disconnects the software override before DWC3 sees the edge.
+        // Both directions publish the HS indication first, then SS.
+        const unsigned hsTarget=enable?hsValid:0,ssTarget=enable && ss?ssValid:0;
+        q[hs]=(h&~hsValid)|hsTarget;sync();
+        if(q[hs]==~0u || (q[hs]&(hsValid|swSelect))!=(swSelect|hsTarget))return false;
+        if((s&ssValid)!=ssTarget){
+            q[ssCtl]=(s&~ssValid)|ssTarget;sync();
+            if((q[ssCtl]&ssValid)!=ssTarget || q[ssCtl]==~0u)return false;
+        }
+        if(!enable){
+            // The glue also releases PIPE SUSPHY on disconnect before
+            // waiting for the gadget disconnect event (0xc2c0 bit 17).
+            const unsigned v=d[176];
+            if(v&0x80000000u)return false;
+            if(v&(1u<<17)){
+                d[176]=v&~(1u<<17);sync();
+                if(d[176]&(0x80000000u|(1u<<17)))return false;
+            }
+        }
+        parked=!enable;
+        return powered() && (q[hs]&(hsValid|swSelect))==(swSelect|hsTarget);
+    }
+#endif
+    bool idle(bool allowHsSuspend=false,unsigned *detail=nullptr,bool *settling=nullptr,
+              bool allowPipeSuspend=false) const {
+        if(detail)*detail=0x800; // wrapper/clocks or PHY unavailable
+        if(settling)*settling=false;
         sync();
         if(!powered())return false;
         Preflight172 p{};
-        auto read=[&](unsigned off){return d[off/4];};
+        unsigned changed=0;
+        auto read=[&](unsigned off){
+            const uint32_t value=d[off/4];
+#ifdef HES_USB_DUAL_ROLE
+            // CEytWe E60B3200. DSTS[21:0] is link state, RX FIFO,
+            // SOFFN and connection speed, all allowed to move after
+            // disconnect. Retain DEVCTRLHLT in BOTH samples. Never mask
+            // a dead bus or weaken the cold handoff or DMA checks.
+            if(parked && off==0x70c && value!=~0u)return value&~0x003fffffu;
+#endif
+            return value;
+        };
+#ifdef HES_USB_DUAL_ROLE
+        auto bulkIdle=[&](){
+            if(!parked)return true;
+            const unsigned out=d[523],in=d[527];
+            if(out==~0u || in==~0u){if(detail)*detail=1;return false;}
+            if(!((out|in)&0x400u))return true;
+            if(detail)*detail=0x800u|((out&0x400u)?16u:0u)|((in&0x400u)?32u:0u);
+            return false;
+        };
+        if(!bulkIdle())return false;
+#endif
         p.sample(read,true);
         sync();
         if(!powered())return false;
-        p.sample(read,false);
-        return !p.flags && !(d[128]&(allowHsSuspend?0x80000000u:0x80000040u)) &&
-            !(d[176]&0x80020000);
+        p.sample(read,false,&changed);
+#ifdef HES_USB_DUAL_ROLE
+        if(!bulkIdle())return false;
+#endif
+        if((d[128]&(allowHsSuspend?0x80000000u:0x80000040u)) ||
+           (d[176]&(allowPipeSuspend?0x80000000u:0x80020000u)))
+            return false;
+        if(detail)*detail=p.flags;
+        // DSTS can change as the PHY samples the new DCFG speed. Permit
+        // another read only when both DCTL samples were stopped, with
+        // neither a reset nor a pending command, address, ring or endpoint.
+        if(settling && p.flags && !(p.flags&~6u) && !(changed&~(1u<<3)) &&
+           !(p.first[1]&0xc0000000u) && !(d[449]&0xc0000000u))
+            *settling=true;
+        return !p.flags;
+    }
+    bool postResetIdle(unsigned step){
+        // GwMhwh C02D8000: the last check rejected a single sample pair.
+        // Never repeat a write. Require a fresh, completely stable pair,
+        // even after a transient DSTS change. No delay on a steady port.
+        unsigned detail=0;
+        for(unsigned pass=0;pass<=8;pass++){
+            bool settling=false;
+            if(idle(step>=33 && step<=38,&detail,&settling))return true;
+            if(!settling || pass==8 || !waitUs)break;
+            waitUs(pass<4?25u:1000u);
+        }
+        return reject(step,lostIdle,detail);
     }
     Page reg(unsigned offset) const {
         if(offset==0xf8808 || offset==0xf8810 || offset==0xf8828)
@@ -91,9 +229,15 @@ struct Stock243 {
         }
     }
     bool update(unsigned step,Page p,unsigned mask,unsigned bits,unsigned expected=~0u){
-        if(fault || !p || (bits&~mask))return reject(step,mapping);
         // Only the post-reset steps through the SUSPHY clear may see bit 6.
-        if(!idle(step>=33 && step<=38))return reject(step,lostIdle);
+        if(step>=33){
+            if(!postResetIdle(step))return false;
+        }else if(!idle())return reject(step,lostIdle);
+        return writeChecked(step,p,mask,bits,expected);
+    }
+private:
+    bool writeChecked(unsigned step,Page p,unsigned mask,unsigned bits,unsigned expected=~0u){
+        if(fault || !p || (bits&~mask))return reject(step,mapping);
         unsigned old=*p;
         if(old==~0u)return reject(step,unexpected);
         if(expected!=~0u && old!=expected)return reject(step,unstable);
@@ -106,7 +250,7 @@ struct Stock243 {
         return true;
     }
     bool switchUtmi(unsigned expected){
-        if(!idle() || ss || !refsOn() || (expected&0x109))return reject(11,lostIdle);
+        if(ss || !refsOn() || (expected&0x109))return reject(11,lostIdle);
         // While CLK_DIS is set, only read the always-on wrapper and clock
         // controls. A DWC3 read here could wait for the clock we just gated.
         auto p=q+0x808/4;
@@ -123,6 +267,7 @@ struct Stock243 {
         }
         return true;
     }
+public:
     template<unsigned N> bool apply(unsigned step,const Change (&seq)[N]){
         for(unsigned i=0;i<N;++i){
             auto c=seq[i];
@@ -138,7 +283,7 @@ struct Stock243 {
     }
     // One 12-bit sample. Bit 5 flips its expectation after the successful
     // reset because Usbfn clears ENBLSLPM. No writes on a failed reset.
-    unsigned sample(bool post) const {
+    unsigned sample(bool post,bool deferred=false) const {
         unsigned last=0;
         for(unsigned pass=0;pass<2;++pass){
             sync();
@@ -154,17 +299,34 @@ struct Stock243 {
                 (unsigned((l&0xff00ff)==0x60005)<<4)|
                 (unsigned((h&0x80000140)==(post?0u:256u))<<5)|
                 (unsigned((u&0x81e00000)==0x81600000)<<6)|
-                (unsigned((s&0x10100000)==0x10100000)<<7)|
+                (unsigned((s&0x10100000)==(deferred?0x10000000u:0x10100000u))<<7)|
                 (unsigned((speed&7)==(ss?5u:0u))<<8)|(unsigned(refsOn())<<9);
             if(pass && last!=v)return 3;
             last=v;
         }
         return last;
     }
-    bool start(unsigned rep){
+    bool start(unsigned rep,bool deferred=false){
+        return startStopped(rep,deferred,[&](){return idle();});
+    }
+    // UEFI UsbConfigDxe InitCommon always precedes Usbfn's CSFTRST.
+    // A stopped firmware queue can still contain the old pointer and
+    // a command waiting on PIPE. Reset178 verifies that exact snapshot
+    // instead of pretending that the normal idle() check has passed.
+    template<class Stopped>
+    bool startStopped(unsigned rep,bool deferred,Stopped stopped){
         if(fault || !sync || !waitUs || !d || !q || !link || !ref || !m31 || !eud)
             return reject(1,mapping);
-        if(!idle() || !laneReady())return reject(2,ownership);
+        if(parked || !stopped() || !laneReady())return reject(2,ownership);
+        auto change=[&](unsigned step,Page p,unsigned mask,unsigned bits,unsigned expected=~0u){
+            if(!stopped())return reject(step,lostIdle);
+            return writeChecked(step,p,mask,bits,expected);
+        };
+        auto program=[&](unsigned step,const auto &seq){
+            for(const auto &c:seq)
+                if(!change(step++,reg(c.offset),c.mask,c.bits))return false;
+            return true;
+        };
         if(rep!=readyRepeater)return reject(3,repeaterState,rep);
         unsigned state=Photo243::phy(m31,sync);
         if(state!=readyPhy)return reject(4,phyState,state>>2);
@@ -183,27 +345,42 @@ struct Stock243 {
         if(!refsOn()){
             unsigned usb3=ref[0x4c/4],usb2=ref[0x5c/4];
             if(usb3==~0u || usb2==~0u)return reject(usb3==~0u?7:8,unexpected);
-            if(!(usb3&1) && !update(7,ref+0x4c/4,1,1,usb3))return false;
-            if(!(usb2&1) && !update(8,ref+0x5c/4,1,1,usb2))return false;
+            if(!(usb3&1) && !change(7,ref+0x4c/4,1,1,usb3))return false;
+            if(!(usb2&1) && !change(8,ref+0x5c/4,1,1,usb2))return false;
             waitUs(1500);
         }
         if(!refsOn() || !laneReady() || Photo243::phy(m31,sync)!=readyPhy)
             return reject(9,ownership);
-        if(!ss && !update(10,d+448,7,0,cfg))return false;
-        if(ss ? !apply(11,superSpeed) : !switchUtmi(saved))return false;
-        if(!apply(16,common))return false;
+        if(!ss && !change(10,d+448,7,0,cfg))return false;
+        if(!stopped())return reject(11,lostIdle);
+        if(ss ? !program(11,superSpeed) : !switchUtmi(saved))return false;
+        if(!program(16,common))return false;
         if(!laneReady() || (q[0x810/4]&0x10100000)!=0x10000000)
             return reject(27,ownership);
-        if(!update(28,q+0x810/4,1u<<20,1u<<20,session))return false;
-        unsigned check=sample(false);
-        if(!idle() || (check&(valid|complete))!=(valid|complete))return reject(29,finalState,check);
+        // Dual-role startup must not generate a short connect/disconnect
+        // pulse before selectSpeed. The bootloader has already deasserted
+        // HS session valid. Withdraw any inherited SS indication only, and
+        // let startPeripheral publish both indications after the reset.
+        if(!deferred && !change(28,q+0x810/4,1u<<20,1u<<20,session))return false;
+        unsigned check=sample(false,deferred);
+        if(!stopped() || (check&(valid|complete))!=(valid|complete))return reject(29,finalState,check);
+        if(deferred){
+            if(q[0x810/4]!=session || !powered() || !refsOn())return reject(28,unstable);
+            if(ss){
+                const unsigned before=q[0x830/4];
+                if(before==~0u || !(before&(1u<<24)))return reject(28,ownership);
+                q[0x830/4]=before&~(1u<<24);sync();
+                if(q[0x830/4]!=(before&~(1u<<24)))return reject(28,readback);
+            }
+            parked=true;
+            if(!powered() || (q[0x810/4]&0x10100000u)!=0x10000000u)return reject(28,ownership);
+        }
         return true;
     }
     bool finishReset(){
         if(fault || !idle(true) || !refsOn() || !laneReady())return reject(32,ownership);
         if(!apply(33,afterReset) || !update(44,d+448,7,ss?5u:0u))return false;
-        if(!idle())return reject(45,lostIdle);
-        return true;
+        return postResetIdle(45);
     }
 };
 }

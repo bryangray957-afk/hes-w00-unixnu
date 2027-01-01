@@ -8,7 +8,17 @@
 #include "HesGoodix.h"
 #include "HesTouch.h"
 #include "HesTouchBoard.h"
+#if defined(HES_DAILY) && defined(HES_AFE_PAIR) && defined(HES_TOUCH_QUIET_START)
+extern "C" unsigned hes_panel_dark;
+#endif
+#ifdef HES_TOUCH_DIAG
+#include "HesTouchPath.h"
+extern "C" { unsigned hes_touch_live[7]; }
+#endif
 #include "QcomRpmh.h"
+// FB v1. Zero is reserved for builds without Goodix. These are milestones,
+// not a liveness counter. Bit 7 marks worker creation failure or return.
+#include "HesTouchStage.h"
 #ifdef HES_TOUCH_GPI
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <kern/task.h>
@@ -17,17 +27,37 @@ extern "C" bool hes_touch_attach(hes::GpiDomain *,uint64_t);
 #endif
 extern "C" {
 #include "GeniSpi.h"
-extern unsigned hes_gui_events;
+extern unsigned hes_gui_events,hes_diag_contacts,hes_diag_touch[5];
+unsigned hes_touch_stage=unsigned(TouchStage::Linked);
+// Expose coarse milestones only. Never publish physical addresses or touches.
+unsigned hes_touch_reason;
+unsigned hes_goodix_frames(){
+#ifdef HES_TOUCH_DIAG
+    return __atomic_load_n(&hes_touch_live[3],__ATOMIC_RELAXED);
+#else
+    return ~0u;
+#endif
+}
 extern volatile unsigned hes_ws_submit_ok;
 extern unsigned hes_touch_desktop_submit;
 void hes_record(const char *);
 bool hes_start_digitizer();
+#ifdef HES_HID_QUEUE_DIAG
+void hes_start_hid_queue_diag();
+#endif
 kern_return_t OSKextLoadKextWithIdentifier(const char *);
 IOReturn armcpu_spi_share(uint32_t,void (*)(void *),void *);
 void hesHidInit() __asm__("__GLOBAL__sub_I_NativeHidInput.cpp");
 }
 extern kmod_info_t g_kernel_kmod_info;
+extern "C" void hes_goodix_sleep(unsigned ms){IOSleep(ms);}
 namespace {
+static void touchStage(TouchStage stage){
+    __atomic_store_n(&hes_touch_stage,unsigned(stage),__ATOMIC_RELEASE);
+}
+static void touchStopped(){
+    __atomic_fetch_or(&hes_touch_stage,0x80u,__ATOMIC_RELEASE);
+}
 struct Window {
     IOMemoryMap *map;
     volatile uint32_t *base;
@@ -82,9 +112,11 @@ struct GpiIO {
     static void publish(void *,unsigned){__asm__ volatile("dsb oshst" ::: "memory");}
     static void acquire(){__asm__ volatile("dmb oshld" ::: "memory");}
     static void begin(unsigned n){
-        // Sleep through most of a long frame. A 4508-byte read takes
-        // at least 3.6 ms at 10 MHz. Header probes do not sleep here.
-        if(n>=1600)IOSleep(n/1600);
+        // Both DMA doorbells have been rung. In the touch thread the
+        // deadline sleep yields the CPU while SPI is still shifting data.
+        // The wait loop must still verify both events and the DMA domain.
+        const unsigned us=hes::GpiSpi::wireUs(n,spi.cur_speed_hz);
+        if(us)IODelay(us);
     }
     static bool wait(unsigned i){
         if((i&127)==127)IOSleep(1);
@@ -169,6 +201,7 @@ static bool startGpi(){
     gpi.attempted=true;
     gpi.divider=(clockChoice.src-1)/(10000000u*spi.oversampling)+1;
     if(!gpi.claim()){
+        __atomic_store_n(&hes_touch_reason,0x100u|(gpi.domain.step&255u),__ATOMIC_RELEASE);
         markTransport("DOMAIN",gpi.domain.step,gpi.domain.detail,gpi.instance,gpi.domain.ctl);
         return false;
     }
@@ -328,6 +361,7 @@ static void interrupt(void *){
 }
 static void run(){
     hes::TouchStart gate;
+    touchStage(TouchStage::WaitDesktop);
     hes_record("MARK THP WAIT");
 #ifdef HES_TOUCH_AFTER_DESKTOP
     constexpr bool autoLogin=true;
@@ -340,9 +374,13 @@ static void run(){
         bool armed=gate.armed;
         bool submitted=__atomic_load_n(&hes_touch_desktop_submit,__ATOMIC_ACQUIRE)!=0;
         if(gate.ready(events,__atomic_load_n(&hes_ws_submit_ok,__ATOMIC_ACQUIRE),autoLogin,submitted))break;
-        if(!armed && gate.armed)hes_record("MARK THP DESKTOP WAIT SUBMIT");
+        if(!armed && gate.armed){
+            touchStage(TouchStage::WaitSubmit);
+            hes_record("MARK THP DESKTOP WAIT SUBMIT");
+        }
         IOSleep(100);
     }
+    touchStage(TouchStage::HidInit);
     hes_record("MARK THP HID BEGIN");
     if(OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily")!=KERN_SUCCESS){
         hes_record("MARK THP FAMILY");return;
@@ -354,20 +392,45 @@ static void run(){
     if(OSMetaClass::postModLoad(token) || !hes_start_digitizer()){
         hes_record("MARK THP HID");return;
     }
+#ifdef HES_HID_QUEUE_DIAG
+    hes_start_hid_queue_diag();
+#endif
+    touchStage(TouchStage::ControllerInit);
     if(!vote.open(0x152000)||!halt.open(0x123000)||!rcg.open(0x118000)||
        !pins.open(0xf128000,0x4000)||!rst.open(0xf10d000)||!intr.open(0xf19e000)||
        !se.open(0xa88000,0x4000)||!wrap.open(0xac0000,0x2000)||
        !rsc.open(0x18920000,0x10000)||!db.open(0x81c60000,0x20000)){
+        __atomic_store_n(&hes_touch_reason,1u,__ATOMIC_RELEASE);
         hes_record("MARK THP MAP");return;
     }
     hes_record("MARK THP SE2 BEGIN");
-    if(!controller()){hes_record("MARK THP SE2");return;}
+    if(!controller()){
+        if(!__atomic_load_n(&hes_touch_reason,__ATOMIC_ACQUIRE))
+            __atomic_store_n(&hes_touch_reason,2u,__ATOMIC_RELEASE);
+        hes_record("MARK THP SE2");return;
+    }
     hes_record("MARK THP POWER BEGIN");
-    if(!supplies()){hes_record("MARK THP RAIL");return;}
+    if(!supplies()){
+        __atomic_store_n(&hes_touch_reason,3u,__ATOMIC_RELEASE);
+        hes_record("MARK THP RAIL");return;
+    }
     hes_record("MARK THP RESET");
     static hes::Goodix panel;
+#ifdef HES_AFE_AUDIT
+    hes_record("MARK THP AFE INPUT ONLY");
+#else
     panel.autoSensitivity=true;
-    if(!panel.configure(&spi)){hes_record("MARK THP CONFIG FAIL");return;}
+    panel.stabilize=true;
+#ifdef HES_AFE_PAIR
+    hes_record("MARK THP AFE PAIRED");
+#else
+    hes_record("MARK THP CMR TWO SCANS");
+#endif
+#endif
+    if(!panel.configure(&spi)){
+        __atomic_store_n(&hes_touch_reason,4u,__ATOMIC_RELEASE);
+        hes_record("MARK THP CONFIG FAIL");return;
+    }
     panel.bus.exchange=exchange;
     unsigned attempts;
     auto id=panel.detect([](unsigned ms){IOSleep(ms);},attempts);
@@ -379,13 +442,27 @@ static void run(){
     bool shared=armcpu_spi_share(240,interrupt,&panel)==kIOReturnSuccess;
     if(shared)intr.update(8,1,1);
     hes_record(shared?"MARK THP IRQ":"MARK THP POLL");
+    // The ISR only sets a pending bit. Finish the serialized mailbox
+    // exchange before the polling loop issues its first frame read.
+    hes::Goodix::Start start{};
+    hes_goodix_start_frames(&panel,&start);
+    markTransport("AFE",start.status,start.opcode,start.ack,start.layout);
     unsigned errors=0,frames=0,idle=0,polls=0,reported=0,backoff=0;
     bool touched=false,calibrated=false;
     unsigned probes=0,matricesSeen=0,invalidProbes=0,rejections=0;
+#ifdef HES_TOUCH_QUIET_START
+    const uint64_t quietStart=mach_absolute_time();
+#endif
+    touchStage(TouchStage::Reading);
     for(;;){
+        __atomic_store_n(&hes_diag_touch[0],panel.decoded,__ATOMIC_RELAXED);
         IOSleep(2);
+#ifdef HES_TOUCH_DIAG
+        hes::countLive(hes::TouchLive::Loops);
+#endif
 #ifdef HES_TOUCH_GPI
         if((gpi.selected && !gpi.engine.running) || gpi.fallback.halted){
+            __atomic_store_n(&hes_diag_touch[0],0u,__ATOMIC_RELAXED);
             hes_touch_cancel();hes_record("MARK THP BUS STOP");return;
         }
 #endif
@@ -404,11 +481,22 @@ static void run(){
         bool first=!frames && probes<4;
         if(first || backoff || (!source && (intr.read(4)&1))){
             source=8;
-            if(panel.active && ++idle>=75){hes_touch_cancel();panel.active=0;panel.orientation.observe(nullptr,0);}
-            if(++polls<(backoff?125u:first?1u:panel.active?4u:16u))continue;
+            if(panel.active && ++idle>=75){hes_touch_cancel();panel.clearTracks();panel.orientation.observe(nullptr,0);}
+            if(++polls<hes::probeTicks(backoff,first,panel.active!=0))continue;
             polls=0;
             if(first)++probes;
+#ifdef HES_TOUCH_DIAG
+            hes::countLive(hes::TouchLive::Probes);
+#endif
             auto state=panel.probe();
+#ifdef HES_TOUCH_DIAG
+            if(state==hes::Goodix::SpiError)hes::countLive(hes::TouchLive::SpiErrors);
+#endif
+            if(panel.liftAfterBlank(state,idle)){
+                hes_touch_cancel();
+                panel.clearTracks();
+                panel.orientation.observe(nullptr,0);
+            }
             if(!(reported&(1u<<state))){
                 reported|=1u<<state;
                 hes_record(state==hes::Goodix::SpiError?"MARK THP SPI FAIL":
@@ -440,8 +528,37 @@ static void run(){
             }
         }
         idle=polls=0;
+#if defined(HES_DAILY) && defined(HES_AFE_PAIR) && defined(HES_TOUCH_QUIET_START)
+        const auto dark=__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE)!=0;
+        if(panel.wake.dark!=dark){
+            panel.panelDark(dark);
+            if(dark)hes_touch_cancel();
+            markTransport("GATE",dark,panel.wake.blocked,panel.wake.rebases,frames);
+        }
+        const auto waiting=panel.wake.waiting;
+        const auto rebases=panel.wake.rebases;
+#endif
         unsigned requested=panel.bus.frameBytes;
+#ifdef HES_TOUCH_QUIET_START
+        // A silent or malfunctioning controller must not start training on
+        // the user's first gesture later in the session.
+        if(panel.quiet.learning()){
+            uint64_t elapsed;
+            absolutetime_to_nanoseconds(mach_absolute_time()-quietStart,&elapsed);
+            if(elapsed>=4000000000ull){
+                panel.quiet.expire();
+                hes_record("MARK THP QUIET EXPIRED");
+            }
+        }
+#endif
+#ifdef HES_DRAG_GUARD
+        absolutetime_to_nanoseconds(mach_absolute_time(),&panel.drag.now);
+#endif
         if(!hes_goodix_irq(&panel)){
+#ifdef HES_TOUCH_DIAG
+            hes::countLive(hes::TouchLive::Failures);
+            if(panel.bus.failure==hes::ThpSession::Transfer)hes::countLive(hes::TouchLive::SpiErrors);
+#endif
             if(panel.bus.failure==hes::ThpSession::Decode){
                 unsigned reason=unsigned(panel.lastDecode);
                 if(!(rejections&(1u<<reason))){
@@ -469,6 +586,10 @@ static void run(){
                 }
             }
             if(errors>=16){
+                // A long run of rejected matrices can mean the resting
+                // levels changed. Allow a fresh calibration after backoff.
+                if(panel.bus.failure==hes::ThpSession::Decode &&
+                   panel.lastDecode==hes::Goodix::BadPoints)panel.reset();
                 hes_record("MARK THP BAD FRAME");
                 IOSleep(500);
                 errors=0;backoff=1;
@@ -477,6 +598,64 @@ static void run(){
             IOSleep(10);continue;
         }
         errors=backoff=invalidProbes=0;
+#if defined(HES_DAILY) && defined(HES_AFE_PAIR) && defined(HES_TOUCH_QUIET_START)
+        if(waiting!=panel.wake.waiting || rebases!=panel.wake.rebases ||
+           (!dark && panel.wake.waiting && frames%1200==0))
+            markTransport("RESUME",panel.wake.waiting,panel.wake.blocked,panel.wake.rebases,frames);
+#endif
+#ifdef HES_AFE_PAIR
+        if(!frames || !(frames%1200)){
+            const auto &sc=panel.selfCap;
+            markTransport("CAP",sc.paired,sc.absent,sc.localized,sc.broad);
+        }
+#endif
+#ifdef HES_AFE_AUDIT
+        auto &a=panel.afe;
+        if(a.frames==1 || !(a.frames%300)){
+            markTransport("BLOCKS",a.layout,a.blocks,a.mutualBytes,a.selfBytes);
+            markTransport("PAIRS",a.frames,a.paired,a.absent,a.shortSelf);
+            markTransport("MUTUAL",a.mutual.low,a.mutual.high,a.mutual.fall,a.mutual.rise);
+            markTransport("SELF",a.self.low,a.self.high,a.self.fall,a.self.rise);
+            a.mutual={};a.self={};
+        }
+#endif
+#ifdef HES_DRAG_GUARD
+        {
+            const auto &d=panel.drag;
+#ifdef HES_TOUCH_TRACK
+            static unsigned previousPeak=0,previousSamples=0;
+            unsigned samples=d.weak+d.common;
+            if(d.peak!=previousPeak || samples/8!=previousSamples/8 || (samples && !previousSamples)){
+                previousPeak=d.peak;previousSamples=samples;
+                char msg[96];
+                snprintf(msg,sizeof(msg),"MARK TRACK ms=%u peak=%u weak=%u common=%u",
+                         unsigned(d.now/1000000),d.peak,d.weak,d.common);
+                hes_record(msg);
+            }
+#endif
+            static unsigned lastEvent=~0u;
+            unsigned events=d.extended+d.recovered+d.expired+d.palm+d.split;
+            if(events!=lastEvent && (events<=16 || !(events&15))){
+                lastEvent=events;
+                char line[96];
+                snprintf(line,sizeof(line),"MARK DRAG ext=%u back=%u end=%u palm=%u split=%u",
+                         d.extended,d.recovered,d.expired,d.palm,d.split);
+                hes_record(line);
+            }
+        }
+#endif
+#ifdef HES_TOUCH_DIAG
+        // A tolerated cluster overflow consumed a scan but did not decode.
+        if(panel.lastDecode==hes::Goodix::ValidHeader)hes::countLive(hes::TouchLive::Frames);
+#endif
+        if(panel.lastDecode==hes::Goodix::BadPoints && !(reported&(1u<<23))){
+            reported|=1u<<23;
+            hes_record("MARK THP SKIP SINGLE OVERFLOW");
+        }
+        if(panel.checksumRetry && !(reported&(1u<<22))){
+            reported|=1u<<22;
+            hes_record("MARK THP CHECKSUM RECOVERED");
+        }
         if(panel.bus.retryBytes && !(reported&(1u<<17))){
             reported|=1u<<17;
             hes_record("MARK THP RESIZED");
@@ -489,21 +668,36 @@ static void run(){
                 markTransport("MATRIX",panel.kind,panel.matrixCount,panel.bus.frameBytes,panel.warm());
             }
         }
+        if(!frames)touchStage(TouchStage::FirstFrame);
         if(panel.warm()>=8 && !(reported&(1u<<18))){
             reported|=1u<<18;
+            touchStage(TouchStage::Baseline);
             hes_record("MARK THP BASELINE");
         }
         if(++frames==1)hes_record("MARK THP FRAME");
+#ifdef HES_TOUCH_QUIET_START
+        if(panel.quiet.complete() && !(reported&(1u<<24))){
+            reported|=1u<<24;
+            markTransport("QUIET",panel.quiet.scans,panel.reference[0].limit,
+                          panel.reference[1].limit,panel.threshold);
+        }
+#endif
         if(panel.orientation.done && !calibrated){calibrated=true;hes_record("MARK THP CALIBRATED");}
-        if(panel.active && !touched){touched=true;hes_record("MARK THP CONTACT");}
+        if(panel.decoded)__atomic_add_fetch(&hes_diag_contacts,1u,__ATOMIC_RELAXED);
+        if(panel.decoded && !touched){touched=true;hes_record("MARK THP CONTACT");}
     }
 }
-static void worker(void *,wait_result_t){run();thread_terminate(current_thread());}
+static void worker(void *,wait_result_t){
+    run();
+    touchStopped();
+    thread_terminate(current_thread());
+}
 }
 extern "C" void hes_touch_boot(){
     static unsigned started;
     if(__atomic_exchange_n(&started,1u,__ATOMIC_ACQ_REL))return;
+    touchStage(TouchStage::Starting);
     thread_t th=nullptr;
     if(kernel_thread_start(worker,nullptr,&th)==KERN_SUCCESS)thread_deallocate(th);
-    else hes_record("MARK THP WORKER FAIL");
+    else {touchStopped();hes_record("MARK THP WORKER FAIL");}
 }

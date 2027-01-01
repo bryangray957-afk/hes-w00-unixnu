@@ -39,6 +39,7 @@ struct Request {
     bool ready() const {return s && s->opened && !s->rejected;}
 };
 }
+#ifndef HES_UFS_DATA
 extern "C" unsigned native_ufs_store_mode(void){
 #ifdef HES_STORE_PROBE
     extern void hesProbeOnce();
@@ -90,3 +91,4 @@ extern "C" int native_ufs_store_sync(void){
     hesstore::Request r;
     return r.ready() && r.s->window.sync();
 }
+#endif // !HES_UFS_DATA

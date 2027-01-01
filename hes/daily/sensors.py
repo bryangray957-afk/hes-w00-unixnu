@@ -1,0 +1,153 @@
+"""Build Sheng's in-memory FastRPC / TFTP registry for HES. No general
+Android filesystem pass-through, calibration history or user data."""
+from pathlib import Path
+import io,json,math,re,subprocess,tarfile,sys
+stock=Path(__file__).resolve().parents[2]/'private/hes-android/stock-117'
+vendor=stock/'tree/vendor/etc/sensors'
+cache=stock/'hes-als-registry.json'
+prefix='mnt/vendor/persist/sensors/registry/'
+allow=r'(HES_stk6b9x_0|HES_honor_rgb_light|kaanapali_(?:power_0|irq|dynamic_sensors|qrd_default_sensors)|sns_transport_ppe|sensors_registry)\.json\.[.a-zA-Z_0-9-]+|sns_reg_config'
+def read_android(serial):
+    adb=['adb','-s',serial,'exec-out']
+    assert subprocess.check_output(adb+['getprop ro.build.display.id']).startswith(b'HES-W00 11.0.0.117(')
+    arc=subprocess.check_output(adb+['cd /'+prefix+'registry && tar cf - HES_stk6b9x_0.* HES_honor_rgb_light.* kaanapali_power_0.* kaanapali_irq.* kaanapali_dynamic_sensors.* kaanapali_qrd_default_sensors.* sns_transport_ppe.* sensors_registry.* sns_reg_config'])
+    files={}
+    with tarfile.open(fileobj=io.BytesIO(arc)) as t:
+        for f in t:
+            assert re.fullmatch(allow,f.name) and f.isfile() and 0<f.size<=32768
+            b=t.extractfile(f).read().decode()
+            json.loads(b)
+            files[f.name]=b
+    validate(files)
+    # Keep only the stock light and platform records in the private .117 tree.
+    data=json.dumps(files,sort_keys=True,separators=(',',':'))
+    if cache.exists():assert cache.read_text()==data
+    else:
+        with cache.open('x') as fp:fp.write(data)
+        cache.chmod(0o600)
+    print('HES stock sensor registry',len(files),len(data))
+def validate(files):
+    assert 10<=len(files)<=120
+    for k,v in files.items():
+        assert re.fullmatch(allow,k) and len(v)<=32768
+        json.loads(v)
+    k='stk6b9x_0_platform.config'
+    cfg=json.loads(files['HES_stk6b9x_0.json.'+k])[k]
+    assert int(cfg['slave_config']['data'],0)==0x47 and cfg['owner']=='sns_stk6b9x'
+motion_name='HES_bmi3x0_0.json'
+
+def project_groups(name,config):
+    """Translate .117 nested groups into the flat SEE registry files.
+
+    Use the defaults in the signed vendor image, without replacing factory
+    calibration on the tablet. The generated registry exists in RAM only.
+    """
+    files={}
+    def group(path,src):
+        assert isinstance(src,dict) and isinstance(src.get('owner'),str)
+        fields={'owner':src['owner']}
+        for key,value in src.items():
+            if key=='owner':continue
+            assert re.fullmatch(r'[.]?[a-zA-Z_0-9]+',key)
+            if key.startswith('.'):
+                group(path+key,value)
+                key=key[1:]
+                value={'type':'grp','ver':'0','data':''}
+            else:
+                kind,ver,data=(value[t] for t in ('type','ver','data'))
+                assert kind in ('flt','str','int') and str(ver).isdigit() and isinstance(data,str)
+                if kind=='int':
+                    data=str(int(data,0))
+                elif kind=='flt':
+                    assert math.isfinite(float(data))
+                    data=format(float(data),'.9g')
+                value=dict(type=kind,ver=ver,data=data)
+            assert key not in fields
+            fields[key]=value
+        filename=name+'.'+path
+        assert filename not in files and len(filename)<190
+        files[filename]=json.dumps({path:fields},separators=(',',':'))
+    for root,data in config.items():
+        if root=='config':continue
+        assert re.fullmatch('[a-zA-Z_0-9]+',root)
+        group(root,data)
+    return files
+
+def motion_registry():
+    config=json.loads((vendor/'config'/motion_name).read_text())
+    assert config['config']==dict(hw_platform=['QRD'],platform_family=['160'],platform_subtype=['HES'])
+    platform=config['bmi3x0_0_platform']
+    assert platform['owner']=='bmi3x0'
+    bus=platform['.config']
+    assert bus['vdd_rail']['data']==bus['vddio_rail']['data']=='L1B_E0'
+    assert [int(bus[k]['data'],0) for k in
+            ('bus_type','bus_instance','slave_config','dri_irq_num','min_odr','max_odr')]==[1,3,0,200,20,500]
+    assert [platform['.orient'][k]['data'] for k in 'xyz']==['-x','-y','+z']
+    files=project_groups(motion_name,config)
+    for k in ('accel','gyro'):
+        assert motion_name+'.bmi3x0_0.'+k+'.config' in files
+    return files
+
+def generate(shared,dest,motion=False):
+    reg=json.loads(cache.read_text())
+    validate(reg)
+    if motion:
+        # The six RGB outputs share SEE transport with motion. Keep the
+        # STK ambient-light sensor out of both registry paths.
+        from rgb import registry,source
+        lighting=registry(project_groups,reg)
+        reg={k:v for k,v in reg.items() if not k.startswith('HES_')}
+        reg.update(motion_registry())
+        reg.update(lighting)
+    files={prefix+'registry/'+k:v.encode() for k,v in reg.items()}
+    files[prefix+'registry/DIR']=b'DIR'
+    files[prefix+'parsed_file_list.csv']=''.join(k+'\n' for k in reg if k!='sns_reg_config').encode()
+    files[prefix+'sns_reg_version']=b'version=1'
+    names=[]
+    for n in (vendor/'config/json.lst').read_text().splitlines():
+        if not re.fullmatch('[a-zA-Z0-9_]+[.]json',n):continue
+        if motion and n.startswith('HES_') and n not in (motion_name,source):continue
+        if not (motion and n==motion_name or re.fullmatch(allow,n+'.select')):continue
+        if not (vendor/'config'/n).is_file():continue
+        files['vendor/etc/sensors/config/'+n]=(vendor/'config'/n).read_bytes()
+        names.append(n)
+    assert ('HES_stk6b9x_0.json' in names)==(not motion)
+    if motion:
+        assert names.count(source)==1 and not any(k.startswith('HES_stk6b9x_0') for k in [*names,*reg])
+    assert names.count(motion_name)==int(motion)
+    files['vendor/etc/sensors/config/json.lst']=''.join(n+'\r\n' for n in names).encode()
+    vfs=(shared/'ShengSensorsVfs.h').read_text().replace('519','661').replace('SM8550','SM8850')
+    off=vfs.index('static const char kSnsRegCfg[]')
+    vfs=vfs[:off]+'''static const char kSnsRegCfg[] SHENG_VFS_DC = '''+json.dumps((vendor/'sns_reg_config').read_text())+';\n    '+vfs[vfs.index('static const char vp0[]',off):]
+    if motion:
+        # Qualcomm registry rules match QRD, HES and family 160. Match
+        # the data AND the length, or the subtype lookup reads four extra bytes.
+        vfs=vfs.replace('"Unknown\\n"','"HES\\n"').replace('{ vp2, vd2, 8u }','{ vp2, vd2, sizeof(vd2)-1u }')
+        assert 'vd2[] SHENG_VFS_DC = "HES\\n";' in vfs and '{ vp2, vd2, sizeof(vd2)-1u }' in vfs
+    # HES retains the complete .117 paths for both apps_std and TFTP.
+    # Sheng's enumerator expects stripped keys. The old code stat'ed
+    # both directories successfully but returned zero names on readdir.
+    for short,full in (('config/', 'vendor/etc/sensors/config/'),
+                       ('registry/',prefix+'registry/')):
+        match='sheng_sns_starts_ci(v->ro_files[i].path, "'+short+'")'
+        assert vfs.count(match)==1
+        replacement='sheng_sns_starts_ci(v->ro_files[i].path, "'+full+'")'
+        if short=='registry/':
+            # DIR is the TFTP sentinel. An overlay shadows the ROM record
+            # and the common enumerator adds its basename exactly once.
+            replacement='('+replacement+' &&\n                    '+(
+                '!sheng_sns_eq_ci(sheng_sns_basename(v->ro_files[i].path), "DIR") &&\n'
+                '                    sheng_sns_match_rw(v, v->ro_files[i].path) < 0)')
+        vfs=vfs.replace(match,replacement)
+    (dest/'ShengSensorsVfs.h').write_text(vfs)
+    rows=[]
+    with (dest/'ShengSensorsRegistryData.h').open('w') as f:
+        f.write('#pragma once\n#include "ShengSensorsVfs.h"\n')
+        for i,(k,data) in enumerate(sorted(files.items())):
+            assert data and len(data)<=65536 and len(k)<256
+            f.write('static const uint8_t hesSns%d[]={%s};\n'%(i,','.join(map(str,data))))
+            rows.append('    {%s,hesSns%d,%d},\n'%(json.dumps(k),i,len(data)))
+        f.write('static const ShengSensorRegFile kShengSensorRegFiles[]={\n'+''.join(rows)+'};\n')
+        f.write('static const uint32_t kShengSensorRegFileCount=%du;\n'%len(rows))
+if __name__=='__main__':
+    read_android(sys.argv[1])

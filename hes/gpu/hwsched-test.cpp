@@ -1,6 +1,8 @@
 // Host-only GMU model. Link the same AdrenoHfi.c command writer as the board.
 #include <cassert>
+#include <initializer_list>
 #include <cstdio>
+#define HES_GMU_SINGLE_POLL 1
 #include "hwsched_burst.h"
 using namespace HesSched;
 enum Scenario { Normal, NoReply, BadEcho, Denied, Truncated, BadSize, Secure,
@@ -11,6 +13,8 @@ struct Firmware {
     uint32_t q[1024]{}, s[1024]{};
     AdrenoHfi h{};
     unsigned commands=0, replies=0, start=0, doorbells=0, delays=0;
+    unsigned votes=0,lastLevel=0,lastBw=0,shortDelays=0;
+    bool refuseHigh=false,refuseIdle=false,refuseBus=false,refuseMotion=false,refuseCompute=false;
     Scenario scenario;
     explicit Firmware(Scenario sc): scenario(sc) {
         assert(!AdrenoHfiInitializeStopped(&h,shared,sizeof shared,0x60008000,this,notify));
@@ -20,6 +24,7 @@ struct Firmware {
     bool fault() { return scenario==Failed; }
     unsigned version() { return scenario==OldFeatureData ? 0x20040001 : 0x20070001; }
     void delay() { ++delays; }
+    void shortPause() { ++shortDelays; }
     bool clear() { return true; }
     void emit(const uint32_t *p,unsigned n) {
         unsigned wr=shared[29];
@@ -69,6 +74,12 @@ struct Firmware {
                        w(7)==91 && w(8)==0x62000000 && w(9)==8192 && w(10)==(scenario==Legacy ? 0u : 0xc0cu));
             }
             tx=start; id=10;
+        } else if(id==30){
+            assert(n==4 && w(1)==1);
+            assert(((w(2)==13 || w(2)==14) && w(3)==9) || (w(2)==18 && w(3)==11) ||
+                   (w(2)==11 && (w(3)==5 || w(3)==7)) || (w(2)==7 && (w(3)==3 || w(3)==5)) ||
+                   ((w(2)==1 || w(2)==3) && w(3)==1));
+            lastLevel=w(2);lastBw=w(3);++votes;
         } else {
             constexpr unsigned want[]={11,11,14,11,10,128,134};
             assert(commands<7 && want[commands++]==id);
@@ -104,7 +115,11 @@ struct Firmware {
         }
         uint32_t ack[]={0x10400u|id,tx,0,0};
         if (id==11 && (scenario==FeatureData || scenario==OldFeatureData)) ack[2]=1;
-        if (scenario==Denied) ack[3]=1;
+        if (scenario==Denied || (refuseBus && id==30 && w(3)==7) ||
+                (refuseMotion && id==30 && (lastLevel==13 || lastLevel==14)) ||
+                (refuseHigh && id==30 && lastLevel==11) ||
+                (refuseCompute && id==30 && lastLevel==18) ||
+                (refuseIdle && id==30 && lastLevel==1)) ack[3]=1;
         if (scenario==BadEcho) ack[1]^=1;
         emit(ack,4);
         return 0;
@@ -217,13 +232,109 @@ static void checkBursts() {
     std::printf("HWSCHED burst: %u cases passed, 96 jobs and both wraps checked\n",unsigned(B::Stop));
 }
 #include "hwsched-render-test.inc"
+#include "hwsched-pipeline-test.inc"
 #include "hwsched-vm-test.inc"
 #include "hwsched-globals-test.inc"
+namespace UiTest {
+static Firmware fw(Normal);
+static auto &gHfi=fw.h;
+static auto *hesSchedPort=&fw;
+static HesSched::Render hesRenderer;
+static struct { struct {unsigned perf_index,bw_index;} t; } gM6={{3,1}};
+static struct {unsigned bw;} ihf_gpu_levels[19]{};
+static void hes_record(const char *){}
+static uint64_t gpuDcvsBusyTicks(){return 24680;}
+#define HES_BALDUR_DESKTOP 1
+#define HES_FRAME_BW 1
+#define HES_MOTION_GPU 1
+#define HES_PERF 1
+#include "ui_vote.inc"
+#undef HES_PERF
+#undef HES_MOTION_GPU
+#undef HES_FRAME_BW
+#undef HES_BALDUR_DESKTOP
+static void check(){
+    ihf_gpu_levels[7].bw=3;ihf_gpu_levels[11].bw=5;
+    assert(!hesGmuUiVote(1) && !fw.votes);
+    hesRenderer.active=true;
+    hesRenderer.ts=1;
+    assert(!hesGmuUiVote(1) && !fw.votes);
+    assert(!hesGmuUiVote(3) && !fw.votes);
+    assert(!hesGmuUiVote(6) && !fw.votes);
+    hesRenderer.events.retired=1;
+    assert(hesGmuUiVote(1) && fw.lastLevel==7);
+    assert(hesGmuUiVote(1) && fw.votes==1);
+    assert(hesGmuUiVote(2) && fw.lastLevel==11);
+    assert(!hesGmuUiVote(3) && fw.votes==2);
+    assert(hesGmuUiVote(0) && fw.lastLevel==3);
+    assert(!hesGmuUiVote(3) && fw.votes==3);
+    ihf_gpu_levels[1].bw=1;
+    assert(hesGmuUiVote(3) && fw.lastLevel==1 && hes_panel_gpu()==0x101);
+    assert(hesGmuUiVote(3) && fw.votes==4);
+    assert(hesGmuUiVote(2) && fw.lastLevel==11);
+    assert(hesGmuUiVote(0) && fw.lastLevel==3);
+    fw.refuseIdle=true;
+    assert(!hesGmuUiVote(3) && fw.votes==7 && hes_panel_gpu()==0x103);
+    assert(!hesGmuUiVote(3) && fw.votes==7 && !gHfi.poisoned);
+    assert(hesGmuUiVote(4) && hes_panel_gpu()==0x507);
+    assert(hesGmuUiVote(5) && hes_panel_gpu()==0x70b);
+    assert(hesGmuUiVote(2) && hes_panel_gpu()==0x50b);
+    assert(hesGmuUiVote(4) && hes_panel_gpu()==0x507);
+    assert(hes_gpu_busy_ticks()==24680);
+    assert(hesGmuUiVote(7) && hes_panel_gpu()==0x90d && fw.votes==12);
+    assert(hesGmuUiVote(7) && fw.votes==12);
+    assert(hesGmuUiVote(6) && hes_panel_gpu()==0x90e && fw.votes==13);
+    assert(hesGmuUiVote(6) && fw.votes==13);
+    assert(hesGmuUiVote(5) && fw.votes==14);
+    fw.refuseMotion=true;
+    assert(hesGmuUiVote(6) && fw.votes==16 && hes_panel_gpu()==0x50b && !gHfi.poisoned);
+    assert(hesGmuUiVote(6) && fw.votes==16);
+    assert(hesGmuUiVote(5) && fw.votes==17);
+    assert(hesGmuUiVote(7) && fw.votes==19 && hes_panel_gpu()==0x50b && !gHfi.poisoned);
+    assert(hesGmuUiVote(7) && fw.votes==19);
+    fw.refuseBus=true;
+    assert(hesGmuUiVote(5) && fw.votes==20 && hes_panel_gpu()==0x50b);
+    assert(hesGmuUiVote(5) && fw.votes==20 && !gHfi.poisoned);
+    assert(hesGmuUiVote(4) && fw.votes==21 && hes_panel_gpu()==0x307);
+    assert(hesGmuUiVote(1) && fw.lastLevel==7);
+    // HES_PERF: sustained compute OPP18 / BW11 and matched denial fallback.
+    assert(hesGmuUiVote(8) && fw.votes==22 && fw.lastLevel==18 && fw.lastBw==11 &&
+           hes_panel_gpu()==(18u|(11u<<8)) && !gHfi.poisoned);
+    assert(hesGmuUiVote(8) && fw.votes==22);
+    assert(hesGmuUiVote(2) && fw.votes==23 && fw.lastLevel==11 && fw.lastBw==5);
+    fw.refuseCompute=true;
+    // A matched refusal retires only the compute boost; no UI vote is lost.
+    assert(hesGmuUiVote(8) && fw.votes==24 && !gHfi.poisoned);
+    assert(hesGmuUiVote(8) && fw.votes==24);
+    assert(hesGmuUiVote(2) && fw.votes==24 && !gHfi.poisoned);
+    fw.refuseCompute=false;
+    assert(hesGmuUiVote(1) && fw.votes==25 && fw.lastLevel==7);
+    fw.refuseHigh=true;
+    assert(hesGmuUiVote(2) && fw.votes==27 && fw.lastLevel==3 && !gHfi.poisoned);
+    assert(hesGmuUiVote(2) && fw.votes==27 && hes_gpu_busy_ticks()==0);
+    puts("UI adapter: retirement, deduplication, idle, compute OPP18, denial restore and disable OK");
+}
+}
+
 int main() {
+    UiTest::check();
+    for(auto sc:{Normal,Denied,BadEcho,NoReply}){
+        Firmware fw(sc); Report r{};
+        assert(uiVote(fw.h,fw,r,0,0)==Invalid);
+        auto rc=uiVote(fw.h,fw,r,11,5);
+        assert(rc==(sc==Normal?Ack:sc==Denied?Rejected:sc==NoReply?Timeout:Unexpected));
+        if(sc==NoReply || sc==BadEcho){
+            assert(fw.h.pending_header && uiVote(fw.h,fw,r,11,5)==Invalid);
+            if(sc==NoReply)assert(fw.shortDelays==10 && fw.delays==19 &&
+                                  10*fw.shortDelays+100*fw.delays==2000);
+        }else assert(!fw.h.pending_header && fw.shared[28]==fw.shared[29]);
+    }
+    puts("HFI UI votes: ACK, rejection, bad echo, timeout and outstanding guard OK");
     GlobalTest::test();
     checkContextBad();
     VmTest::test();
     checkRender();
+    checkPipeline();
     checkSecureRequest();
     checkBursts();
     uint32_t pages[7*1024];

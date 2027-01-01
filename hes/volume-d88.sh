@@ -12,13 +12,35 @@ if [[ "${HES_DATA_ROOT:-0}" == 1 ]]; then
   if [[ "${HES_AUTO_LOGIN:-0}" == 1 ]]; then seed=data-hes-login; fi
   if [[ "${HES_DESKTOP_AWAKE:-0}" == 1 ]]; then [[ "$seed" == data-hes-login ]]; seed=data-hes-awake; fi
   if [[ "${HES_DOCK_VISIBLE:-0}" == 1 ]]; then [[ "$seed" == data-hes-awake ]]; seed=data-hes-quiet; fi
+  if [[ "${HES_BOOTJOBS:-0}" == 1 ]]; then [[ "$seed" == data-hes-quiet ]]; seed=data-hes-bootjobs; fi
+  if [[ "${HES_APP_BASELINE:-0}" == 1 ]]; then [[ "$seed" == data-hes-bootjobs ]]; seed=data-hes-bootjobs28; fi
+  if [[ "${HES_QUIET_SYMBOLS:-0}" == 1 ]]; then
+    [[ "$seed" == data-hes-bootjobs28 && "${HES_OFFLINE_OD:-0}" == 1 && "${HES_PAGE_SIZE:-4096}" == 4096 ]]
+    seed=data-hes-symbol29
+    if [[ "${HES_LARGE_UI:-0}" == 1 ]]; then seed=data-hes-large; fi
+    if [[ "${HES_NATIVE_UI:-0}" == 1 ]]; then [[ "$seed" == data-hes-large ]]; seed=data-hes-native-ui-v2; fi
+    if [[ "${HES_ZH_HANS:-0}" == 1 ]]; then [[ "$seed" == data-hes-native-ui-v2 ]]; seed=data-hes-zh-hans-v2; fi
+    if [[ "${HES_DISPLAY_RECOVERY:-0}" == 1 ]]; then [[ "$seed" == data-hes-zh-hans-v2 ]]; seed=data-hes-display-recovery-v2; fi
+    if [[ "${HES_RETINA_TRIAL:-0}" == 1 ]]; then [[ "$seed" == data-hes-display-recovery-v2 ]]; seed=data-hes-retina-trial; fi
+    if [[ "${HES_TABLET_UI:-0}" == 1 ]]; then [[ "$seed" == data-hes-display-recovery-v2 ]]; seed=data-hes-tablet-manual; fi
+    if [[ "${HES_READ_METER:-0}" == 1 ]]; then [[ "$seed" == data-hes-tablet-manual ]]; seed=data-hes-tablet-read-v1; fi
+    if [[ "${HES_HIDPI:-0}" == 1 ]]; then [[ "$seed" == data-hes-zh-hans-v2 ]]; seed=data-hes-hidpi-zh-v2; fi
+  fi
+  if [[ "${HES_USB_SSH:-0}" == 1 ]]; then [[ "$seed" == data-hes-quiet ]]; seed=data-hes-usb; fi
   if python3.14 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["page_size"]!=16384)' "$w/kernel.json"; then
     export UNIXNU_PAGE_SIZE=16384
     cp "../private/hes16/$seed.dbr" "$w/root.img"
   else
     export UNIXNU_PAGE_SIZE=4096
     if [[ "${HES_OFFLINE_OD:-0}" == 1 ]]; then
-      cp "../private/hes16/$seed.dbr" "$w/root.img"
+      if [[ "${HES_DAILY:-0}" == 1 ]]; then
+        [[ "$seed" == data-hes-tablet-read-v1 ]]
+        daily_seed=data-hes-daily.dbr
+        if [[ ${HES_EXTERNAL_SEED:-0} == 1 ]]; then daily_seed=external.dbr; fi
+        cp "${HES_DAILY_WORK:?}/$daily_seed" "$w/root.img"
+      else
+        cp "../private/hes16/$seed.dbr" "$w/root.img"
+      fi
     else
       cp ../private/hes-data/data.dbr "$w/root.img"
     fi

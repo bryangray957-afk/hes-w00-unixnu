@@ -8,6 +8,13 @@ struct GpiSpi {
     static constexpr unsigned block=0xa00000-0x10000+0x20000,stride=0x4000,instances=5;
     static constexpr unsigned event=0x1000,evDoor=0x2100,control=0x3000;
     static constexpr unsigned ec=256,tc=64,tx=0x2000,rx=0x5000,maxBytes=8192+8;
+    // Only the long, serialized 8-bit duplex DMA reads can sleep through
+    // the wire time. Keep the short control/header probes immediate.
+    static constexpr unsigned wireUs(unsigned bytes,unsigned hz){
+        if(bytes<1600 || bytes>maxBytes || !hz || hz>10000000)return 0;
+        const unsigned rate=hz<5000000?10000000:hz;
+        return unsigned((uint64_t(bytes)*8000000ull)/rate);
+    }
     static constexpr unsigned addr=GpiSpace::bus;
     static constexpr unsigned ring(unsigned k){return 0x1000+k*tc*16;}
     static constexpr unsigned ch(unsigned k){return k*128;}

@@ -1,0 +1,219 @@
+--- a/osfmk/vm/vm_pageout.c
++++ b/osfmk/vm/vm_pageout.c
+@@ -1823,6 +1823,29 @@
+ 	 * The number of pages that the memorystatus subsystem considers "available".
+ 	 */
+ 	vm_pageout_stats[vm_pageout_stat_now].memstat_available_pages = memorystatus_get_available_page_count();
++
++	/* Sample existing VM accounting without allocating or scanning VM queues. */
++	static unsigned hes_vm_sample;
++	unsigned n = __atomic_add_fetch(&hes_vm_sample, 1u, __ATOMIC_RELAXED);
++	if (n == 1 || !(n & 7) || vm_page_free_count < vm_page_free_reserved) {
++		extern void hes_record(const char *);
++		char line[96];
++		uint64_t ns;
++#ifdef HES_HIGH_RAM
++		if (n == 1 || n == 128 || n == 1024) {
++			snprintf(line, sizeof(line), "MARK RAMWIN page=%u span=%u actual=%u managed=%u",
++			    (unsigned)PAGE_SIZE, (unsigned)(gPhysSize / PAGE_SIZE),
++			    (unsigned)(mem_actual / PAGE_SIZE), (unsigned)(max_mem / PAGE_SIZE));
++			hes_record(line);
++		}
++#endif
++		absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++		snprintf(line, sizeof(line), "MARK VM4K ms=%u free=%u goal=%u avail=%u wire=%u comp=%u",
++		    (unsigned)(ns / 1000000), vm_page_free_count, (unsigned)vm_page_free_target,
++		    (unsigned)vm_pageout_stats[vm_pageout_stat_now].memstat_available_pages,
++		    vm_page_wire_count, (unsigned)VM_PAGE_COMPRESSOR_COUNT);
++		hes_record(line);
++	}
+ 	/* The number of pages which are neither wired nor being used to store compressed data */
+ 	vm_pageout_stats[vm_pageout_stat_now].vm_noncompressor_pages = AVAILABLE_NON_COMPRESSED_MEMORY;
+ 
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -728,11 +728,19 @@
+ 	buf[n] = 0;
+ 	hes_early_line(2, buf);
+ }
++/* Export only the syndrome and a possible null-page offset to EP0. */
++uint64_t hes_kernel_fault;
+ void hes_fault_rows(const char *, uint64_t, uint64_t, uint64_t, uint64_t, unsigned);
+ void
+ hes_fault_rows(const char *msg, uint64_t pc, uint64_t lr, uint64_t esr, uint64_t far, unsigned flavor)
+ {
+ 	static unsigned captured_fault;
++	if (!strcmp(msg, "Kernel data abort.")) {
++		uint64_t empty = 0;
++		uint64_t detail = (esr << 32) | (far < 4096 ? far : 0xffffffffu);
++		__atomic_compare_exchange_n(&hes_kernel_fault, &empty, detail, false,
++		    __ATOMIC_RELEASE, __ATOMIC_RELAXED);
++	}
+ 	if (hes_trace_active != 2 || __atomic_exchange_n(&captured_fault, 1, __ATOMIC_RELAXED)) {
+ 		return;
+ 	}
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1287,7 +1287,13 @@
+ 				  (void)ml_nofault_copy((vm_offset_t)proc_name_address(bp),
+ 				      (vm_offset_t)comm, sizeof(comm) - 1);
+ 			  }
+-			  if (hesAmfiCopy) {
++			  extern uint64_t hes_kernel_fault;
++			  uint64_t fault = __atomic_load_n(&hes_kernel_fault, __ATOMIC_ACQUIRE);
++			  if (fault && !strncmp(first_message, "Kernel data abort.", sizeof("Kernel data abort.") - 1)) {
++				  snprintf(hes_first_message, sizeof(hes_first_message),
++				      "%.100s | HES FAULT esr=%x low=%x", first_message,
++				      (unsigned)(fault >> 32), (unsigned)fault);
++			  } else if (hesAmfiCopy) {
+ 				  extern const char *hes_copy_label(void);
+ 				  snprintf(hes_first_message, sizeof(hes_first_message),
+ 				      "%.150s | AMFI-COPY proc=%.32s %.63s", first_message,
+--- a/bsd/uxkern/ux_exception.c
++++ b/bsd/uxkern/ux_exception.c
+@@ -172,6 +172,14 @@
+ 		}
+ 	}
+ 
++	if (exception == EXC_BAD_ACCESS && !strcmp(p->p_comm, "WindowServer")) {
++		extern void hes_record(const char *);
++		char line[96];
++		snprintf(line, sizeof(line), "MARK WSFAULT pid=%d code=%llx sig=%d",
++		    proc_getpid(p), (unsigned long long)code, ux_signal);
++		hes_record(line);
++	}
++
+ 	/* Send signal to thread */
+ 	if (ux_signal != 0) {
+ 		ut->uu_exception = exception;
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -84,6 +84,7 @@
+ 
+ #include <sys/cdefs.h>
+ #include <sys/param.h>
++#include <kern/clock.h>
+ #include <sys/systm.h>
+ #include <sys/filedesc.h>
+ #include <sys/kernel.h>
+@@ -412,6 +413,76 @@
+ static errno_t exec_handle_spawnattr_policy(proc_t p, thread_t thread, int psa_apptype, uint64_t psa_qos_clamp,
+     task_role_t psa_darwin_role, struct exec_port_actions *port_actions);
+ static void exec_port_actions_destroy(struct exec_port_actions *port_actions);
++
++/* XNU uptime, independent of USB queue depth. No argv, document or file path. */
++uint64_t hes_foreground_exec_tick;
++static int hes_settings_pid;
++extern thread_t get_firstthread(task_t);
++void hes_desktop_stall(unsigned, unsigned, unsigned);
++
++/* Called only from the existing HID registry reader, after all input and
++ * display locks are released. Use the first live thread of each process.
++ * Do not retain a task across samples, inspect user memory, or walk stacks. */
++void
++hes_desktop_stall(unsigned ms, unsigned phase, unsigned ws)
++{
++	const unsigned pids[] = { ws, (unsigned)__atomic_load_n(&hes_settings_pid, __ATOMIC_ACQUIRE) };
++	for (unsigned i = 0; i < 2; ++i) {
++		if (!pids[i]) continue;
++		proc_t p = proc_find((int)pids[i]);
++		if (!p) continue;
++		task_t t = proc_task(p);
++		thread_t th = t && !strcmp(proc_best_name(p), i ? "System Settings" : "WindowServer") ?
++		    get_firstthread(t) : THREAD_NULL;
++		proc_rele(p);
++		if (!th) continue;
++		unsigned hint = thread_get_block_hint(th);
++		unsigned switches = (unsigned)thread_c_switch(th);
++		uint64_t last = thread_last_run_time(th), now = mach_absolute_time(), ns = 0;
++		thread_deallocate(th);
++		if (last && now >= last) absolutetime_to_nanoseconds(now - last, &ns);
++		extern void hes_record(const char *);
++		char line[96];
++		snprintf(line, sizeof(line), "MARK HIDWAIT %x %x %x %x %x %x %x",
++		    ms, phase, i, pids[i], hint, switches, (unsigned)(ns / 1000000));
++		hes_record(line);
++	}
++}
++
++static void
++hes_desktop_exec(const char *name, int pid)
++{
++	uint64_t tick = mach_absolute_time();
++	bool app = !strcmp(name, "System Settings") || !strcmp(name, "Safari") ||
++	    !strcmp(name, "Notes") || !strcmp(name, "Calculator") ||
++	    !strcmp(name, "Preview") || !strcmp(name, "TextEdit");
++	if (!strcmp(name, "System Settings")) {
++		__atomic_store_n(&hes_settings_pid, pid, __ATOMIC_RELEASE);
++	}
++	if (app) {
++		__atomic_store_n(&hes_foreground_exec_tick, tick, __ATOMIC_RELEASE);
++	}
++	if (!app && strcmp(name, "WindowServer") && strcmp(name, "loginwindow") &&
++	    strcmp(name, "Finder") && strcmp(name, "Dock") && strncmp(name, "Wallpaper", 9) &&
++	    strcmp(name, "VTDecoderXPCService")) {
++		return;
++	}
++	for (unsigned i = 0; name[i]; ++i) {
++		unsigned c = (unsigned char)name[i];
++		if (i >= 32 || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
++		    (c >= '0' && c <= '9') || c == ' ' || c == '_' || c == '-' || c == '.')) {
++			return;
++		}
++	}
++	extern void hes_record(const char *);
++	uint64_t ns;
++	char line[96];
++	absolutetime_to_nanoseconds(tick, &ns);
++	snprintf(line, sizeof(line), "MARK GUI exec ms=%u pid=%d %.32s",
++	    (unsigned)(ns / 1000000), pid, name);
++	hes_record(line);
++}
++
+ 
+ /*
+  * exec_add_user_string
+@@ -5700,6 +5771,7 @@
+ 			extern void hes_early_line(unsigned, const char *);
+ 			const char *image_name = proc_best_name(p);
+ 			extern void hes_record(const char *);
++			hes_desktop_exec(image_name, proc_getpid(p));
+ 			if (proc_getpid(p) < 256) {
+ 				char event[96];
+ 				snprintf(event, sizeof(event), "EXEC %d %s", proc_getpid(p), image_name);
+@@ -6363,6 +6435,7 @@
+ 			extern void hes_early_line(unsigned, const char *);
+ 			const char *image_name = proc_best_name(p);
+ 			extern void hes_record(const char *);
++			hes_desktop_exec(image_name, proc_getpid(p));
+ 			if (proc_getpid(p) < 256) {
+ 				char event[96];
+ 				snprintf(event, sizeof(event), "EXEC %d %s", proc_getpid(p), image_name);
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -78,6 +78,7 @@
+ #include <stdatomic.h>
+ 
+ #include <sys/param.h>
++#include <kern/clock.h>
+ #include <sys/systm.h>
+ #include <sys/ioctl.h>
+ #include <sys/proc_internal.h>
+@@ -1779,6 +1780,17 @@
+ 		extern unsigned hes_watchdog_exits[2];
+ 		unsigned slot = exit_reason->osr_code == 0x3e9ULL ? 0 : 1;
+ 		__atomic_fetch_add(&hes_watchdog_exits[slot], 1, __ATOMIC_RELAXED);
++	}
++	if (!strncmp(p->p_comm, "Wallpaper", 9)) {
++		extern void hes_record(const char *);
++		uint64_t ns;
++		char line[96];
++		absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++		snprintf(line, sizeof(line), "MARK GUI wall_exit ms=%u pid=%d sig=%d ns=%u code=%llx",
++		    (unsigned)(ns / 1000000), proc_getpid(p), rv & 127,
++		    exit_reason ? exit_reason->osr_namespace : 0u,
++		    exit_reason ? (unsigned long long)exit_reason->osr_code : 0ULL);
++		hes_record(line);
+ 	}
+ 	if (proc_getpid(p) < 256 || (rv & 127)) {
+ 		extern void hes_record(const char *);

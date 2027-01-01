@@ -1,0 +1,189 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -315,6 +315,111 @@
+ /* HES D48: map before panic, never allocate from the panic path. */
+ static volatile uint32_t *hes_restart_reason;
+ static void hes_reset_status(const char *);
++/* HES desktop only. Same single SDAM byte and v8 channel as D143/D146.
++ * Map and check while the VM is live. No writes to SDAM before final sync. */
++static volatile uint32_t *hes_map_reg(uintptr_t);
++static struct {
++	volatile uint32_t *core, *ids, *owners, *obs, *ch;
++	bool armed;
++} hes_fb_bus;
++#define HES_FB_ID 0x1d4u
++
++static bool
++hes_fb_owned(void)
++{
++	return hes_fb_bus.core[0] == 0x80000001u &&
++	       (hes_fb_bus.core[1] & 8191u) == 2048 &&
++	       (hes_fb_bus.ids[HES_FB_ID] & 8191u) == 0x71 &&
++	       !(hes_fb_bus.owners[HES_FB_ID] & 7u);
++}
++
++static bool
++hes_fb_done(volatile uint32_t *port)
++{
++	__asm__ volatile("dsb sy" ::: "memory");
++	for (unsigned n = 0; n < 100000; ++n) {
++		unsigned status = port[2];
++		if (status & 1u) {
++			__asm__ volatile("dsb sy" ::: "memory");
++			return status == 1;
++		}
++	}
++	return false;
++}
++
++static bool
++hes_fb_check(unsigned expected)
++{
++	if (!hes_fb_owned()) {
++		return false;
++	}
++	hes_fb_bus.obs[0] = (1u << 27) | (0x48u << 4);
++	return hes_fb_done(hes_fb_bus.obs) && (hes_fb_bus.obs[6] & 255u) == expected &&
++	       hes_fb_owned();
++}
++
++unsigned hes_fb_prepare(void);
++unsigned
++hes_fb_prepare(void)
++{
++	hes_fb_bus.core = hes_map_reg(0xc400000);
++	hes_fb_bus.ids = (volatile uint32_t *)ml_io_map(0xc403000, 8192);
++	hes_fb_bus.owners = (volatile uint32_t *)ml_io_map(0xc42a000, 8192);
++	hes_fb_bus.obs = hes_map_reg(0xc4c0000 + HES_FB_ID * 32);
++	hes_fb_bus.ch = hes_map_reg(0xc900000 + HES_FB_ID * 512);
++	if (!hes_fb_bus.core || !hes_fb_bus.ids || !hes_fb_bus.owners ||
++	    !hes_fb_bus.obs || !hes_fb_bus.ch || !hes_fb_owned()) {
++		return 1;
++	}
++	for (unsigned i = 0; i < 2048; ++i) {
++		if (i != HES_FB_ID && (hes_fb_bus.ids[i] & 8191u) == 0x71 &&
++		    !(hes_fb_bus.owners[i] & 7u)) {
++			return 2;
++		}
++	}
++	if (!hes_fb_check(0)) {
++		return 3;
++	}
++	register uint64_t fn __asm__("x0") = 0x8400000a;
++	register uint64_t reset __asm__("x1") = 0x84000009;
++	__asm__ volatile("smc #0" : "+r"(fn), "+r"(reset) ::
++	    "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
++	    "x12", "x13", "x14", "x15", "x16", "x17", "cc", "memory");
++	if ((uint32_t)fn != 0) {
++		return 4;
++	}
++	hes_fb_bus.armed = true;
++	return 0;
++}
++
++void hes_desktop_fastboot(void);
++void
++hes_desktop_fastboot(void)
++{
++	if (!hes_fb_bus.armed) {
++		return;
++	}
++	hes_fb_bus.armed = false;
++	if (!hes_fb_check(0)) {
++		return;
++	}
++	hes_fb_bus.ch[4] = 2u << 1;
++	__asm__ volatile("dsb sy" ::: "memory");
++	if (!hes_fb_owned()) {
++		return;
++	}
++	hes_fb_bus.ch[0] = 0x48u << 4;
++	if (!hes_fb_done(hes_fb_bus.ch) || !hes_fb_check(4)) {
++		return;
++	}
++	/* Never retry or clear a potentially committed SDAM write. */
++	__asm__ volatile("dsb sy\n\tmov x0, #9\n\tmovk x0, #0x8400, lsl #16\n\t"
++	    "mov x1, xzr\n\tmov x2, xzr\n\tmov x3, xzr\n\tsmc #0"
++	    ::: "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8",
++	    "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "cc", "memory");
++
++}
++
+ void hes_panic_fastboot(void);
+ void
+ hes_panic_fastboot(void)
+--- a/bsd/kern/kern_shutdown.c
++++ b/bsd/kern/kern_shutdown.c
+@@ -71,6 +71,42 @@
+ 
+ #include <sys/kdebug.h>
+ 
++#include <pexpert/pexpert.h>
++extern void hes_desktop_fastboot(void);
++extern unsigned hes_fb_prepare(void);
++extern void hes_record(const char *);
++
++/* The GUI requests a destination only. It cannot authorize a reboot.
++ * Inspect the volatile home before unmount. Never read file contents. */
++static bool
++hes_fastboot_requested(int howto)
++{
++	unsigned enabled = 0;
++	if (howto & (RB_PANIC | RB_HALT | RB_UPSDELAY | RB_NOSYNC | RB_QUICK) ||
++	    !PE_parse_boot_argn("hes-fbmenu", &enabled, sizeof(enabled)) || enabled != 1) {
++		return false;
++	}
++	vnode_t vp = NULLVP;
++	vfs_context_t ctx = vfs_context_current();
++	if (vnode_lookup("/Users/hes/.hes-fastboot-once", VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx)) {
++		return false;
++	}
++	struct vnode_attr va;
++	VATTR_INIT(&va);
++	VATTR_WANTED(&va, va_uid);
++	VATTR_WANTED(&va, va_mode);
++	VATTR_WANTED(&va, va_create_time);
++	struct timeval now;
++	microtime(&now);
++	bool ok = vnode_isdir(vp) && !vnode_getattr(vp, &va, ctx) &&
++	    VATTR_IS_SUPPORTED(&va, va_uid) && VATTR_IS_SUPPORTED(&va, va_mode) &&
++	    VATTR_IS_SUPPORTED(&va, va_create_time) && va.va_uid == 501 &&
++	    (va.va_mode & 07777) == 0700 && va.va_create_time.tv_sec <= now.tv_sec &&
++	    va.va_create_time.tv_sec > now.tv_sec - 45;
++	vnode_put(vp);
++	return ok;
++}
++
+ uint32_t system_inshutdown = 0;
+ uint32_t final_shutdown_stage = 0;
+ 
+@@ -186,6 +222,7 @@
+ reboot_kernel(int howto, char *message)
+ {
+ 	int hostboot_option = 0;
++	bool hes_fb = false;
+ 	uint64_t startTime;
+ 
+ 	if ((howto & (RB_PANIC | RB_QUICK)) == (RB_PANIC | RB_QUICK)) {
+@@ -199,6 +236,11 @@
+ 		return EBUSY;
+ 	}
+ 
++	unsigned fb_status = hes_fastboot_requested(howto) ? hes_fb_prepare() : 5;
++	hes_fb = fb_status == 0;
++	char fb_note[64];
++	snprintf(fb_note, sizeof(fb_note), "MARK FB PREP flags=%x status=%u", howto, fb_status);
++	hes_record(fb_note);
+ 	lck_mtx_lock(&vm_swap_data_lock);
+ 
+ 	/* Turn OFF future swapfile reclaimation / compaction etc.*/
+@@ -352,6 +394,9 @@
+ 		hostboot_option = HOST_REBOOT_UPSDELAY;
+ 	}
+ 
++	if (hes_fb && !hostboot_option) {
++		hes_desktop_fastboot();
++	}
+ 	host_reboot(host_priv_self(), hostboot_option);
+ 	/*
+ 	 * should not be reached

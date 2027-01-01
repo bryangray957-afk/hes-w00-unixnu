@@ -8,7 +8,7 @@ board=(here/'test-canoe-s1.cpp').read_text().split('int main()')[0]
 entry=(here.parent/'display/canoe_io.inc').read_text()
 take=entry[entry.index('    bool takeDomain()'):entry.index('#endif',entry.index('    bool takeDomain()'))]
 driver=harness['dispatch'].replace('#include "canoe_parallel.inc"',harness['lane'])
-source='#define HES_UFS_S1 1\n'+harness['code'].split('struct Device:StreamMock')[0]+board+r'''
+source='#define HES_UFS_S1 1\n#include <stdlib.h>\n'+harness['code'].split('struct Device:StreamMock')[0]+board+r'''
 struct TestDomain:Board {
     CanoeS1 &s1=d;
     bool attached(){return d.phase()==d.Live;}
@@ -92,7 +92,7 @@ struct Device:StreamMock {
         reg[b/4]=reg[a/4]=v;
         if(++posted==commands)ready.notify_all();
     }
-    void waitQueue(unsigned lane,unsigned,unsigned,bool){
+    void waitQueue(unsigned lane,unsigned,unsigned,bool,unsigned=0){
         unique_lock<mutex> l(mmio);
         assert(ready.wait_for(l,chrono::seconds(2),[&]{return posted==commands;}));
         if(lane && firstFault){
@@ -146,7 +146,7 @@ int main(int argc,char **argv){
             bool pair=io.pairs && i<io.expected/2;
             unsigned first=pair && io.reverse?io.expected-i-1:i;
             unsigned last=io.expected-first-1;
-            auto id=hesQueueRead(57510656+i*64,28,false,nullptr,lease[first].lease.bus,
+            auto id=hesQueueRead(57510656+i*64,pair?56:28,false,nullptr,lease[first].lease.bus,
                                  nullptr,pair?lease[last].lease.bus:0);
             assert(id==io.expected-1-i);
         }

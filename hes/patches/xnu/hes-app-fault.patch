@@ -1,0 +1,96 @@
+--- a/bsd/uxkern/ux_exception.c
++++ b/bsd/uxkern/ux_exception.c
+@@ -36,6 +36,7 @@
+ 
+ #include <mach/boolean.h>
+ #include <mach/exception.h>
++#include <kern/clock.h>
+ #include <mach/kern_return.h>
+ 
+ #include <sys/proc.h>
+@@ -183,6 +184,35 @@
+ 		hes_record(line);
+ 	}
+ 
++	/* Match fault time to a later service exit by PID and signal. Never
++	 * copy a user address, instruction pointer or memory into USB logs. */
++	if (exception == EXC_BAD_ACCESS && (ux_signal == SIGSEGV || ux_signal == SIGBUS)) {
++		const char *image = proc_best_name(p);
++		static const char * const names[] = {
++			"Safari", "com.apple.WebKit.GPU", "com.apple.WebKit.WebContent",
++			"com.apple.WebKit.Networking", "System Settings", "Dock",
++			"Notes", "Calculator", "Preview", "TextEdit"
++		};
++		static unsigned counts[sizeof(names) / sizeof(names[0])];
++		for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
++			if (strcmp(image, names[i])) continue;
++			unsigned n = __atomic_add_fetch(counts + i, 1u, __ATOMIC_RELAXED);
++			if (n > 8 && (n & (n - 1))) break;
++			extern void hes_record(const char *);
++			extern unsigned hes_recent_vm_codes(uint64_t);
++			extern unsigned int vm_page_free_count, vm_page_free_reserved;
++			uint64_t ns;
++			char line[96];
++			absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++			snprintf(line, sizeof(line), "MARK APPFAULT %x %x %x %x %x %x %x %x",
++			    (unsigned)(ns / 1000000), (unsigned)proc_getpid(p), (unsigned)code,
++			    (unsigned)ux_signal, (unsigned)((uint64_t)subcode < PAGE_SIZE),
++			    hes_recent_vm_codes(thread_tid(thread)), vm_page_free_count, vm_page_free_reserved);
++			hes_record(line);
++			break;
++		}
++	}
++
+ 	/* Send signal to thread */
+ 	if (ux_signal != 0) {
+ 		ut->uu_exception = exception;
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -416,7 +416,7 @@
+ 
+ /* XNU uptime, independent of USB queue depth. No argv, document or file path. */
+ uint64_t hes_foreground_exec_tick;
+-static int hes_settings_pid;
++static int hes_settings_pid, hes_safari_pid;
+ extern thread_t get_firstthread(task_t);
+ void hes_desktop_stall(unsigned, unsigned, unsigned);
+ 
+@@ -426,13 +426,20 @@
+ void
+ hes_desktop_stall(unsigned ms, unsigned phase, unsigned ws)
+ {
+-	const unsigned pids[] = { ws, (unsigned)__atomic_load_n(&hes_settings_pid, __ATOMIC_ACQUIRE) };
+-	for (unsigned i = 0; i < 2; ++i) {
++	/* Phase 3 is a sparse post-release sample on a moving desktop. */
++	extern unsigned hes_dock_snapshot[7];
++	static const char * const names[] = { "WindowServer", "System Settings", "Dock", "Safari" };
++	const unsigned pids[] = {
++		ws, (unsigned)__atomic_load_n(&hes_settings_pid, __ATOMIC_ACQUIRE),
++		__atomic_load_n(&hes_dock_snapshot[0], __ATOMIC_RELAXED),
++		(unsigned)__atomic_load_n(&hes_safari_pid, __ATOMIC_ACQUIRE)
++	};
++	for (unsigned i = phase == 3 ? 1 : 0; i < (phase == 3 ? 4 : 2); ++i) {
+ 		if (!pids[i]) continue;
+ 		proc_t p = proc_find((int)pids[i]);
+ 		if (!p) continue;
+ 		task_t t = proc_task(p);
+-		thread_t th = t && !strcmp(proc_best_name(p), i ? "System Settings" : "WindowServer") ?
++		thread_t th = t && !strcmp(proc_best_name(p), names[i]) ?
+ 		    get_firstthread(t) : THREAD_NULL;
+ 		proc_rele(p);
+ 		if (!th) continue;
+@@ -458,11 +465,14 @@
+ 	    !strcmp(name, "Preview") || !strcmp(name, "TextEdit");
+ 	if (!strcmp(name, "System Settings")) {
+ 		__atomic_store_n(&hes_settings_pid, pid, __ATOMIC_RELEASE);
++	} else if (!strcmp(name, "Safari")) {
++		__atomic_store_n(&hes_safari_pid, pid, __ATOMIC_RELEASE);
+ 	}
+ 	if (app) {
+ 		__atomic_store_n(&hes_foreground_exec_tick, tick, __ATOMIC_RELEASE);
+ 	}
+ 	if (!app && strcmp(name, "WindowServer") && strcmp(name, "loginwindow") &&
++	    strncmp(name, "com.apple.WebKit.", 17) &&
+ 	    strcmp(name, "Finder") && strcmp(name, "Dock") && strncmp(name, "Wallpaper", 9) &&
+ 	    strcmp(name, "VTDecoderXPCService")) {
+ 		return;

@@ -14,13 +14,13 @@ assert s.count(mark)==1
 PY
 /bin/bash -n "$w/ram-input.sh"
 tmp=$(mktemp -d /private/tmp/hes-ram.XXXXXX)
-trap 'rmdir "$tmp"' EXIT
+trap 'rmdir "$tmp" || :' EXIT
 hdiutil attach -nobrowse -owners off -mountpoint "$tmp" "$w/root.dmg"
-trap 'hdiutil detach "$tmp" && rmdir "$tmp"' EXIT
+trap 'hdiutil detach "$tmp" && rmdir "$tmp" || :' EXIT
 cmp hes/scripts/d104-input.sh "$tmp/private/etc/d104-input.sh"
 install -m444 "$w/ram-input.sh" "$tmp/private/etc/d104-input.sh"
 cmp "$w/ram-input.sh" "$tmp/private/etc/d104-input.sh"
 hdiutil detach "$tmp"
 trap - EXIT
-rmdir "$tmp"
+rmdir "$tmp" || :
 python3.14 hes/scripts/owners-d43.py "$w/root.dmg"

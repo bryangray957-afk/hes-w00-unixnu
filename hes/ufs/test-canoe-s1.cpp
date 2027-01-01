@@ -10,7 +10,16 @@ struct Board : ContextIO {
     static constexpr uint64_t root=0x215000000ull,extension=0x210000000ull;
     CanoeS1 d{};
     bool busy=false,lost=false,ignore=false,timeout=false;
-    unsigned writes=0,drains=0;
+    unsigned writes=0,drains=0,tlbivas=0;
+    uint64_t lastTlbiva=0;
+#ifdef HES_S1_DIAG
+    uint64_t diagNow=0,diag[4]{};
+    uint64_t diagClock(){return ++diagNow;}
+    void diagCharge(CanoeS1::Part i,uint64_t begin,uint64_t end){
+        assert(end==begin+1); // no nested timers
+        diag[i]+=end-begin;
+    }
+#endif
     Board(){
         assert(bindPages(0,gr,cb));
         gr[0]=0x1f000;gr[512]=1;
@@ -26,6 +35,11 @@ struct Board : ContextIO {
         if(ignore && !a && v==d.request)return;
         if(timeout && a==0x7f0)cb[0x7f4/4]=1;
         ContextIO::contextWrite(a,v);
+    }
+    void tlbInvalidateLeaf(uint64_t v){
+        ++tlbivas;
+        lastTlbiva=v;
+        ContextIO::tlbInvalidateLeaf(v);
     }
     bool waitUs(unsigned){return true;}
     uint64_t walk(uint64_t iova){
@@ -76,15 +90,22 @@ int main(){
     assert(clash.append(0x234000000ull+63*0x40000+27*8192,b.base));
     assert(d.map(b,clash,blocked)==CanoeIova::Unavailable);
     assert(d.release(b,leases[0],true));
+    assert(b.tlbivas==28 && (b.lastTlbiva>>48)==0 &&
+           b.lastTlbiva==((((leases[0].lease.bus+27*4096)>>12)&((1ull<<44)-1))));
     assert(d.map(b,clash,blocked)==CanoeIova::Unavailable && !b.walk(d.client));
     for(unsigned t=64;--t;){
         assert(d.release(b,leases[t],true));
         assert(!b.walk(leases[t].lease.bus));
     }
     assert(d.stats[3]==1792 && d.stats[4]==64 && !d.used);
-    assert(b.drains==initial+64);
+    assert(b.drains==initial+64 && b.tlbivas==1792);
     assert(d.map(b,clash,blocked)==CanoeIova::Mapped && b.walk(d.client)==clash.pa[0]);
     assert(d.release(b,blocked,true) && !b.walk(d.client) && b.drains==initial+65);
+    assert(b.tlbivas==1793 && b.lastTlbiva==(((d.client>>12)&((1ull<<44)-1))));
+#ifdef HES_S1_DIAG
+    assert(b.diag[d.Publish]==130 && b.diag[d.Sync]==65 && b.diag[d.Validate]==327);
+    assert(b.diag[d.TablesWork]==196);
+#endif
     for(unsigned mode=0;mode<=8;mode++){
         Board f;
         assert(f.prepare() && f.d.activate(f));
@@ -103,6 +124,11 @@ int main(){
         if(mode==3)f.cb[8]^=4096;
         if(mode==4)f.cb[12]^=4;
         auto result=s.map(f,left,a,&right,&c);
+#ifdef HES_S1_DIAG
+        assert(f.diag[s.Publish]==unsigned(mode!=2));
+        assert(f.diag[s.Sync]==unsigned(mode==1)); // rollback drains the first slice
+        assert(f.diag[s.TablesWork]==(mode==2?0:4));
+#endif
         if(mode==1 || mode==2){
             assert(result==CanoeIova::Unavailable && !a.lease.bus && !c.lease.bus);
             assert(!f.walk(s.client) && f.drains==start+unsigned(mode==1));
@@ -119,9 +145,15 @@ int main(){
         if(mode==6)c.lease.generation++;
         if(mode==7)f.lost=true;
         bool ok=s.release(f,a,mode!=8,&c);
+#ifdef HES_S1_DIAG
+        assert(f.diag[s.Publish]==(mode==6 || mode==8?1:2));
+        assert(f.diag[s.Sync]==unsigned(mode!=6 && mode!=8));
+        if(!mode)assert(f.diag[s.TablesWork]==6 && f.diag[s.Validate]==5);
+#endif
         if(!mode){
             assert(ok && f.drains==start+1 && !s.used && !f.walk(a.lease.bus) && !f.walk(c.lease.bus));
             assert(s.stats[3]==56 && s.stats[4]==2);
+            assert(f.tlbivas==56 && (f.lastTlbiva>>48)==0);
         }else{
             assert(!ok && s.phase()==s.Isolated && s.used==3 && !s.stats[4]);
             assert(s.map(f,left,a)==CanoeIova::Quarantined);

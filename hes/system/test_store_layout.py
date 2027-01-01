@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as tmp:
     start=limit-pages-(pages+32767)//32768-1
     assert f'[{start},{limit})' in output
     print(output.strip())
-    for testname in ('test-volatile-data','test-ram-pages','test-seed-replay','test-store-crash'):
+    for testname in ('test-volatile-data','test-ram-pages','test-ram-vm16k','test-seed-replay','test-store-crash'):
         binary=Path(tmp)/testname
         subprocess.run(['xcrun','clang++','-std=c++17','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all',
                         '-I',root/'upstream/drivers/RamBlock',here/(testname+'.cpp'),'-o',binary],check=True)

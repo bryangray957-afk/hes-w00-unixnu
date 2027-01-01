@@ -11,6 +11,48 @@ code=r'''
 #include <chrono>
 #include <cstdio>
 using namespace std;
+#ifdef HES_LOGIN_DIRECT
+uint64_t hes_first_event[5],testNow=1000;
+unsigned hes_dock_snapshot[7],phaseEvents=0;
+#ifdef HES_STAGE_TOUCH
+struct HesPerfWorker {
+    struct {uint64_t until=0;} lastInput;
+    static uint64_t millis(uint64_t t){return t;}
+} hesPerf;
+unsigned touchReports=0;
+#ifdef HES_STAGE_STREAM
+unsigned pairReports=0;
+#endif
+#endif
+uint64_t mach_absolute_time(){return testNow;}
+unsigned hesBootMs(){return unsigned(testNow);}
+void clock_interval_to_deadline(unsigned ms,unsigned scale,uint64_t *end){
+    assert(scale==1000000);*end=testNow+ms;
+}
+void hes_record(const char *msg){
+    unsigned ms,mode,count;
+#ifdef HES_STAGE_STREAM
+    if(sscanf(msg,"MARK STAGEPAIR tries=%u accepted=%u pages=%u",&ms,&mode,&count)==3){
+        assert(ms && mode<=ms && count==mode*56);
+        ++pairReports;
+    }
+#endif
+#ifdef HES_STAGE_TOUCH
+    if(sscanf(msg,"MARK STAGEUI tries=%u accepted=%u pages=%u",&ms,&mode,&count)==3){
+        assert(ms && mode<=ms && count>=mode*15 && count<=mode*28);
+        ++touchReports;
+    }
+#endif
+    if(sscanf(msg,"MARK LOGINIO ms=%u mode=%u bypass=%u",&ms,&mode,&count)==3){
+        assert(ms==testNow);
+        if(!phaseEvents)assert(mode==1 && !count);
+        else assert(phaseEvents==1 && mode==(hes_dock_snapshot[0]?2u:3u) && count==2);
+        ++phaseEvents;
+    }
+}
+#else
+void hes_record(const char *msg){assert(msg && *msg);}
+#endif
 struct IOLock {mutex lock;condition_variable cv;};
 IOLock disk;
 auto *diskLock=&disk;
@@ -70,6 +112,126 @@ struct {
 int main(){
     auto &s=dispatchIO;
     s.start();
+#ifdef HES_STAGE_MEDIUM
+#ifdef HES_LOGIN_DIRECT
+    unsigned early=hesWideMedium(57510656,8);
+    assert(early<16 && !phaseEvents);
+    hes_first_event[3]=1;
+    assert(hesWideMedium(57510664,8)==s.pool.slots);
+    testNow+=34999;
+    assert(hesWideMedium(57510664,8)==s.pool.slots && phaseEvents==1);
+    assert(s.pool.take()==early && !s.pool.n && !s.exhausted);
+    s.pool.finish(early,s.pool.slots,true);hesWideRelease(early);
+#ifdef TEST_EXPIRE
+    ++testNow;
+#else
+    hes_dock_snapshot[0]=77;
+#endif
+    unsigned late=hesWideMedium(57510664,8);
+    assert(late<16 && phaseEvents==2 && s.pool.take()==late);
+    s.pool.finish(late,s.pool.slots,true);hesWideRelease(late);
+    s.running=false;starts=0;
+    hes_dock_snapshot[0]=0;
+    puts("Login phase: outstanding loan retained, direct fallback, one-way resume OK");
+#endif
+    for(unsigned pages=5;pages<=14;pages++){
+        auto &p=s.pool;
+        unsigned cap=pages<=7?8:4;
+        for(unsigned i=0;i<cap;i++){
+            unsigned id=hesWideMedium(57510656+pages*i,pages);
+            assert(id<p.staged && p.job[id].pages==pages);
+            for(unsigned j=0;j<p.staged;j++)if(id!=j && p.job[j].state!=p.Free){
+                assert(p.offset(j)+4096*p.job[j].pages<=p.offset(id) ||
+                       p.offset(id)+4096*pages<=p.offset(j));
+            }
+        }
+        assert(hesWideMedium(57510656,pages)==p.slots);
+        assert(p.submit(57510800,28)<p.staged && p.submit(57510828,28)<p.staged);
+        while(p.n){unsigned id=p.take();p.finish(id,p.slots,true);hesWideRelease(id);}
+        s.running=false;starts=0;
+    }
+    assert(hesWideMedium(57510656,4)==s.pool.slots);
+    assert(hesWideMedium(57510656,15)==s.pool.slots);
+    assert(hesWideMedium(57510656+510,8)==s.pool.slots);
+#ifdef HES_STAGE_TOUCH
+    {
+        auto &p=s.pool;
+        auto &input=hesPerf.lastInput.until;
+        const auto no=p.slots;
+        input=testNow;
+        assert(hesWideMedium(57510656,15)==no); // Touch before Dock.
+        hes_dock_snapshot[0]=77;
+        for(auto t:{uint64_t(0),testNow+1,testNow-6000}){
+            input=t;
+            assert(hesWideMedium(57510656,28)==no && !p.n);
+        }
+        assert(!touchReports);
+        input=testNow-5999;
+        assert(hesWideMedium(57510656,29)==no);
+        assert(hesWideMedium(57510656+498,15)==no);
+        for(unsigned pages=15;pages<=28;pages++){
+            const unsigned first=57510656+512-pages;
+            auto a=hesWideMedium(first,pages);
+            assert(a<4 && p.n==1 && p.job[a].pages==pages);
+            assert(hesWideMedium(first,pages)==no && p.n==1); // Demand queued.
+            assert(p.take()==a);
+            auto b=hesWideMedium(first,pages);
+            assert(b<4 && b!=a && p.take()==b);
+            assert(hesWideMedium(first,pages)==no && !p.n); // Keep two extents.
+            auto c=p.submit(57510656,28),d=p.submit(57510684,28);
+            assert(c<4 && d<4 && p.take()==c && p.take()==d);
+            ++testNow;
+            for(auto id:{d,c,b,a}){p.finish(id,no,true);hesWideRelease(id);}
+            assert(hesWideMedium(first,pages)==no && !p.n);
+            input=testNow-5999;
+        }
+        assert(touchReports>=5 && !s.exhausted);
+        // A partial slot is still pinned. Do not overlap its free prefix.
+        auto tail=hesWideMedium(57510656,5);
+        assert(tail>=4 && tail<16 && p.take()==tail);
+        auto large=hesWideMedium(57510661,16);
+        assert(large<4 && large!=tail%4 && p.take()==large);
+        assert(hesWideMedium(57510677,16)==no);
+        for(auto id:{large,tail}){p.finish(id,no,true);hesWideRelease(id);}
+#ifdef HES_STAGE_STREAM
+        input=0;
+        for(unsigned first:{57510656u,61049088u,61761280u}){
+            unsigned other=0;
+            hes_dock_snapshot[0]=0;
+            assert(hesWideStreamPair(first,28,&other)==no && other==no && !p.n);
+            hes_dock_snapshot[0]=77;
+            assert(hesWideStreamPair(first,28,nullptr)==no && !p.n);
+            assert(hesWideStreamPair(first,27,&other)==no && other==no);
+            assert(hesWideStreamPair(first+457,28,&other)==no && !p.n);
+            unsigned part=p.stageMedium(first+63,5);
+            assert(part<p.staged && p.n==1);
+            assert(hesWideStreamPair(first,28,&other)==no && other==no && p.n==1);
+            assert(p.take()==part);
+            assert(hesWideStreamPair(first,28,&other)==no && other==no && !p.n);
+            p.finish(part,no,true);hesWideRelease(part);
+            auto queued=p.submit(first+80,28,0x110000000ull);
+            assert(queued<p.slots && p.n==1);
+            assert(hesWideStreamPair(first,28,&other)==no && other==no && p.n==1);
+            assert(p.take()==queued);p.finish(queued,no,true);p.release(queued);
+            auto a=hesWideStreamPair(first+456,28,&other);
+            assert(a<4 && other<4 && a!=other && p.n==2);
+            assert(p.take()==a && p.take()==other && p.job[other].lba==first+484);
+            assert(p.job[a].pages==28 && p.job[other].pages==28);
+            unsigned retry=3;
+            assert(hesWideStreamPair(first,28,&retry)==no && retry==no && !p.n);
+            auto c=p.submit(first,28),d=p.submit(first+28,28);
+            assert(c<4 && d<4 && p.take()==c && p.take()==d);
+            for(auto id:{other,c,a,d}){p.finish(id,no,true);hesWideRelease(id);}
+        }
+        assert(pairReports>=4 && !s.exhausted && !p.n);
+        puts("Pair staging: three volumes, group edge, queued work, partial loans and two reserved extents OK");
+#endif
+        s.running=false;starts=0;
+        puts("Touch staging: 15-28 pages, expiry, demand priority, tail isolation and two extents reserved OK");
+    }
+#endif
+    assert(!s.exhausted && !s.pool.n);
+#endif
     // No speculative admission while demand is queued, or if it would
     // leave fewer than two free slots. No foreground exhaustion charge.
     for(unsigned start:{57510656u,61049088u,61761280u}){
@@ -97,11 +259,12 @@ int main(){
         auto send=[&](unsigned lba,unsigned pages){
             return hesQueueRead(lba,pages,false,nullptr,a1,nullptr,a2);
         };
-        assert(send(57510656+457,28)==s.pool.slots && send(57510656,27)==s.pool.slots);
+        assert(send(57510656+457,56)==s.pool.slots && send(57510656,27)==s.pool.slots);
+        assert(send(57510656,28)==s.pool.slots && send(57510656,57)==s.pool.slots);
         assert(!s.pool.n && !starts);
-        unsigned id=send(57510656+456,28);
+        unsigned id=send(57510656+456,56);
         assert(starts==1 && id==0 && s.pool.n==1);
-        assert(send(57510656,28)==s.pool.slots && s.pool.n==1);
+        assert(send(57510656,56)==s.pool.slots && s.pool.n==1);
         assert(s.take()==id && !s.pool.n);
         auto &job=s.pool.job[id];
         assert(job.client==a1 && job.client2==a2 && job.extra==28 && job.second==s.pool.slots);
@@ -124,7 +287,7 @@ int main(){
         s.running=false;starts=wakeCalls=storageReads=s.exhausted=0;
     }
     s.pool.clientSlots=s.pool.staged;
-    unsigned one=hesQueueRead(57510656,28,false,nullptr,lo,nullptr,hi);
+    unsigned one=hesQueueRead(57510656,56,false,nullptr,lo,nullptr,hi);
     assert(s.take()==one && !s.pool.n);
     thread reader([&]{assert(!hesWaitSlot(one,true));});
     for(;;){
@@ -168,5 +331,9 @@ int main(){
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
-    subprocess.run(['clang++','-std=c++17','-fsanitize=address,undefined','-pthread','-I',str(here),'-x','c++','-','-o',tmp+'/test'],input=code,text=True,check=True)
-    subprocess.run([tmp+'/test'],timeout=10,check=True)
+    for flags in ([],['-DHES_STAGE_MEDIUM'],['-DHES_STAGE_MEDIUM','-DHES_LOGIN_DIRECT'],
+                  ['-DHES_STAGE_MEDIUM','-DHES_LOGIN_DIRECT','-DTEST_EXPIRE'],
+                  ['-DHES_STAGE_MEDIUM','-DHES_LOGIN_DIRECT','-DHES_STAGE_TOUCH'],
+                  ['-DHES_STAGE_MEDIUM','-DHES_LOGIN_DIRECT','-DHES_STAGE_TOUCH','-DHES_STAGE_STREAM']):
+        subprocess.run(['clang++',*flags,'-std=c++17','-fsanitize=address,undefined','-pthread','-I',str(here),'-x','c++','-','-o',tmp+'/test'],input=code,text=True,check=True)
+        subprocess.run([tmp+'/test'],timeout=10,check=True)

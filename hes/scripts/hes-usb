@@ -1,0 +1,17 @@
+#!/bin/bash
+# macOS host only. No USB access until the compiled client starts.
+set -euo pipefail
+umask 077
+dir="$(cd "$(dirname "$0")" && pwd)"
+if [[ ${1:-} == --link ]]; then
+    exec python3 -B "$dir/hes_cable.py"
+fi
+work="$(mktemp -d "${TMPDIR:-/tmp}/hes-link.XXXXXX")"
+trap 'if [[ -f "$work/hes-usb" ]]; then unlink "$work/hes-usb"; fi; rmdir "$work"' EXIT
+gui=()
+if [[ ${1:-} == --window ]]; then
+    gui=(-DHES_USB_WINDOW -Wno-unused-parameter -fobjc-arc "$dir/hes-usb-window.m" -framework AppKit)
+fi
+xcrun clang -std=gnu17 -Wall -Wextra -Werror -O2 "$dir/hes-usb.c" ${gui[@]+"${gui[@]}"} -lz \
+    -framework IOKit -framework CoreFoundation -o "$work/hes-usb"
+"$work/hes-usb" "$@"

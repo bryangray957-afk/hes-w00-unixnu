@@ -67,7 +67,7 @@ struct Device:StreamMock{
     bool current(){return true;}
     unsigned rd(unsigned a){lock_guard<mutex> l(mmio);return Mock::rd(a);}
     void wr(unsigned a,unsigned v){lock_guard<mutex> l(mmio);StreamMock::wr(a,v);}
-    void waitQueue(unsigned q,unsigned,unsigned,bool){
+    void waitQueue(unsigned q,unsigned,unsigned,bool,unsigned=0){
         // The mock schedules the coordinator once per round. Keep CQ1
         // pending until all sixteen submitters belong to this same round.
         if(stall==q){parked=q;while(stall==q)this_thread::yield();}
@@ -201,3 +201,92 @@ def exercise(source, runs=((),)):
             subprocess.run([d+'/test',*run],timeout=15,check=True)
 if __name__=='__main__':
     exercise(code)
+    # Use the actual ring pump, including the nonzero quarter offsets in
+    # the loan pool. A merged command still needs two independent releases.
+    medium='#define HES_STAGE_MEDIUM 1\n'+code.split('int main(){')[0]+r'''
+int main(){
+    auto &s=dispatchIO;s.start();
+    fastServed=exclusiveWaiting=true;
+    for(unsigned pages=5;pages<=14;pages++){
+        unsigned first=57510656+32*(pages-5);
+        unsigned a=hesWideMedium(first,pages),b=hesWideMedium(first+pages,pages);
+        assert(a>=4 && a<16 && b<16 && a!=b);
+        s.worker(ctx,nullptr);
+        if(peer.joinable())peer.join();
+        assert(s.pool.job[a].second==b);
+        assert(*reinterpret_cast<const unsigned *>(hesWideWait(b))==first+pages);
+        hesWideRelease(b);
+        assert(*reinterpret_cast<const unsigned *>(hesWideWait(a))==first);
+        hesWideRelease(a);
+        assert(!s.pool.failed && !s.running && !hesRingsActive);
+    }
+    hesDiskEnter();assert(!hesRingsActive && !canoeIO.inflight);IOLockUnlock(diskLock);
+    assert(storageReads==190 && canoeIO.engine.completed==10);
+    puts("Medium staged MCQ, 20 reads merged into 10 commands, independent reverse release OK");
+}
+'''
+    exercise(medium)
+    # A touch loan may be followed by a normal contiguous staged request.
+    # A second touch loan must not bypass work already in the queue.
+    touch=('#define HES_STAGE_MEDIUM 1\n#define HES_LOGIN_DIRECT 1\n#define HES_STAGE_TOUCH 1\n'
+           +code.split('int main(){')[0])+r'''
+int main(){
+    auto &s=dispatchIO;s.start();
+    fastServed=exclusiveWaiting=true;
+    hes_dock_snapshot[0]=77;
+    unsigned total=0;
+    for(unsigned pages=15;pages<=28;pages++){
+        hesPerf.lastInput.until=testNow;
+        unsigned first=57510656+512-2*pages;
+        unsigned a=hesWideMedium(first,pages);
+        assert(a<4 && hesWideMedium(first+pages,pages)==s.pool.slots);
+        unsigned b=hesWideSubmit(first+pages,pages);
+        assert(b<4 && a!=b);
+        // Expiry while queued has no effect on completion or ownership.
+        testNow+=6000;
+        s.worker(ctx,nullptr);
+        if(peer.joinable())peer.join();
+        assert(s.pool.job[a].second==b);
+        assert(*reinterpret_cast<const unsigned *>(hesWideWait(b))==first+pages);
+        hesWideRelease(b);
+        assert(*reinterpret_cast<const unsigned *>(hesWideWait(a))==first);
+        hesWideRelease(a);
+        assert(!s.pool.failed && !s.running && !hesRingsActive);
+        assert(hesWideMedium(first,pages)==s.pool.slots);
+        total+=pages*2;
+    }
+    hesDiskEnter();assert(!hesRingsActive && !canoeIO.inflight);IOLockUnlock(diskLock);
+    assert(total==602 && storageReads==total && canoeIO.engine.completed==14);
+    puts("Touch staging MCQ: 602 pages in 14 adjacent pairs, expiry and reverse release OK");
+}
+'''
+    exercise(touch)
+    stream=('#define HES_STAGE_STREAM 1\n'+touch.split('int main(){')[0])+r'''
+int main(){
+    auto &s=dispatchIO;s.start();
+    fastServed=exclusiveWaiting=true;
+    hes_dock_snapshot[0]=77;
+    unsigned total=0;
+    for(unsigned start:{57510656u,61049088u,61761280u}){
+        for(unsigned offset:{0u,228u,456u}){
+            unsigned other=0;
+            auto first=start+offset;
+            auto a=hesWideStreamPair(first,28,&other);
+            assert(a<4 && other<4 && a!=other && s.pool.n==2);
+            s.worker(ctx,nullptr);
+            if(peer.joinable())peer.join();
+            assert(s.pool.job[a].second==other);
+            assert(*reinterpret_cast<const unsigned *>(hesWideWait(other))==first+28);
+            hesWideRelease(other);
+            assert(*reinterpret_cast<const unsigned *>(hesWideWait(a))==first);
+            hesWideRelease(a);
+            assert(!s.pool.failed && !s.running && !hesRingsActive && !s.pool.n);
+            total+=56;
+        }
+    }
+    hesDiskEnter();assert(!hesRingsActive && !canoeIO.inflight);IOLockUnlock(diskLock);
+    assert(total==504 && storageReads==total && canoeIO.engine.completed==9);
+    puts("Stream staging MCQ: 504 pages in nine adjacent pairs and reverse release OK");
+}
+'''
+    exercise(stream)

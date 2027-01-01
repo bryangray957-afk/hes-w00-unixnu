@@ -8,7 +8,12 @@ template<class Barrier,class Delay> struct Hs243 {
     Barrier sync;
     Delay delay;
     bool isolated=false;
-    unsigned rejectionPhoto=0;
+    unsigned rejectionPhoto=0,bootBulk=0;
+#ifdef HES_USB_DUAL_ROLE
+    Stock243 *stock=nullptr;
+    unsigned repeater=0;
+    bool bootReset=false;
+#endif
     // Require two consecutive identical, eligible peripheral profiles.
     // The caller performs preflight (possibly mutating the controller) only once.
     template<class Sample,class Wait>
@@ -53,16 +58,65 @@ template<class Barrier,class Delay> struct Hs243 {
         p.sample(get,true);sync();p.sample(get,false);
         return !p.flags && !(d[128]&0x80000040u) && !(d[176]&0x80020000u);
     }
-    // Only the disabled, stable inherited address case. No controller reset,
-    // no access through the address and no event ring programming here.
+    // Only the desktop cold handoff can provide a stock clock owner.
+    // No access through the address and no event ring programming here.
     template<class Wait>
     unsigned preflight(volatile uint32_t *gr,volatile uint32_t *cb,Wait wait,bool ss,bool recoverOut=false){
-        rejectionPhoto=0;
+        rejectionPhoto=bootBulk=0;
         if(!exclusivePeripheral(ss) || !gr || !cb)return 1;
         Preflight172 p{};
         auto get=[&](unsigned off){return d[off/4];};
         unsigned changed=0;
         p.sample(get,true);sync();p.sample(get,false,&changed);
+#ifdef HES_USB_DUAL_ROLE
+        // VbH8Qh E60E2810: a firmware EP1 OUT command was still busy
+        // before there was any HES gadget lease. Handle it only here, on
+        // the one-time UEFI handoff, never during a live role transition.
+        if(recoverOut && (p.flags==0 || p.flags==0x100 || p.flags==0x110)){
+            using Bulk=Reset178::BootBulk;
+            const auto first=Bulk::read(d);
+            auto reject=[&](unsigned stage,unsigned detail=0){
+                rejectionPhoto=0xe6110000u|((stage&255u)<<8)|(detail&255u);
+                return 7u;
+            };
+            if(!first.valid())return reject(1);
+            if(first.busy() || (stock && p.flags==0x110)){
+                wait(20);
+                if(!exclusivePeripheral(ss))return reject(2);
+                const auto second=Bulk::read(d);
+                if(!second.valid())return reject(1);
+                if(second.busy() || (stock && (d[515]&0x400u))){
+                    if(!first.matches(d) || second.out!=first.out || second.in!=first.in)
+                        return reject(3);
+                    const unsigned prior=p.flags;
+                    p.sample(get,false,&changed);
+                    if(p.flags!=prior || !exclusivePeripheral(ss))return reject(4);
+                    if(!stock || stock->d!=d || stock->q!=q || stock->lane.gcc!=gcc ||
+                       stock->ss!=ss || stock->parked)return reject(7);
+                    Reset178 reset{};
+                    reset.boot=stock;reset.repeater=repeater;
+                    reset.run(p,d,gr,cb,sync,wait,0,&first);
+                    if(reset.stage!=6 || p.flags){
+                        unsigned bit=0;
+                        for(unsigned v=reset.mask;v && !(v&1u);v>>=1)++bit;
+                        if(reset.stage==8 && stock->fault){rejectionPhoto=stock->fault;return 7;}
+                        unsigned detail=reset.mask?bit+1:0;
+                        if(reset.stage==2)detail=(ss?2u:1u)|((first.out&15u)<<4);
+                        if(reset.stage==5)detail=p.flags;
+                        return reject(0x10u+reset.stage,detail);
+                    }
+                    if(!stock->parked || !stock->powered() || !stock->refsOn())return reject(5);
+                    const auto done=Bulk::read(d);
+                    if(!done.valid() || done.busy() || !stock->idle(true,nullptr,nullptr,true) ||
+                       d[68]!=0x102005 || (d[451]&~0x003fffffu)!=(1u<<22) ||
+                       (d[449] && d[449]!=0xf00000u))return reject(6);
+                    bootBulk=((first.out>>10)&1u)|((first.in>>9)&2u);
+                    bootReset=reset.issued;
+                    return 0;
+                }
+            }
+        }
+#endif
         // Only the joint desktop worker opts in. Reuse the halted D178
         // path once. Never clear CMDACT or touch an inherited DMA buffer.
         if(recoverOut && p.flags==0x110){
@@ -78,7 +132,8 @@ template<class Barrier,class Delay> struct Hs243 {
                 Preflight172 fresh{};
                 fresh.sample(get,true);sync();fresh.sample(get,false);
                 if(fresh.flags || d[72]!=0x33313130u || d[68]!=0x102004u ||
-                   d[451]!=0x420004u || (d[449] && d[449]!=0xf00000u))return 9;
+                   Preflight172::stoppedStatus(d[451])!=0x420004u ||
+                   (d[449] && d[449]!=0xf00000u))return 9;
                 return 0;
             }
         }

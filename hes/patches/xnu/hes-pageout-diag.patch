@@ -1,0 +1,21 @@
+--- a/osfmk/vm/vm_pageout.c
++++ b/osfmk/vm/vm_pageout.c
+@@ -3405,6 +3405,18 @@
+ 			/*
+ 			 * Possible deadlock scenario so request jetsam action
+ 			 */
++			/* Sparse snapshots at starvation requests, not individual kills. */
++			static unsigned hes_vps_requests;
++			unsigned n = __atomic_add_fetch(&hes_vps_requests, 1u, __ATOMIC_RELAXED);
++			if (n && !(n & (n - 1))) {
++				extern void hes_record(const char *);
++				char line[96];
++				snprintf(line, sizeof(line), "MARK VPS %u free=%u a=%u i=%u ext=%u/%u",
++				    n, (unsigned)vm_page_free_count, (unsigned)vm_page_active_count,
++				    (unsigned)vm_page_inactive_count, (unsigned)vm_pageout_queue_external.pgo_laundry,
++				    (unsigned)vm_pageout_queue_external.pgo_maxlaundry);
++				hes_record(line);
++			}
+ 			memorystatus_kill_on_vps_starvation();
+ 			VM_DEBUG_CONSTANT_EVENT(vm_pageout_jetsam, DBG_VM_PAGEOUT_JETSAM, DBG_FUNC_NONE,
+ 			    vm_page_active_count, vm_page_inactive_count, vm_page_free_count, vm_page_free_count);

@@ -10,7 +10,7 @@ extern "C" char hes_first_message[391];
 extern "C" unsigned hes_panic_sent;
 extern "C" uint64_t hes_irq_peak;
 extern "C" unsigned hes_irq_slow;
-extern "C" unsigned hes_preempt_slow, hes_preempt_first[6];
+extern "C" unsigned hes_preempt_slow, hes_preempt_first[12];
 extern "C" unsigned hes_take(char *);
 extern "C" unsigned hes_drops;
 extern "C" volatile int native_owner_data_stage, native_owner_data_status, native_owner_boot_shim_stage, native_owner_boot_shim_status, native_gpu_addon_files, native_gpu_addon_failed;

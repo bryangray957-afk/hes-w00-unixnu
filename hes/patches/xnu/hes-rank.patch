@@ -1,0 +1,39 @@
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -6921,3 +6921,36 @@
+     CTLFLAG_RW | CTLFLAG_LOCKED, &total_corpses_allowed, DEFAULT_TOTAL_CORPSES_ALLOWED,
+     "Maximum in-flight corpse count");
+ #endif /* DEVELOPMENT || DEBUG */
++
++#include <kern/recount.h>
++struct hes_rank_entry {
++	uint64_t id, ticks;
++	char name[16];
++};
++struct hes_rank_buf {
++	unsigned used;
++	struct hes_rank_entry items[1024];
++};
++static int
++hes_rank_one(proc_t p, void *context)
++{
++	struct hes_rank_buf *b = context;
++	task_t task = proc_task(p);
++	if (!task) return PROC_RETURNED;
++	struct recount_times_mach t = recount_task_times(task);
++	struct hes_rank_entry *e = &b->items[b->used++];
++	e->id = proc_uniqueid(p);
++	e->ticks = t.rtm_user + t.rtm_system;
++	strlcpy(e->name, proc_best_name(p), sizeof(e->name));
++	return b->used == 1024 ? PROC_RETURNED_DONE : PROC_RETURNED;
++}
++
++unsigned hes_rank_scan(void *);
++unsigned
++hes_rank_scan(void *context)
++{
++	struct hes_rank_buf *b = context;
++	b->used = 0;
++	proc_iterate(PROC_ALLPROCLIST, hes_rank_one, b, NULL, NULL);
++	return b->used;
++}

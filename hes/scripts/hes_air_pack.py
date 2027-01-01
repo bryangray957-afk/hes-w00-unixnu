@@ -1,5 +1,6 @@
 """Stage NativeMetal's read-only cache pack for the 26C5035r HES desktop."""
 import hashlib
+import os
 import json
 from pathlib import Path
 import runpy
@@ -10,12 +11,15 @@ import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
-GPU = ROOT/'private/gpu/hes-a840-render-v6'
+GPU = ROOT/'private/gpu/hes-a840-render-v7'
 BUNDLE = 'NativeAdrenoMetal.bundle'
 EXE = 'Contents/MacOS/NativeAdrenoMetal'
 RESOURCE = 'Contents/Resources'
 PACK = 'air-cache.nmpack'
 SEED = GPU/'air-cache-52fb007271b02043.tar.gz'
+# The compiler input hash changes with the A840 AIR passes. All 312
+# precompiled entries still have to be byte-identical to the HES seed.
+BALDUR_SEED = 'air-cache-5eb67a72355afd84.tar.gz'
 SEED_SHA = 'bb60670361d6d5b8433be8fd382d94836ed71f9a0797d52cb8a4c34a4b66996d'
 TOOLS = ROOT/'NativeMetal/cpp/air-to-nir/tools'
 # The 312-entry seed leaves too little room with a 4 MiB prefix. Let the
@@ -54,11 +58,100 @@ def check_compiler(bundle):
         raise ValueError('NativeMetal compiler or cache version mismatch')
 
 
+def staged_source():
+    # Select only from existing bundles. Keep the compiler output path and
+    # the verified shader seed unchanged for the wallpaper comparison.
+    version = os.getenv('HES_RENDER_VERSION', '7')
+    if version not in ('5', '7', '8', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31'):
+        raise ValueError('HES_RENDER_VERSION must be 5, 7, 8 or 10 through 31')
+    base=GPU.with_name('hes-a840-render-v' + version)
+    if int(version)>=10:
+        gmem=int(version)>=11
+        desktop=int(version)>=13
+        packets=int(version)>=14
+        overlap=int(version)>=15
+        present=int(version)>=16
+        composer=int(version)>=17
+        tile_bounds=int(version)>=18
+        ui_passes=int(version)>=19
+        slice_fence=int(version)>=20
+        pass_chain=int(version)>=21
+        wide_passes=int(version)>=22
+        desktop_pool=int(version)>=31
+        ready_textures=int(version)>=30
+        parallel_reset=int(version)>=29
+        single_reset=int(version)>=28
+        ordered_prefix=int(version)>=27
+        fetch_runs=int(version)>=26
+        tile_order=int(version)>=25
+        pass_cost=int(version)>=24
+        turnip_passes=int(version)>=23
+        import hes_baldur,hes_metal,hes_quartz,hes_metal_submit,hes_metal_present,hes_metal_tiles,hes_metal_runs,hes_metal_reset,hes_metal_parallel,hes_metal_ready,hes_metal_desktop
+        receipt=json.loads((base/'hes-baldur.json').read_text())
+        code=(base/BUNDLE/EXE).read_bytes()
+        quartz = hes_quartz.from_plugin(code) if int(version)>=12 else None
+        if (receipt['source']!=hes_baldur.REV or receipt['seed']!=BALDUR_SEED or
+            receipt.get('quartz_air')!=(hes_quartz.AIR_SHA if quartz else None) or
+            receipt.get('gmem',False) is not gmem or
+            receipt.get('desktop',False) is not desktop or
+            receipt.get('packets',False) is not packets or
+            receipt.get('submit_rev')!=(hes_metal_submit.REV if overlap else None) or
+            receipt.get('client_present')!=(hes_metal_present.STAMP if present else None) or
+            receipt.get('ws_fence_rev')!=(hes_metal_present.REV if composer else None) or
+            receipt.get('tile_bounds')!=(hes_metal_tiles.STAMP if tile_bounds else None) or
+            receipt.get('desktop_pool')!=(hes_metal_desktop.STAMP if desktop_pool else None) or
+            (hes_metal_desktop.SWITCH.encode()+b'\0' in code)!=desktop_pool or
+            (hes_metal_desktop.PRIVATE.encode()+b'\0' in code)!=desktop_pool or
+            receipt.get('ready_textures')!=(hes_metal_ready.STAMP if ready_textures else None) or
+            (hes_metal_ready.SWITCH.encode()+b'\0' in code)!=ready_textures or
+            receipt.get('parallel_reset')!=(hes_metal_parallel.STAMP if parallel_reset else None) or
+            (hes_metal_parallel.hes_metal_wc.SWITCH.encode() in code)!=parallel_reset or
+            (hes_metal_parallel.SWITCH.encode()+b'\0' in code)!=parallel_reset or
+            receipt.get('single_reset')!=(hes_metal_reset.STAMP if single_reset else None) or
+            (hes_metal_reset.SWITCH.encode()+b'\0' in code)!=single_reset or
+            receipt.get('ordered_prefix')!=(hes_metal_runs.PREFIX_STAMP if ordered_prefix else None) or
+            (hes_metal_runs.PREFIX_SWITCH.encode()+b'\0' in code)!=ordered_prefix or
+            receipt.get('fetch_runs')!=(hes_metal_runs.STAMP if fetch_runs else None) or
+            (hes_metal_runs.SWITCH.encode()+b'\0' in code)!=fetch_runs or
+            receipt.get('tile_order')!=(hes_metal_tiles.ORDER_STAMP if tile_order else None) or
+            (hes_metal_tiles.ORDER_SWITCH.encode()+b'\0' in code)!=tile_order or
+            receipt.get('pass_cost')!=(hes_metal_tiles.COST_STAMP if pass_cost else None) or
+            (hes_metal_tiles.COST_SWITCH.encode()+b'\0' in code)!=pass_cost or
+            receipt.get('turnip_passes')!=(hes_metal_tiles.TURNIP_STAMP if turnip_passes else None) or
+            (hes_metal_tiles.TURNIP_SWITCH.encode()+b'\0' in code)!=turnip_passes or
+            receipt.get('wide_passes')!=(hes_metal_tiles.WIDE_STAMP if wide_passes else None) or
+            (hes_metal_tiles.WIDE_SWITCH.encode()+b'\0' in code)!=wide_passes or
+            receipt.get('pass_chain')!=(hes_metal_tiles.CHAIN_STAMP if pass_chain else None) or
+            receipt.get('metadata_rev')!=(hes_metal_submit.METADATA_REV if pass_chain else None) or
+            (hes_metal_tiles.CHAIN_SWITCH.encode()+b'\0' in code)!=pass_chain or
+            receipt.get('slice_fence')!=(hes_metal_tiles.SLICE_STAMP if slice_fence else None) or
+            (hes_metal_tiles.SLICE_SWITCH.encode()+b'\0' in code)!=slice_fence or
+            receipt.get('ui_passes')!=(hes_metal_tiles.UI_STAMP if ui_passes else None) or
+            (hes_metal_tiles.UI_SWITCH.encode()+b'\0' in code)!=ui_passes or
+            (hes_metal_tiles.SWITCH.encode()+b'\0' in code)!=tile_bounds or
+            (b'HES_DISABLE_WS_FENCE_OVERLAP\0' in code)!=composer or
+            (b'HES_DISABLE_ORDERED_PRESENT\0' in code)!=present or
+            (overlap and b'NM_V2_WS_SYNC_CAW\0' not in code) or
+            (b'NATIVE_METAL_DISABLE_GMEM' in code.replace(b'NATIVE_METAL_DISABLE_GMEM_LRZ',b''))!=gmem or
+            hashlib.sha256((base/BALDUR_SEED).read_bytes()).hexdigest()!=SEED_SHA or
+            hashlib.sha256(code).hexdigest()!=receipt['executable'] or
+            b'NM_V2_DISABLE_DRAIN_INLINE_TAKEOVER' not in code):
+            raise ValueError(f'unverified HES Metal v{version} binary or seed')
+        with tempfile.TemporaryDirectory() as td:
+            src=hes_metal.stage(Path(td),baldur=True,gmem=gmem,quartz=quartz,desktop=desktop,
+                                packets=packets,overlap=overlap,present=present,composer=composer,
+                                tile_bounds=tile_bounds,ui_passes=ui_passes,slice_fence=slice_fence,
+                                pass_chain=pass_chain,wide_passes=wide_passes,turnip_passes=turnip_passes,pass_cost=pass_cost,tile_order=tile_order,fetch_runs=fetch_runs,ordered_prefix=ordered_prefix,single_reset=single_reset,parallel_reset=parallel_reset,ready_textures=ready_textures,desktop_pool=desktop_pool)
+            if hes_baldur.fingerprint(src)!=receipt['overlay']:
+                raise ValueError(f'HES Metal v{version} overlay has changed since build')
+    return base/BUNDLE
+
+
 def stage(work):
     # Keep the known-good installed bundle immutable. Only the staged copy
     # gains resources, so it must be signed before generating the addon.
     plugin = work/'hes-metal'
-    src = GPU/BUNDLE
+    src = staged_source()
     check_compiler(src)
     dst = plugin/BUNDLE
     resource = dst/RESOURCE
@@ -101,7 +194,7 @@ def verify_bundle(bundle):
     # Compare code independently of the regenerated resource signature.
     with tempfile.TemporaryDirectory() as tmp:
         copies = []
-        for n, source in enumerate((GPU/BUNDLE/EXE, bundle/EXE)):
+        for n, source in enumerate((staged_source()/EXE, bundle/EXE)):
             copy = Path(tmp)/str(n)
             shutil.copyfile(source, copy)
             subprocess.run(['codesign','--remove-signature',copy],check=True)

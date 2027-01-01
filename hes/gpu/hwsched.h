@@ -3,8 +3,33 @@
 // shared memory pinned until a separate shutdown has established quiescence.
 #pragma once
 #include "AdrenoHfi.h"
+#ifdef HES_WS_TIMING
+#include "HesGpuTimes.h"
+extern "C" unsigned hes_panel_gpu();
+static HesGpuTimes hesGpuTimes{};
+#endif
 
 namespace HesSched {
+// Like Baldur's HFI response loop, check promptly for fast ACKs. Split
+// only the first 100 us of the original budget. No additional doorbell,
+// no repeated command, and no change to the slower bootstrap messages.
+struct ReplyWindow {
+#ifdef HES_GMU_SINGLE_POLL
+    static constexpr unsigned fast=10;
+#else
+    static constexpr unsigned fast=1;
+#endif
+    static constexpr unsigned steps(unsigned slots){return slots+fast-1;}
+    template<class Port>
+    static void pause(Port &port,unsigned i){
+#ifdef HES_GMU_SINGLE_POLL
+        if(i<fast){port.shortPause();return;}
+#else
+        (void)i;
+#endif
+        port.delay();
+    }
+};
 enum Result : unsigned {
     Ack, Waiting, MemoryRequest, CounterRequest, PlatformRequest, BadPacket,
     Unexpected, Rejected, Transport, Fault, Timeout, NoSpace, Invalid, Incomplete
@@ -107,10 +132,14 @@ inline Result receive(AdrenoHfi &h, Report &r, unsigned version) {
     // check_ack_failure uses ~0u). Keep all negative results fatal and
     // restrict this interpretation to the tested 7.x three-word reply.
     bool unregisterValue=id==129 && ((version>>16)&0xfff)==7 && n==3;
-    if (r.status || ((featureValue || unregisterValue) ? (r.data>>31) : r.data)) return Rejected;
+    const bool denied=r.status || ((featureValue || unregisterValue) ? (r.data>>31) : r.data);
+    // A fully matched negative vote ACK can be retired without poisoning
+    // an otherwise valid render queue. Never relax other commands.
+    if(denied && id!=30)return Rejected;
     __asm__ volatile("dmb osh" ::: "memory");
     q[10]=(rd+padded)&1023; publish();
     h.pending_header=0;
+    if(denied)return Rejected;
     ++r.acks;
     return Ack;
 }
@@ -166,14 +195,39 @@ Result command(AdrenoHfi &h, Port &port, Report &r, unsigned id, const uint32_t 
     if (port.fault()) return Fault;
     r.status=AdrenoHfiSend(&h,id,payload,words,&r.tx);
     if (r.status) return Transport;
-    for (unsigned poll=0;poll<10000;++poll) {
+    const bool context=id==128 || id==129 || id==134;
+    const unsigned attempts=context?ReplyWindow::steps(10000):10000;
+    for (unsigned poll=0;poll<attempts;++poll) {
         if (port.fault()) return Fault;
         Result rc=receive(h,r,port.version());
         if (rc==MemoryRequest || rc==CounterRequest) rc=service(h,port,r,rc);
-        if (rc==Waiting) { port.delay(); continue; }
+        if (rc==Waiting) {
+            if(context)ReplyWindow::pause(port,poll);
+            else port.delay();
+            continue;
+        }
         if (rc!=Ack) return rc;
         if (port.fault() || !port.clear()) return Fault;
         return Ack;
+    }
+    return Timeout;
+}
+
+template<class Port>
+Result uiVote(AdrenoHfi &h,Port &port,Report &r,unsigned level,unsigned bw){
+    if(!h.shared || h.poisoned || h.pending_header || !level || level>18 || !bw || bw>11)return Invalid;
+    acquire();
+    if(h.shared[28]!=h.shared[29])return Unexpected;
+    const uint32_t vote[]={1,level,bw};
+    if(port.fault())return Fault;
+    if(AdrenoHfiSend(&h,30,vote,3,&r.tx))return Transport;
+    // Keep the 2 ms total delay limit, including the short first slot.
+    constexpr unsigned delays=ReplyWindow::steps(20);
+    for(unsigned i=0;i<=delays;i++){
+        auto rc=receive(h,r,port.version());
+        if(rc==Waiting){if(i<delays)ReplyWindow::pause(port,i);continue;}
+        if((rc==Ack || rc==Rejected) && (port.fault() || !port.clear()))return Fault;
+        return rc;
     }
     return Timeout;
 }
@@ -215,6 +269,11 @@ inline Result checkEvents(AdrenoHfi &h, Report &r, unsigned posted=1) {
             return Unexpected;
         r.data=word(3);
         if (r.data>1) return Rejected;
+#ifdef HES_WS_TIMING
+        // Sample only an already matched event, before releasing the
+        // packet back to firmware. Never use timing as a fence or ACK.
+        hesGpuTimes.retire(r.retired+1,n,word);
+#endif
         ++r.retired;
         rd=(rd+pad)&1023;
         __asm__ volatile("dmb osh" ::: "memory");

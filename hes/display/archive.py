@@ -139,6 +139,7 @@ passive=os.getenv('HES_PASSIVE_LINK')=='1'
 if passive:
     if not d121 or d122: raise ValueError('Passive build requires D121')
     if os.getenv('HES_PASSIVE_PACKAGE')!='1': out=root/'private'/'ufs-passive-work'/'display'
+    if os.getenv('HES_KERNEL_ONLY')=='1': out=Path(os.environ['HES_KERNEL_OUT'])/'display'
 out.mkdir(parents=True,exist_ok=True)
 abi=json.loads((pkg/'legacy-display-26C5035r.json').read_text())
 assert hashlib.sha256(Path('private/d12-work/mac17j').read_bytes()).hexdigest()==abi['kernelcache_sha256']
@@ -170,6 +171,22 @@ extern "C" IOReturn hes_present(IOService *obj,const NGPPresent &q,NGPTransfer *
 anchor='void native_legacy_display_late_probe(void);'
 assert probe.count(anchor)==1 and probe.count('OSSafeReleaseNULL(surface);')==1
 present=(local/'present.inc').read_text()
+if os.getenv('HES_BALDUR_DESKTOP')=='1':
+    sys.path.insert(0,str(root/'hes/scripts'))
+    import hes_baldur
+    (out/'HesFrameBaldur.c').write_text(hes_baldur.kernel_sync(dvfs=os.getenv('HES_BALDUR_DVFS')=='1'))
+if os.getenv('HES_BALDUR_DVFS')=='1':
+    import baldur_memlat
+    cpu_policy=out/'HesBaldurCpu.h'
+    cpu_policy.write_text(baldur_memlat.render_cpu())
+    probe='#define HES_BALDUR_CPU_SOURCE "'+str(cpu_policy.resolve())+'"\n'+probe
+if os.getenv('HES_BALDUR_DVFS')=='1' or os.getenv('HES_UI_MEMLAT')=='1':
+    import baldur_memlat
+    memlat=out/'HesBaldurMemlat.h'
+    memlat.write_text(baldur_memlat.render())
+    # check118.inc reaches canoe_perf before present.inc. Make both
+    # generated headers available before the first storage include.
+    probe='#define HES_BALDUR_MEMLAT_SOURCE "'+str(memlat.resolve())+'"\n'+probe
 if d107 or d108 or d114:
     assert present.count('    root->release();')==1
     present='#include "'+str(local/'ufs107.inc')+'"\n'+present.replace('    root->release();','    if(valid)hesUfs107(reinterpret_cast<volatile uint32_t *>(native_legacy_gop_virtual));\n    root->release();')
@@ -301,20 +318,105 @@ if d107 or d108 or d114:
     if os.getenv('HES_EXIT_RECORD')=='1':
         if not passive: raise ValueError('Exit record requires passive diagnostics')
         present='#define HES_EXIT_RECORD 1\n'+present
+    for flag, requirements in (
+            ('HES_S1_DIAG', ()),
+            ('HES_S1_PAIR_RELEASE', ()),
+            ('HES_S1_FOUR_READS', ('HES_S1_PAIR_RELEASE','HES_S1_DIAG','HES_STAGE_STREAM')),
+            ('HES_ICELAND_DVFS', ('HES_CPU_LOAD','HES_INTERACTIVE_CPU','HES_UFS_IDLE_OPP')),
+            ('HES_LOGIN_DIRECT', ('HES_STAGE_MEDIUM','HES_UFS_IDLE_OPP','HES_STORE_PROBE')),
+            ('HES_STAGE_TOUCH', ('HES_LOGIN_DIRECT','HES_LAUNCH_IO','HES_STAGE_MEDIUM')),
+            ('HES_READ_METER', ('HES_TABLET_UI','HES_STAGE_TOUCH')),
+            ('HES_BALANCED_DVFS', ('HES_EXEC_VOTE','HES_UFS_WIDE','HES_STORE_PROBE','HES_READ_METER')),
+            ('HES_EDGE_INPUT', ('HES_BALANCED_DVFS','HES_DAILY','HES_INTERACTIVE_CPU','HES_DPU')),
+            ('HES_WS_OVERLAP', ('HES_EDGE_INPUT','HES_BALDUR_DESKTOP','HES_ASYNC_GMU')),
+            ('HES_FRAME_BW', ('HES_WS_OVERLAP','HES_UI_POWER','HES_SYNC_PAIR','HES_FRAME_VOTE')),
+            ('HES_BLANK_PACE', ('HES_WS_OVERLAP','HES_DAILY')),
+            ('HES_IDLE_POWER', ('HES_BLANK_PACE','HES_BALDUR_DESKTOP','HES_FRAME_BW',
+                                'HES_PRIME_FC','HES_REUSE_M6','HES_EXEC_VOTE','HES_EDGE_INPUT')),
+            ('HES_C4', ('HES_IDLE_POWER','HES_EDGE_INPUT','HES_BLANK_PACE')),
+            ('HES_MOTION_GPU', ('HES_C4','HES_FRAME_BW','HES_QUEUED_SCANOUT')),
+            ('HES_UI_MEMLAT', ('HES_MOTION_GPU','HES_BLANK_PACE','HES_UI_PASSES')),
+            ('HES_PANEL_WAKE', ('HES_UI_POWER','HES_ICELAND_DVFS','HES_DAILY','HES_DPU')),
+            ('HES_FRAME_VOTE', ('HES_PANEL_WAKE','HES_BALANCED_DVFS','HES_FRAME_FLOW','HES_ASYNC_GMU')),
+            ('HES_BALDUR_DESKTOP', ('HES_BALANCED_DVFS','HES_FRAME_FLOW','HES_ASYNC_GMU','HES_SYNC_PAIR')),
+            ('HES_BALDUR_DVFS', ('HES_BALDUR_DESKTOP','HES_FRAME_VOTE','HES_PANEL_WAKE')),
+            ('HES_SYNC_PAIR', ('HES_UI_POWER','HES_BALANCED_DVFS','HES_DAILY','HES_DPU','HES_GUARDED_SCANOUT','HES_REGION_SYNC')),
+            ('HES_STAGE_STREAM', ('HES_BALANCED_DVFS','HES_STAGE_TOUCH','HES_READ_METER')),
+            ('HES_STAGE_MEDIUM', ('HES_STAGE_SMALL','HES_S1_DIAG','HES_GENERIC_DMA')),
+            ('HES_EXEC_VOTE', ('HES_LAUNCH_IO',)),
+            ('HES_LAUNCH_IO', ('HES_ICELAND_DVFS',)),
+            ('HES_PRIME_FC', ('HES_ICELAND_DVFS',)),
+            ('HES_HID_QUEUE_DIAG', ('HES_TOUCH_DIAG',)),
+            ('HES_HID_SLOT_IDS', ('HES_HID_QUEUE_DIAG','HES_AFE_PAIR','HES_DPU')),
+            ('HES_TOUCH_STABILITY', ('HES_TOUCH_DIAG',)),
+            ('HES_TOUCH_QUIET_START', ('HES_TOUCH_STABILITY',)),
+            ('HES_AFE_PAIR', ('HES_TOUCH_STABILITY','HES_TOUCH_QUIET_START')),
+            ('HES_AFE_AUDIT', ('HES_TOUCH_DIAG',)),
+            ('HES_TOUCH_TRACK', ('HES_DRAG_GUARD',)),
+            ('HES_DRAG_GUARD', ('HES_TOUCH_QUIET_START','HES_HID_QUEUE_DIAG')),
+            ('HES_TOUCH_DIAG', ('HES_GOODIX',))):
+        if os.getenv(flag,'0') not in ('0','1'):
+            raise ValueError(f'{flag} must be 0 or 1')
+        if os.getenv(flag)=='1':
+            for required in ('HES_ACTIVE_BATCH','HES_JOINT_USB','HES_SYSTEM_ROOT','HES_DESKTOP',
+                             'HES_UFS_WIDE','HES_UFS_MCQ','HES_QUIET_BOOT',*requirements):
+                if os.getenv(required)!='1':
+                    raise ValueError(f'{flag} requires {required}=1')
+            present=f'#define {flag} 1\n'+present
     if os.getenv('HES_ACTIVE_BATCH')=='1':
         assert d121 and passive and all(os.getenv(k)=='1' for k in ('HES_D126','HES_RAM_STATUS','HES_RAM_RETURN','HES_EXIT_RECORD','HES_PASSIVE_RELEASE'))
         if os.getenv('HES_UFS_MCQ')=='1':
             assert all(os.getenv(k)=='1' for k in ('HES_JOINT_USB','HES_STORE_PROBE','HES_DESKTOP','HES_SYSTEM_ROOT'))
             if os.getenv('HES_UFS_WIDE')=='1':
                 assert os.getenv('HES_QUIET_BOOT')=='1'
+                if os.getenv('HES_STAGE_SMALL')=='1':present='#define HES_STAGE_SMALL 1\n'+present
+                wait=os.getenv('HES_CQ_WAIT','off')
+                modes=('off','measure','spin','adaptive')
+                if wait not in modes:
+                    raise ValueError('HES_CQ_WAIT must be off, measure, spin or adaptive')
+                if wait!='off':
+                    present=f'#define HES_CQ_WAIT {modes.index(wait)}\n'+present
                 generic='true' if os.getenv('HES_GENERIC_DMA')=='1' else 'false'
                 present='static constexpr bool hesGenericDMA='+generic+';\n'+present
                 present='#define HES_UFS_WIDE 1\n'+present
+                if os.getenv('HES_UFS_DATA')=='1':
+                    assert all(os.getenv(k)=='1' for k in ('HES_REUSE_M6','HES_EXTERNAL_SEED',
+                                                           'HES_BALDUR_DESKTOP','HES_GENERIC_DMA'))
+                    present='#define HES_UFS_DATA 1\n'+present
+                if os.getenv('HES_ROOT_STAGE')=='1':
+                    assert os.getenv('HES_UFS_DATA')=='0' and all(os.getenv(k)=='1' for k in
+                        ('HES_REUSE_M6','HES_STORE_PROBE','HES_BALDUR_DESKTOP','HES_GENERIC_DMA','HES_JOINT_USB','HES_SYSTEM_ROOT'))
+                    present='#define HES_ROOT_STAGE 1\n'+present
+                    if os.getenv('HES_DAILY')=='1':
+                        present='#define HES_USB_DUAL_ROLE 1\n#define HES_USB_BULK 1\n'+present
             if os.getenv('HES_UFS_PIN_ROUTES')=='1':present='#define HES_UFS_PIN_ROUTES 1\n'+present
             present='#define HES_UFS_MCQ 1\n'+present
             if os.getenv('HES_UFS_IDLE_OPP')=='1':present='#define HES_UFS_IDLE_OPP 1\n'+present
+        if os.getenv('HES_EXTERNAL_SEED')=='1':present='#define HES_EXTERNAL_SEED 1\n'+present
+        if os.getenv('HES_DAILY')=='1':present='#define HES_DAILY_ROUTES 1\n'+present
+        if os.getenv('HES_VIDEO')=='1':present='#define HES_VIDEO 1\n'+present
+        if os.getenv('HES_PERF')=='1':
+            present='#define HES_PERF 1\n'+present
+            probe='#define HES_PERF 1\n'+probe
         if os.getenv('HES_STORE_PROBE')=='1':present='#define HES_STORE_PROBE 1\n'+present
+        if os.getenv('HES_NO_PIXEL_PROBES')=='1':
+            assert os.getenv('HES_QUIET_BOOT')=='1' and os.getenv('HES_DPU')=='1'
+            present='#define HES_NO_PIXEL_PROBES 1\n'+present
+        if os.getenv('HES_PANEL')=='1':
+            assert os.getenv('HES_UI_POWER')=='1' and os.getenv('HES_HEART')=='1'
+            present='#define HES_PANEL 1\n'+present
+        if os.getenv('HES_UI_POWER')=='1':
+            assert os.getenv('HES_HWSCHED_RENDER')=='1' and os.getenv('HES_CPU_LOAD')=='1'
+            present='#define HES_UI_POWER 1\n'+present
+        if os.getenv('HES_CPU_LOAD')=='1':
+            assert os.getenv('HES_INTERACTIVE_CPU')=='1'
+            present='#define HES_CPU_LOAD 1\n'+present
+        if os.getenv('HES_INTERACTIVE_CPU')=='1':
+            assert all(os.getenv(k)=='1' for k in ('HES_GOODIX','HES_UFS_WIDE','HES_UFS_MCQ','HES_JOINT_USB','HES_SYSTEM_ROOT'))
+            present='#define HES_INTERACTIVE_CPU 1\n'+present
+        if os.getenv('HES_USB_SSH')=='1':present='#define HES_USB_SSH 1\n'+present
         if os.getenv('HES_DESKTOP')=='1':present='#define HES_DESKTOP 1\n'+present
+        if os.getenv('HES_DPU')=='1':present='#define HES_DPU 1\n'+present
         if os.getenv('HES_HWSCHED_RENDER')=='1':present='#define HES_HWSCHED_RENDER 1\n'+present
         if os.getenv('HES_METAL')=='1':present='#define HES_SCANOUT_SYNC 1\n'+present
         if os.getenv('HES_JOINT_USB')=='1':present='#define HES_JOINT_USB 1\n'+present
@@ -360,15 +462,19 @@ if os.getenv('HES_QUIET_BOOT')=='1':
         '    if(valid && hes_frame_state==8)hesRunAndReturn(reinterpret_cast<volatile uint32_t *>(maps[0]->getVirtualAddress()));\n'+release)
 probe=probe.replace(anchor,present+anchor)
 probe=probe.replace('    OSSafeReleaseNULL(surface);','')
-probe=probe.replace('                        native_legacy_stage = 10;', """                        native_legacy_stage = 10;
-                        hes_frame_state=1;
+# Iceland may have just installed a GPU handoff presenter. Publish it before
+# starting the boot worker so the worker cannot register a second one.
+ready='                        finishUnitScalePolicy(true);'
+assert probe.count(ready)==1 and probe.index('gpuHandoffPresenter = handoff;')<probe.index(ready)
+probe=probe.replace(ready, """                        hes_frame_state=1;
                         thread_t worker=nullptr;
                         if(kernel_thread_start(hes_strip_worker,surface,&worker)==KERN_SUCCESS){
                             thread_deallocate(worker);
                             surface=nullptr;
                             // Let setconf wait for the UUID while the worker publishes media.
                         }
-                        OSSafeReleaseNULL(surface);""")
+                        OSSafeReleaseNULL(surface);
+"""+ready)
 i=probe.rindex('    native_legacy_display_checkpoint();')
 probe=probe[:i]+'    OSSafeReleaseNULL(surface);\n'+probe[i:]
 if d212 or d213 or d214 or d215 or d216 or d217 or d218 or d219 or d220 or d221 or d222 or d223 or d224 or d225 or d226 or d227 or d228 or d229 or d230 or d231 or d232 or d233 or d234 or d235 or d236 or d237 or d238 or d239 or d240 or d241 or d242 or d243:
@@ -377,9 +483,20 @@ if d212 or d213 or d214 or d215 or d216 or d217 or d218 or d219 or d220 or d221 
 if os.getenv('HES_DATA_ROOT')=='1':
     probe=probe.replace('    IOService *display = pendingLegacyDisplay;', '    extern void native_keystore_probe(void);\n    native_keystore_probe();\n    IOService *display = pendingLegacyDisplay;')
     probe=probe.replace('    native_keystore_probe();','    native_keystore_probe();\n    extern void sheng_ethernet_probe(void);\n    sheng_ethernet_probe();')
+    if os.getenv('HES_VIDEO')=='1':
+        # HES-W00 Iris VPU 4.0 + VideoToolbox paravirt (hesvideo=1). The probe
+        # returns at once. Its kernel thread sets up the decoder separately.
+        anc='    sheng_ethernet_probe();'
+        assert probe.count(anc)==1
+        probe='extern "C" void hes_video_probe(void);\n'+probe.replace(anc,anc+'\n    hes_video_probe();')
     eth=(pkg/'ShengEthernet.cpp').read_text()
+    if os.getenv('HES_DAILY')=='1':
+        import runpy
+        eth=runpy.run_path(str(root/'hes/daily/net_port.py'))['ethernet'](eth)
     eth=eth.replace('extern "C" void iceland_power_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));','extern "C" void hes_record(const char *);')
-    eth=eth.replace('iceland_power_log(', 'IOLog(').replace('if (iceland_wifi_menu_uc_opened) iceland_wifi_menu_uc_opened();','')
+    eth=eth.replace('iceland_power_log(', 'IOLog(')
+    if os.getenv('HES_DAILY')!='1':
+        eth=eth.replace('if (iceland_wifi_menu_uc_opened) iceland_wifi_menu_uc_opened();','')
     eth=eth.replace('thread_terminate(current_thread());','{ char msg[64]; snprintf(msg,sizeof(msg),"EN0 state=%d",sheng_ethernet_state); hes_record(msg); thread_terminate(current_thread()); return; }')
     (out/'ShengEthernet.cpp').write_text(eth)
     aks=(pkg/'KeyStoreProbe.cpp').read_text()
@@ -406,15 +523,32 @@ static void aks_publish(void) {
         hes_record(line);
     }""").replace('    aks_publish();\n}\nstatic void native_keyevents_probe','}\nstatic void native_keyevents_probe')
     (out/'KeyStoreProbe.cpp').write_text(aks)
-# The HES panel has no Iceland DP head or Iceland backlight controller.
+# Use HES port ownership and preserve independent panel power.
 dp=probe.index('                        // Start SM8850P DisplayPort Alt Mode')
-probe=probe[:dp]+probe[probe.index('\n                        return;',dp):]
+external_head=os.getenv("HES_DAILY")=="1" and os.getenv("HES_ROOT_STAGE")=="1"
+enable='                        __atomic_store_n(&hesExternalStage,1u,__ATOMIC_RELEASE);' if external_head else ''
+probe=probe[:dp]+enable+probe[probe.index('\n                        return;',dp):]
+if external_head:
+    marker='    native_legacy_display_static_init();'
+    anchor='static IOService *pendingLegacyDisplay;'
+    assert probe.count(marker)==probe.count(anchor)==1
+    probe=probe.replace(marker,marker+'\n    hes_external_init();')
+    probe=probe.replace(anchor,(local.parent/'dp/HesConnector.inc').read_text()+'\n'+anchor)
 power=probe.index('        if (status == kIOReturnSuccess && iceland_backlight_display_power) {')
 probe=probe[:power]+probe[probe.index('\n        }',power)+len('\n        }'):]
 probe='\n'.join(line for line in probe.split('\n') if not line.startswith((
     'static IOService *activeDpOutDisplay,', 'extern "C" void iceland_power_log(',
     'extern "C" void iceland_backlight_display_power(', 'extern "C" void iceland_dp_init(')))
 assert not any(name in probe for name in ('iceland_dp_init','iceland_backlight_display_power','iceland_power_log','activeDpOut'))
+fb_key = None
+if os.getenv('HES_USB_FASTBOOT') == '1':
+    if not (d121 and passive and os.getenv('HES_JOINT_USB') == '1' and os.getenv('HES_DESKTOP') == '1' and os.getenv('HES_USB_SSH') != '1'
+            and os.getenv('HES_BALDUR_DESKTOP') == '1' and os.getenv('HES_REUSE_M6') == '1'):
+        raise ValueError('Unexpected HES USB Fastboot profile')
+    import runpy
+    fb_key = runpy.run_path(str(root/'hes/scripts/hes_fb_key.py'))['pairing']()
+    probe = ('#define HES_USB_FASTBOOT 1\n'
+             '#include "HesFastbootKey.inc"\n' + probe)
 (out/'HesProbe.cpp').write_text(probe)
 builder=pkg/'build-iceland-legacy-display.py'
 s=builder.read_text().split('    # 5. Compile AppleKeyStoreState')[0]
@@ -424,6 +558,13 @@ for key in ('kernelcache_sha256','collection_slide','slots'):
     assert abi[key]==other[key],key
 notify='_native_legacy_relbufinfo_notify_dispatch'
 abi['bindings'][notify]=other['bindings'][notify]
+import runpy
+legacy_queue=runpy.run_path(str(local/'legacy_queue.py'))
+legacy_queue['bind'](abi)
+(out/'HesFramebufferBase.h').write_bytes(legacy_queue['BASE'].read_bytes())
+parent='class IOMobileFramebufferLegacy : public IOService'
+if s.count(parent)!=1:raise ValueError('unexpected original display hierarchy')
+s=s.replace(parent,'#include "HesFramebufferBase.h"\nclass IOMobileFramebufferLegacy : public IOMobileFramebuffer')
 (out/'combined.json').write_text(json.dumps(abi))
 s=s.replace("gop_dir / 'NativeGOPPresenter.cpp'", "out / 'NativeGOPPresenter.cpp'")
 s=s.replace("pkg / 'legacy-display-26C5035r.json'", "out / 'combined.json'")
@@ -447,11 +588,11 @@ def cpu_only(text):
                 assert text.count(anchor)==1
                 text='extern "C" void hesDisplayReadback(unsigned,unsigned,unsigned long long,unsigned);\n'+text.replace(
                     anchor,'            hesDisplayReadback(1,0,mapping->getPhysicalAddress(),video.v_rowBytes);\n'+anchor)
-                probe+='\n        if(hesSample)hesDisplayReadback(2,copyId,bootMapping->getPhysicalAddress(),video.v_rowBytes);\n'
+                probe+='\n        if(hesSample)hesDisplayReadback(2,copyId,bootMapping->getPhysicalAddress(),video.v_rowBytes);\n' 
             proto='extern "C" bool native_adreno_surface_fence('
             if text.count(proto)!=1:raise ValueError('HES surface query anchor')
             text=text.replace(proto,'''extern "C" bool hes_surface_state(uint64_t,uint64_t,uint64_t,uint64_t,
-    NativeAdrenoSurfaceFenceInfo *,uint64_t *,uint32_t *);
+    NativeAdrenoSurfaceFenceInfo *,uint64_t *,uint32_t *,HesSurfaceStamp *,unsigned);
 extern "C" void hes_adreno840_irq_diag(uint32_t *);
 extern "C" bool hes_offline_frames();
 extern "C" void hes_black_frame(volatile unsigned *,unsigned long long,unsigned,unsigned,unsigned,
@@ -459,12 +600,13 @@ extern "C" void hes_black_frame(volatile unsigned *,unsigned long long,unsigned,
 '''+proto)
             # This state belongs to the pending head. Disconnect and timeout
             # must discard it even when the family reuses a request address.
-            text=text.replace(wanted,'    uint64_t hesDeferredRings=0;\n'+wanted)
+            text=text.replace(wanted,'    HesPendingFrame hesPending{};\n    unsigned hesCopies=0;\n'+wanted)
             for obj in ('','d->'):
                 reset=' '+obj+'snapshotPin.cancelPendingWork();'
                 if text.count(reset)!=1:raise ValueError('HES pending reset anchor')
-                text=text.replace(reset,reset+obj+'hesDeferredRings=0;')
-            text=('#include <stdint.h>\nextern "C" void hes_record(const char *);\nextern "C" uint64_t hes_wait_scanout(void);\nextern "C" bool hes_retry_writer(unsigned,unsigned,bool);\n'
+                text=text.replace(reset,reset+obj+'hesPending={};')
+            text=('#include "'+str(local/'HesSurfaceSync.h')+'"\n'
+                  '#include <stdint.h>\nextern "C" void hes_record(const char *);\nextern "C" uint64_t hes_wait_scanout(uint32_t *);\nextern "C" bool hes_retry_writer(unsigned,unsigned,bool);\n'
                   +text.replace(flush,probe+flush))
             # Count pixels as the mapped source is read. Do not read it again
             # after retirement or include bytes from stride padding.
@@ -623,12 +765,43 @@ extern "C" void hes_black_frame(volatile unsigned *,unsigned long long,unsigned,
               'extern "C" void hes_note_frame(unsigned);\n'+text)
     if os.getenv('HES_DPU')=='1' and 'native_legacy_transfer_observed(' in text:
         import runpy
-        text=runpy.run_path(str(local/'dpu_presenter.py'))['inject'](text)
+        presenter=runpy.run_path(str(local/'dpu_presenter.py'))
+        text=presenter['inject'](text)
+        if os.getenv('HES_NO_PIXEL_PROBES')=='1':text=presenter['without_pixel_probes'](text)
+        if os.getenv('HES_TABLET_UI')=='1':
+            assert os.getenv('HES_DISPLAY_RECOVERY')=='1' and os.getenv('HES_HD224_120')=='1'
+            assert os.getenv('HES_HIDPI')=='0' and os.getenv('HES_MEDIUM_SCALE')=='0'
+            text=runpy.run_path(str(local/'hidpi.py'))['measured_rate'](text)
+            if os.getenv('HES_LANDSCAPE')=='1':
+                assert os.getenv('HES_IDLE_POWER')=='1' and os.getenv('HES_HIDPI')!='1'
+                text=runpy.run_path(str(local/'hidpi.py'))['composition_rotation'](text)
+            text=runpy.run_path(str(local/'tablet_rows.py'))['inject'](text)
+            if os.getenv('HES_FAST_PRESENT')=='1':
+                text=runpy.run_path(str(local/'fast_present.py'))['inject'](text)
+                if os.getenv('HES_M5_PACE')=='1':
+                    assert all(os.getenv(k)=='1' for k in ('HES_EDGE_INPUT','HES_BALDUR_DESKTOP',
+                        'HES_DAILY','HES_FIXED_REFRESH','HES_INTF_120','HES_GUARDED_SCANOUT','HES_FRAME_FLOW'))
+                    text=presenter['pace_desktop'](text)
+        if os.getenv('HES_HIDPI')=='1':
+            assert os.getenv('HES_MEDIUM_SCALE')!='1' and os.getenv('HES_DESKTOP_SCALE')=='2'
+            hidpi=runpy.run_path(str(local/'hidpi.py'))
+            text=hidpi['inject'](text)
+            if os.getenv('HES_HD224_120')=='1':text=hidpi['measured_rate'](text)
+        if os.getenv('HES_MEDIUM_SCALE')=='1':
+            ss=os.getenv('HES_AREA54')=='1'
+            assert os.getenv('HES_DESKTOP_SCALE')==('3' if ss else '2') and os.getenv('HES_CPU_SCANOUT')=='1'
+            text=runpy.run_path(str(local/'medium_scale.py'))['inject'](text,ss,os.getenv('HES_HD224_120')=='1')
     # Linear GOP has no UBWC backend. Match only optional companion hooks,
     # leaving the normal display registration and scanout callbacks intact.
     text=re.sub(r'&(native_dpu_(?:set_scanout_slot|ubwc_ready|retain_ubwc_companion|ubwc_companion_matches))\b',
                 r'static_cast<decltype(&\1)>(nullptr)',text)
-    return re.sub(r'&((?:native_adreno_|native_gpu_trace_)\w+)',r'static_cast<decltype(&\1)>(nullptr)',text)
+    # Only these optional functions are stubbed by the legacy CPU presenter.
+    # Strong data references (including addresses of GPU statistics) must
+    # remain intact. Pin the names to the audited GopFramebuffer revision.
+    optional = (r'native_adreno_(?:arm_display_watch|both_rings_fences|disarm_display_watch|'
+                r'fences|fences_detail|register_display_wake|ring_done_lockfree|'
+                r'scanout_released|surface_fence)|native_gpu_trace_(?:enabled|record)')
+    return re.sub(r'&('+optional+r')\b',r'static_cast<decltype(&\1)>(nullptr)',text)
 # Keep the kernel recipe's optimization level. Iceland's -Oz merges named
 # storage counters and locks into __MergedGlobals, breaking fileset audits.
 assert s.count("cmd += ['-Oz', '-Wall'")==2
@@ -636,7 +809,7 @@ s=s.replace("cmd += ['-Oz', '-Wall'", "cmd += ['-Wall'")
 # Iceland now selects an external DisplayPort fork. HES uses the internal GOP panel.
 assert s.count("dp_dir = pkg / 'dp'")==1
 s=s.replace("dp_dir = pkg / 'dp'", "dp_dir = gop_dir")
-s=s.replace('disp_text = disp_orig.read_text()', 'disp_text = cpu_only(disp_orig.read_text())')
+s=s.replace('disp_text = disp_orig.read_text()', 'disp_text = cpu_only(queue_display(disp_orig.read_text()))')
 (out/'NativeGpuTrace.h').write_text(cpu_only((root/'upstream/drivers/GopFramebuffer/NativeGpuTrace.h').read_text()))
 s=s.replace("-Wno-unused-but-set-global","-Wno-unused-but-set-variable")
 s=s.replace("tree / 'build/native-legacy-display'",repr(out).replace('PosixPath','Path')).replace("tree / 'drivers/GopFramebuffer'","Path('"+str(root/"upstream/drivers/GopFramebuffer")+"')")
@@ -651,14 +824,59 @@ if os.getenv('HES_DATA_ROOT')=='1':
     recipe=recipe[recipe.index('    eth_out ='):recipe.index('    # 6b. NativeSoftGpu')]
     recipe=recipe.replace("tree / '.cache/IONetworkingFamily-188'", "Path("+repr(str(ionet))+")").replace("pkg / 'ShengEthernet.cpp'","out / 'ShengEthernet.cpp'")
     s+=recipe
+if os.getenv('HES_PANEL_CADENCE')=='1':
+    assert all(os.getenv(k)=='1' for k in ('HES_TABLET_UI','HES_DPU','HES_HD224_120'))
+if os.getenv('HES_GUARDED_SCANOUT')=='1':
+    assert os.getenv('HES_FRAME_FLOW')==os.getenv('HES_CPU_SCANOUT')=='1'
+    assert os.getenv('HES_PANEL')!='1'
+if os.getenv('HES_BALDUR_DESKTOP')=='1' and os.getenv('HES_DAILY')=='1':
+    assert os.getenv('HES_GUARDED_SCANOUT')==os.getenv('HES_NO_PIXEL_PROBES')=='1'
+    os.environ['HES_GPU_PRESENT']='1'
+    os.environ['HES_IDLE_REFRESH']='0' if os.getenv('HES_BALDUR_DVFS')=='1' else '1'
+if os.getenv('HES_FRAME_FLOW')=='1':
+    assert os.getenv('HES_REGION_SYNC')==os.getenv('HES_HWSCHED_RENDER')=='1'
+if os.getenv('HES_REGION_SYNC')=='1':
+    assert os.getenv('HES_EDGE_PRESENT')=='1'
+if os.getenv('HES_EDGE_PRESENT')=='1':
+    assert os.getenv('HES_INTF_120')==os.getenv('HES_TABLET_UI')=='1'
+if os.getenv('HES_INTF_120')=='1':
+    assert os.getenv('HES_FAST_PRESENT')=='1' and os.getenv('HES_HD224_120')=='1'
+if os.getenv('HES_FAST_PRESENT')=='1':
+    assert all(os.getenv(k)=='1' for k in ('HES_CPU_SCANOUT','HES_NO_PIXEL_PROBES','HES_PANEL_CADENCE'))
+    assert os.getenv('HES_PANEL')!='1'
+if os.getenv('HES_HD224_120')=='1':
+    import runpy
+    assert (os.getenv('HES_AREA54')=='1' or os.getenv('HES_HIDPI')=='1' or os.getenv('HES_TABLET_UI')=='1') and os.getenv('HES_DPU')=='1'
+    high=os.getenv('HES_HD224_165')=='1'
+    if high:
+        assert all(os.getenv(k)=='1' for k in ('HES_QUEUED_SCANOUT','HES_TABLET_UI','HES_INTF_120',
+            'HES_EDGE_PRESENT','HES_PANEL_CADENCE','HES_GUARDED_SCANOUT','HES_IDLE_REFRESH'))
+        assert os.getenv('HES_M5_PACE')!='1'
+    if os.getenv('HES_DFPS')=='1':
+        assert high and all(os.getenv(k)=='1' for k in ('HES_DAILY','HES_BALDUR_DESKTOP','HES_IDLE_REFRESH'))
+    runpy.run_path(str(local/'hd224.py'))['generate'](out,high)
 s+='''
-    compile_cpp(pkg.parent.parent/'hes/display/HesBoardHooks.cpp',out/'HesBoardHooks.o',('-DHES_GOODIX=1',) if os.getenv('HES_GOODIX')=='1' else ())
+    compile_cpp(pkg.parent.parent/'hes/display/HesBoardHooks.cpp',out/'HesBoardHooks.o',tuple('-D'+k+'=1' for k in ('HES_GOODIX','HES_INTERACTIVE_CPU','HES_ICELAND_DVFS') if os.getenv(k)=='1'))
     archive=out/'libHesDisplay.a'
     archive.unlink(missing_ok=True)
     files=[disp_late,gop_late,out/'HesBoardHooks.o',out/'IcelandLegacyDisplayProbe.o',out/'LegacyDisplaySupport27.o',out/'original-bindings.o',out/'original-addresses.o']
     if os.getenv('HES_DPU')=='1':
-        compile_cpp(pkg.parent.parent/'hes/display/HesDpu.cpp',out/'HesDpu.o')
+        compile_cpp(pkg.parent.parent/'hes/display/HesDpu.cpp',out/'HesDpu.o', (('-DHES_DP=1',) if os.getenv('HES_DAILY')=='1' and os.getenv('HES_ROOT_STAGE')=='1' else ())+ (('-I',str(out)) if os.getenv('HES_HD224_120')=='1' else ())+tuple('-D'+k+'=1' for k in ('HES_PANEL','HES_CPU_SCANOUT','HES_HD224_120','HES_HD224_165','HES_HIDPI','HES_TABLET_UI','HES_PANEL_CADENCE','HES_FAST_PRESENT','HES_INTF_120','HES_EDGE_PRESENT','HES_GUARDED_SCANOUT','HES_GPU_PRESENT','HES_DAILY','HES_PANEL_WAKE','HES_IDLE_REFRESH','HES_BLANK_PACE','HES_DFPS') if os.getenv(k)=='1'))
         files.append(out/'HesDpu.o')
+        if os.getenv('HES_DAILY')=='1' and os.getenv('HES_ROOT_STAGE')=='1':
+            import runpy
+            files.append(runpy.run_path(str(pkg.parent.parent/'hes/dp/build.py'))['head'](dict(globals(),**locals())))
+    if os.getenv('HES_REGION_SYNC')=='1':
+        sync='HesFramePair.c' if os.getenv('HES_SYNC_PAIR')=='1' else 'HesFrameSync.c'
+        src=out/'HesFrameBaldur.c' if os.getenv('HES_BALDUR_DESKTOP')=='1' else pkg.parent.parent/'hes/display'/sync
+        compile_c(src,out/'HesFrameSync.o')
+        files.append(out/'HesFrameSync.o')
+    if os.getenv('HES_BALDUR_DVFS')=='1':
+        compile_c(pkg.parent.parent/'UniXNU-baldur/package/BaldurPlatformIpc/BaldurCpuIdle.c',out/'BaldurCpuIdle.o')
+        files.append(out/'BaldurCpuIdle.o')
+    if os.getenv('HES_USB_SSH')=='1':
+        compile_cpp(pkg.parent.parent/'hes/usb/HesSsh.cpp',out/'HesSsh.o')
+        files.append(out/'HesSsh.o')
     if os.getenv('HES_REV') in ('212','213','214','215','216','217','218','219','220','221','222','223','224','225','226','227','228','229','230','231','232','233','234','235','236','237','238','239','240','241','242','243'):
         compile_cpp(out/'HesDwc3.cpp',out/'HesDwc3.o')
         make_late(objcopy,out/'HesDwc3.o',out/'HesDwc3.late.o','HesDwc3.cpp')
@@ -679,6 +897,15 @@ s+='''
         import runpy
         adapter=runpy.run_path(str(pkg.parent.parent/"hes/package/build_goodix.py"))
         files.extend(adapter["build"](dict(globals(),**locals())))
+    if os.getenv('HES_DAILY')=='1':
+        import runpy
+        daily=runpy.run_path(str(pkg.parent.parent/'hes/daily/build.py'))
+        files.extend(daily['build'](dict(globals(),**locals())))
+    if os.getenv('HES_VIDEO')=='1':
+        assert os.getenv('HES_DAILY')=='1' and os.getenv('HES_GOODIX')=='1' and os.getenv('HES_DATA_ROOT')=='1'
+        import runpy
+        video=runpy.run_path(str(pkg.parent.parent/'hes/video/build.py'))
+        files.extend(video['build'](dict(globals(),**locals())))
     run(['xcrun','ar','rcs',archive,*files])
     print('Verified slots',len(slots),'bindings',len(bindings),archive)
 main()
@@ -687,7 +914,16 @@ sys.argv=[str(builder),'--tree',str(tree),'--device',str(pkg.parent)]
 import runpy
 relocate=runpy.run_path(str(root/'hes/package/recipe.py'))['relocate']
 s=relocate(s,root,True)
-exec(compile(s,str(builder),'exec'),{'__file__':str(builder),'cpu_only':cpu_only})
+key_header = out/'HesFastbootKey.inc'
+if fb_key is not None:
+    with key_header.open('x') as f:
+        f.write('static const unsigned char hes_usb_fb_key[32] = {' +
+                ','.join(map(str, fb_key)) + '};\n')
+try:
+    exec(compile(s,str(builder),'exec'),{'__file__':str(builder),'cpu_only':cpu_only,'queue_display':legacy_queue['inject']})
+finally:
+    if fb_key is not None:
+        key_header.unlink()
 if passive and os.getenv('HES_PASSIVE_PACKAGE')!='1': sys.exit(0)  # Preserve the published display archive.
 import shutil
 target=tree/'build/native-legacy-display'
@@ -697,10 +933,61 @@ shutil.copyfile(out/'libHesDisplay.a',archive)
 def digest(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 sources=[local/"HesBoardHooks.cpp",local/"card.h",local/"present.inc",Path(__file__).resolve(),sheng,builder,pkg/'IcelandLegacyDisplayProbe.cpp',pkg/'legacy-display-26C5035r.json',*sorted((root/'upstream/drivers/GopFramebuffer').glob('*.h')),*(root/'upstream/drivers/GopFramebuffer'/n for n in ('NativeLegacyDisplay.cpp','NativeGOPPresenter.cpp'))]
-if os.getenv('HES_DPU')=='1':sources.extend(local/name for name in ('HesDpu.cpp','HesDpuPolicy.h','HesSourceSample.h','dpu_presenter.py'))
+if os.getenv('HES_DAILY')=='1':
+    assert all(os.getenv(k)=='1' for k in ('HES_GOODIX','HES_TABLET_UI','HES_HD224_120','HES_FAST_PRESENT'))
+    if os.getenv('HES_YK_DAILY')=='1':
+        assert all(os.getenv(k)=='1' for k in ('HES_S1_FOUR_READS','HES_HID_SLOT_IDS','HES_BALANCED_DVFS','HES_CPU_SCANOUT','HES_QUIET_BOOT'))
+        assert not any(os.getenv(k)=='1' for k in ('HES_INTF_120','HES_EDGE_PRESENT','HES_GUARDED_SCANOUT','HES_ASYNC_GMU','HES_BOOT_MENU'))
+    else:
+        assert os.getenv('HES_INTF_120')==os.getenv('HES_GUARDED_SCANOUT')=='1'
+    sources.extend(sorted(f for f in (root/'hes/daily').iterdir() if f.is_file()))
+    sources.extend([local/'HesDailyIO.inc',local/'HesDailyTimer.inc',root/'hes/package/HesDaily.h',root/'hes/package/HesBrightness.h',root/'hes/package/HesPon.h'])
+sources.extend([local/'legacy_queue.py',local/'HesFramebufferBase.h'])
+if os.getenv('HES_HD224_120')=='1':sources.extend([local/'hd224.h',local/'hd224.py',out/'HesRates.h'])
+if os.getenv('HES_PANEL_CADENCE')=='1':sources.extend([local/'HesDpuCadence.h',local/'HesPanelTiming.h'])
+if os.getenv('HES_INTF_120')=='1':sources.append(local/'HesAutoRefresh.h')
+if os.getenv('HES_IDLE_REFRESH')=='1':sources.append(local/'HesIdleRefresh.h')
+if os.getenv('HES_DFPS')=='1':sources.append(local/'HesDfps.h')
+if os.getenv('HES_BLANK_PACE')=='1':sources.append(local/'HesBlankPace.h')
+if os.getenv('HES_EDGE_PRESENT')=='1':sources.append(local/'HesFrameCost.h')
+if os.getenv('HES_FRAME_FLOW')=='1':sources.append(local/'HesFrameFlow.h')
+if os.getenv('HES_GUARDED_SCANOUT')=='1':
+    sources.append(local/'HesGuardedDpu.inc')
+    sources.extend(local.parent/'gpu'/name for name in ('HesScanoutGuard.h','scanout.py','scanout_lease.inc',
+                                                         'HesManifestIndex.h','fast_submit.py'))
+if os.getenv('HES_REGION_SYNC')=='1':sources.append(local/'HesFrameSync.c')
+if os.getenv('HES_SYNC_PAIR')=='1':sources.extend(local/name for name in ('HesFramePair.c','HesSyncPair.h'))
+if os.getenv('HES_FAST_PRESENT')=='1':
+    sources.extend(local/name for name in ('fast_present.py','HesFastRows.h','HesFlipTimer.inc','HesValidated.h'))
+if os.getenv('HES_ASYNC_GMU')=='1':
+    sources.extend(local.parent/'gpu'/name for name in ('archive.py','prepare.py','deferred.py',
+                    'HesDeferred.h','gmu_async.inc','gmu_worker.inc','hfi_irq.inc','hwsched_render.inc'))
+    if os.getenv('HES_WS_FENCE')=='1':
+        sources.extend(local.parent/'gpu'/name for name in ('producer_wake.inc','pipeline.py',
+                        'HesAdmission.h','HesScanoutAudit.h','HesImportScope.h','HesImportProofs.h','HesPipelinePolicy.h'))
+if os.getenv('HES_TABLET_UI')=='1':sources.append(local/'tablet_rows.py')
+if os.getenv('HES_HIDPI')=='1' or os.getenv('HES_TABLET_UI')=='1':sources.append(local/'hidpi.py')
+if os.getenv('HES_AREA54')=='1':sources.append(local/'area54.h')
+if os.getenv('HES_MEDIUM_SCALE')=='1':sources.extend([local/'medium_scale.py',local/'medium_rect.h'])
+if os.getenv('HES_DPU')=='1':sources.extend(local/name for name in ('HesDpu.cpp','HesTelemetry.h','HesRank.h','HesQr.h','HesDpuPolicy.h','HesSourceSample.h','dpu_presenter.py'))
+if os.getenv('HES_USB_SSH')=='1':sources.append(local.parent/'usb/HesSsh.cpp')
+if fb_key is not None:sources.append(local.parent/'usb/fastboot.h')
 if d107 or d108 or d114:sources.append(local/"row.h")
 if os.getenv("HES_DATA_ROOT")=="1":sources.extend([pkg/'ShengEthernet.cpp',pkg/'net-ether-26C5035r.json',pkg/'KeyStoreProbe.cpp',root/'upstream/drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp'])
 if os.getenv("HES_JOINT_USB")=="1":sources.append(local/"joint.inc")
+if os.getenv("HES_DAILY")=="1" and os.getenv("HES_ROOT_STAGE")=="1":
+    sources.extend(pkg/name for name in ('dp/IcelandDp.c','dp/iceland_dp_link.h','dp/iceland_dp_modes.h','dp/NativeLegacyDisplay.cpp'))
+    for pattern in ('*.py','*.inc','*.h','*.cpp','*.c'):
+        sources.extend(sorted((local.parent/'dp').glob(pattern)))
+    sources.extend(local.parent/'usb'/name for name in (
+        'HesHost.cpp','HesHostPages.h','HesDualRole.h','HesTypeC.h','HesQmp.h','HesConnectorInfo.h',
+        'HesBulk.h','HesBulkAbi.h','HesBulkPages.h','HesBulkControl.h','HesBulkPort.c','audit157.h','xdci_setup243.h',
+        'HesRepeater.inc','HesRepeater.h','HesWcdSwitch.h','HesWcdSwitch.cpp','HesWcdPins.h','HesWcdAux.h','HesRoleCore.h','build_host.py','dual_role.py',
+        'command163.h','trb162.h','control160.h','ep161.h','cb3_243.h','stock243.h','ss243.h'))
+    sources.extend(local.parent/'scripts'/name for name in ('hes-usb-window.m','hes-connector-labels.h','hes-usb.c'))
+    sources.extend((local.parents[1]/'sheng/drivers/QcomDwc3/QcomUcsi.h',
+        local.parents[1]/'iceland/package/usb-xhci-26C5035r.json',
+        local.parents[1]/'iceland/package/usb/build_usb.py'))
 if d243 or os.getenv("HES_JOINT_USB")=="1":sources.extend([local.parent/"usb/cb3_243.h",local.parent/"ufs/context-io.h",local.parent/"ufs/tlb.h",local/"checkpoint243.h",local.parent/"usb/xdci_setup243.h",local.parent/"ufs/usb_pages.h",local.parent/"usb/stock243.h",local.parent/"usb/ss243.h",local.parent/"usb/reset_time243.h",local.parent/"usb/photo243.h",local.parent/"usb/hs243.h",local.parent/"usb/utmi194.h",local.parent/"usb/prepare216.h",local.parent/"usb/HesDwc3_243.cpp",local.parent/"usb/HesXdci.cpp",local.parent/"usb/build_xdci.py",local.parent/"ufs/occupancy179.h",local.parent/"usb/reset178.h",local.parent/"usb/preflight172.h",*[local.parent/"usb"/n for n in ("trial189.h","trial192.h","session161.h","command163.h","trb162.h","ep161.h","control160.h")],local/"reason243.inc",local.parent/"usb/audit157.h",local/"report154.h",local.parent/"usb/event154.h",local/"reason146.h",local/"usb151.h",*[local.parent/"ufs"/n for n in ("start152.h","platform192.h","apps193.h","plan153.h","usb152.h","provider.h","domain.h")],local/"usb150.h",*[local.parent/"ufs"/n for n in ("handoff138.h","wired.h","tables.h","aperture.h","host.h","snapshot.h")],local/"usb149.h",local/"../ufs/routes.h",local/"usb148.h"])
 if d242:sources.extend([local.parent/"usb/prepare216.h",local.parent/"usb/HesDwc3_242.cpp",local.parent/"usb/HesXdci.cpp",local.parent/"usb/build_xdci.py",local.parent/"ufs/occupancy179.h",local.parent/"usb/reset178.h",local.parent/"usb/preflight172.h",*[local.parent/"usb"/n for n in ("trial189.h","trial192.h","session161.h","command163.h","trb162.h","ep161.h","control160.h")],local/"reason242.inc",local.parent/"usb/audit157.h",local/"report154.h",local.parent/"usb/event154.h",local/"reason146.h",local/"usb151.h",*[local.parent/"ufs"/n for n in ("start152.h","platform192.h","apps193.h","plan153.h","usb152.h","provider.h","domain.h")],local/"usb150.h",*[local.parent/"ufs"/n for n in ("handoff138.h","wired.h","tables.h","aperture.h","host.h","snapshot.h")],local/"usb149.h",local/"../ufs/routes.h",local/"usb148.h"])
 if d241:sources.extend([local.parent/"usb/prepare216.h",local.parent/"usb/HesDwc3_241.cpp",local.parent/"usb/HesXdci.cpp",local.parent/"usb/build_xdci.py",local.parent/"ufs/occupancy179.h",local.parent/"usb/reset178.h",local.parent/"usb/preflight172.h",*[local.parent/"usb"/n for n in ("trial189.h","trial192.h","session161.h","command163.h","trb162.h","ep161.h","control160.h")],local/"reason241.inc",local.parent/"usb/audit157.h",local/"report154.h",local.parent/"usb/event154.h",local/"reason146.h",local/"usb151.h",*[local.parent/"ufs"/n for n in ("start152.h","platform192.h","apps193.h","plan153.h","usb152.h","provider.h","domain.h")],local/"usb150.h",*[local.parent/"ufs"/n for n in ("handoff138.h","wired.h","tables.h","aperture.h","host.h","snapshot.h")],local/"usb149.h",local/"../ufs/routes.h",local/"usb148.h"])
@@ -811,13 +1098,41 @@ if d130:sources.append(local/'audit130.h')
 if d129:sources.extend([local/'native129.inc',local/'native129.h'])
 if d128:sources.append(local/'nop128.h')
 if os.getenv('HES_DATA_ROOT')=='1' and os.getenv('HES_METAL')=='1':
-    sources.extend([local/'scanout_sync.h',local/'surface_probe.inc',local.parent/'gpu/surface_state.inc'])
+    sources.extend([local/'scanout_sync.h',local/'surface_probe.inc',local/'HesSurfaceSync.h',
+                    local.parent/'gpu/surface_state.inc',local.parent/'gpu/HesSurfaceHistory.h',
+                    local.parent/'gpu/surface_draw.inc',local.parent/'gpu/ib_summary.inc'])
+    if local/'HesSourceSample.h' not in sources:sources.append(local/'HesSourceSample.h')
     sources.extend([local.parent/'system/volatile_data.h', local.parent/'system/ram_pages.h',
                     local.parent/'system/ram_device.inc', local.parent.parent/'upstream/drivers/RamBlock/NativeRamBlock.cpp'])
+if os.getenv('HES_VIDEO')=='1':
+    sources.extend(sorted(f for f in (local.parent/'video').iterdir() if f.is_file()))
+    sources.extend(sorted(f for f in (pkg/'video').iterdir() if f.suffix in ('.h','.c')))
+    if os.getenv('HES_VIDEO_BOOT')=='1':
+        sources.extend([local.parent/'scripts/hes_video_seed.py',
+                        root/'private/hes-android/stock-117/tree/vendor/firmware/vpu40_2v.mbn'])
+    sources.extend(sorted(f for f in (root/'sheng/drivers/QcomIris').rglob('*')
+                          if f.is_file() and f.suffix in ('.c','.h','.cpp')))
+if os.getenv('HES_BALDUR_DESKTOP')=='1':
+    sources.append(local.parent/'scripts/hes_baldur.py')
+    if os.getenv('HES_DAILY')=='1':
+        sources.extend(local.parent/'gpu'/name for name in ('HesScanoutBlit.h','scanout_blit.inc'))
+if os.getenv('HES_BALDUR_DVFS')=='1':
+    sources.append(local/'baldur_cpu.inc')
+if os.getenv('HES_BALDUR_DVFS')=='1' or os.getenv('HES_UI_MEMLAT')=='1':
+    sources.extend([local/'baldur_memlat.inc',*baldur_memlat.SOURCES])
 if d122:sources.append(local/'recheck122.inc')
 if os.getenv('HES_EXIT_RECORD')=='1':sources.append(local.parent/'ufs'/'exit_record.h')
 if os.getenv('HES_UFS_MCQ')=='1':sources.extend([local/'canoe_io.inc',local/'canoe_s1.inc',local.parent/'ufs/canoe_s1.h',local.parent/'ufs/canoe_iova.h',local.parent/'ufs/tables.h',local.parent/'ufs/context-io.h',local.parent/'ufs/tlb.h',local/'canoe_dispatch.inc',local/'canoe_client.inc',local/'canoe_perf.inc',local.parent/'ufs/canoe_perf.h',local/'canoe_parallel.inc',local/'canoe_esi.inc',local.parent/'ufs/canoe_its.h',local.parent/'ufs/canoe_icc.h',local.parent/'ufs/canoe_rsc.h',local.parent/'ufs/canoe_pool.h',local.parent/'ufs/canoe_mcq.h',local.parent/'ufs/canoe_routes.h',local.parent/'ufs/canoe_latency.h',local.parent/'ufs/canoe_idle.h'])
+if os.getenv('HES_EXTERNAL_SEED')=='1':sources.extend([local.parent/'system/external_seed.h',local.parent/'system/external_ram.inc'])
 if os.getenv('HES_STORE_PROBE')=='1':sources.append(local.parent/'system/store_probe.h')
+if os.getenv("HES_ACTIVE_BATCH")=="1":sources.append(local.parent/"system/data_layout.h")
+if os.getenv('HES_UFS_DATA')=='1' or os.getenv('HES_ROOT_STAGE')=='1':
+    sources.append(local.parent/'ufs/canoe_fixed_map.h')
+if os.getenv('HES_ROOT_STAGE')=='1':
+    sources.extend([local/'canoe_root.inc',local.parent/'ufs/canoe_root.h',local.parent/'ufs/canoe_snoop.h',local.parent/'system/root_read.h'])
+if os.getenv('HES_UFS_DATA')=='1':
+    sources.extend([local/'canoe_data.inc',local.parent/'ufs/canoe_data.h',local.parent/'ufs/canoe_data_map.h',
+                    local.parent/'system/data_admission.h',local.parent/'system/data_service.h'])
 if os.getenv("HES_ACTIVE_BATCH")=="1":sources.extend([local.parent/"system/page_hashes.py",local.parent/"system/store_callbacks.h",local.parent/"system/store_window.h",local.parent/"ufs/store_command.h",local.parent/"ufs/store_transport.h",local.parent/"ufs/store_slot.h",local.parent/"system/HesWindow.cpp",local.parent/"system/window_ahead.inc",local.parent/"system/build_storage.py",local/"batch.inc",local.parent/"ufs/batch.h",local.parent/"ufs/block_probe.inc",local.parent/"ufs/root_samples.inc",local.parent/"ufs/wake_evidence.h"])
 if passive:sources.extend(local.parent/'ufs'/n for n in ('passive_link.h','link_handoff.h','link_trace.h','routes.h','snapshot.h'))
 if d121:sources.extend([local/'pre121.inc',local/'pre121.h',local/'boot_poll.h'])
@@ -829,6 +1144,7 @@ if d114:sources.extend([local/n for n in ("bank114.inc","bank114.h","smmu108.h",
 if d108:sources.extend([local/'smmu108.inc',local/'smmu108.h',local/'ufs107.h'])
 if d107:sources.extend([local/'ufs107.inc',local/'ufs107.h'])
 if os.getenv("HES_GOODIX")=="1":
+    sources.extend([pkg/'touch/IcelandTouchNoise.h',root/'sheng/package/TouchLid.h'])
     sources.extend(list((root/'hes/package').glob('Hes*.h'))+
         [root/'hes/package'/n for n in ('HesTouchBoard.cpp','HesInput.cpp','HesGoodix.cpp','HesThp.cpp','HesTouch.cpp','build_goodix.py')]+
         [root/'ShengHidInput/NativeHidInput.cpp',root/'sheng/package/QcomRpmh.c',root/'upstream/drivers/QcomGeniSpi/GeniSpi.c',pkg/'touch/build_touch.py',pkg/'hid-device-26C5035r.json'])

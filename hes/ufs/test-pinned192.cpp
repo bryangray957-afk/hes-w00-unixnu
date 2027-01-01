@@ -249,7 +249,9 @@ int main(){
     for(unsigned word=0;word<8192;++word)
         assert(Bank::validControl(word)==(word==33 || word==39 || word==4129 || word==4135));
     assert(hesusb::EarlyUsb243<Pages>::firstRead==Bank::request);
-    assert(result==0xe6060a10 && !Pages::live);
+    // DSTS[21:18] carries the link state. DEVCTRLHLT (bit 22) is separate.
+    assert(result==0xe6060a00 && !Pages::live);
+    assert(device[451] & (1u<<22));
     assert(!device[256] && !device[258] && !device[450] && !device[456]);
     assert(g[515]==64 && g[771]==0x20003 && !c[9] && c[0]==0xe0);
 }

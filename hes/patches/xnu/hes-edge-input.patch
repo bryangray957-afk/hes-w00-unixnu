@@ -1,0 +1,191 @@
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -1483,19 +1483,103 @@
+  * preference stored at the clutch_bucket_group.
+  */
+ 
++/* HES adapted from Baldur R161/R169. One writer on the balanced
++ * performance worker. Times are absolute ticks. Zero keeps static Edge
++ * placement. No frequency or topology changes in the scheduler. */
++uint64_t hes_edge_input_until;
++uint32_t hes_edge_input_seen;
++static inline void
++hes_edge_note(uint32_t bit)
++{
++	if (!(os_atomic_load(&hes_edge_input_seen, relaxed) & bit)) {
++		os_atomic_or(&hes_edge_input_seen, bit, relaxed);
++	}
++}
++
++static inline bool
++hes_edge_ui_group(sched_clutch_bucket_group_t group)
++{
++	uint64_t until = os_atomic_load(&hes_edge_input_until, acquire);
++	if (until == 0 || mach_absolute_time() >= until) {
++		return false;
++	}
++	struct thread_group *tg = group->scbg_clutch->sc_tg;
++	if (tg == NULL) {
++		return false;
++	}
++	uint64_t id = thread_group_get_id(tg);
++	if (id == THREAD_GROUP_SYSTEM || id == THREAD_GROUP_BACKGROUND ||
++	    id == THREAD_GROUP_VM || id == THREAD_GROUP_IO_STORAGE ||
++	    id == THREAD_GROUP_PERF_CONTROLLER || id == THREAD_GROUP_CELLULAR ||
++	    id == THREAD_GROUP_INVALID) {
++		return false;
++	}
++	uint32_t flags = thread_group_get_flags(tg);
++	return !(flags & (THREAD_GROUP_FLAGS_EFFICIENT | THREAD_GROUP_FLAGS_BEST_EFFORT)) &&
++	       (flags & (THREAD_GROUP_FLAGS_UI_APP | THREAD_GROUP_FLAGS_CRITICAL |
++	       THREAD_GROUP_FLAGS_GAME_MODE | THREAD_GROUP_FLAGS_APPLICATION));
++}
++
++static inline bool
++hes_edge_headroom(processor_set_t ps, sched_bucket_t bucket)
++{
++	if (ps == PROCESSOR_SET_NULL || ps->pset_type != PSET_AMP_P || !pset_is_recommended(ps)) {
++		return false;
++	}
++	int capacity = pset_available_cpu_count(ps);
++	/* Cumulative depth includes runnable and higher priority work. */
++	return capacity > 0 && os_atomic_load(&ps->pset_runnable_depth[bucket], relaxed) < (uint32_t)capacity;
++}
++
+ static pset_id_t
+ sched_edge_clutch_bucket_group_preferred_pset(sched_clutch_bucket_group_t clutch_bucket_group)
+ {
+ 	pset_id_t preferred = os_atomic_load(&clutch_bucket_group->scbg_preferred_pset, relaxed);
++	/* tg_id is assigned after bucket initialization. Avoid sending the
++	 * kernel, memory and I/O workers to Prime based on priority alone. */
++	if (preferred != sched_boot_pset->pset_id) {
++		struct thread_group *tg = clutch_bucket_group->scbg_clutch->sc_tg;
++		if (tg == NULL) {
++			return sched_boot_pset->pset_id;
++		}
++		uint64_t id = thread_group_get_id(tg);
++		if (id == THREAD_GROUP_SYSTEM || id == THREAD_GROUP_BACKGROUND ||
++		    id == THREAD_GROUP_VM || id == THREAD_GROUP_IO_STORAGE ||
++		    id == THREAD_GROUP_PERF_CONTROLLER || id == THREAD_GROUP_CELLULAR ||
++		    id == THREAD_GROUP_INVALID ||
++		    (thread_group_get_flags(tg) & (THREAD_GROUP_FLAGS_EFFICIENT | THREAD_GROUP_FLAGS_BEST_EFFORT))) {
++			return sched_boot_pset->pset_id;
++		}
++	}
+ 	/* CPU6 may still be registering at boot. */
+-	return os_atomic_load(&pset_array[preferred], acquire) == PROCESSOR_SET_NULL ?
++	return preferred >= sched_num_psets || os_atomic_load(&pset_array[preferred], acquire) == PROCESSOR_SET_NULL ?
+ 	       sched_boot_pset->pset_id : preferred;
++}
++
++/* Leave CLPC's stored recommendation untouched. Use the same target
++ * for the bucket and its member threads until expiry or saturation. */
++static inline pset_id_t
++hes_edge_input_preference(sched_clutch_bucket_group_t group)
++{
++	pset_id_t base = sched_edge_clutch_bucket_group_preferred_pset(group);
++	if (group->scbg_bucket != TH_BUCKET_SHARE_DF || base != sched_boot_pset->pset_id ||
++	    !hes_edge_ui_group(group)) {
++		return base;
++	}
++	pset_id_t p = sched_edge_clutch_bucket_group_preferred_pset(
++		&group->scbg_clutch->sc_clutch_groups[TH_BUCKET_SHARE_FG]);
++	if (p != base && hes_edge_headroom(os_atomic_load(&pset_array[p], acquire), TH_BUCKET_SHARE_DF)) {
++		hes_edge_note(1u);
++		return p;
++	}
++	hes_edge_note(2u);
++	return base;
+ }
+ 
+ static pset_id_t
+ sched_clutch_bucket_preferred_pset(sched_clutch_bucket_t clutch_bucket)
+ {
+-	return sched_edge_clutch_bucket_group_preferred_pset(clutch_bucket->scb_group);
++	return hes_edge_input_preference(clutch_bucket->scb_group);
+ }
+ 
+ pset_id_t
+@@ -1512,6 +1596,10 @@
+ 		sched_bucket = sched_clutch_thread_bucket_map(thread, thread->base_pri);
+ 	}
+ 	sched_clutch_bucket_group_t clutch_bucket_group = &clutch->sc_clutch_groups[sched_bucket];
++	if (sched_bucket == TH_BUCKET_SHARE_DF && get_threadtask(thread) != kernel_task &&
++	    !(thread->sched_flags & TH_SFLAG_DEPRESSED_MASK)) {
++		return hes_edge_input_preference(clutch_bucket_group);
++	}
+ 	return sched_edge_clutch_bucket_group_preferred_pset(clutch_bucket_group);
+ }
+ 
+@@ -5788,6 +5876,18 @@
+ 	if (edge.sce_migration_allowed == false) {
+ 		return false;
+ 	}
++	/* Do not immediately send an interactive thread to an idle E when
++	 * Prime still has room. Saturation restores normal spill immediately. */
++	sched_bucket_t bucket = thread->th_sched_bucket;
++	if (bucket >= TH_BUCKET_SHARE_FG && bucket <= TH_BUCKET_SHARE_DF &&
++	    preferred_pset_type == PSET_AMP_P && dst_pset->pset_type == PSET_AMP_E &&
++	    !shared_rsrc_thread && !SCHED_CLUTCH_THREAD_PSET_BOUND(thread) &&
++	    !(thread->sched_flags & TH_SFLAG_DEPRESSED_MASK) && get_threadtask(thread) != kernel_task &&
++	    hes_edge_ui_group(&sched_clutch_for_thread(thread)->sc_clutch_groups[bucket]) &&
++	    hes_edge_headroom(preferred_pset, bucket)) {
++		hes_edge_note(4u);
++		return false;
++	}
+ 	uint32_t dst_load = shared_rsrc_thread ? (uint32_t)sched_edge_pset_cluster_shared_rsrc_load(dst_pset, shared_rsrc_type) : sched_edge_pset_load_metric(dst_pset, thread->th_sched_bucket);
+ 	if (dst_load == 0
+ #if CONFIG_SCHED_PERF_ISLANDS
+@@ -6345,6 +6445,22 @@
+ }
+ #endif /* !SCHED_TEST_HARNESS */
+ 
++
++/* R161 battery policy, kept static: HES has no trustworthy bypass
++ * signal. Do not alter the matrix under running tasks. */
++static inline sched_clutch_edge
++hes_edge_balanced(pset_type_t src, pset_type_t dst, sched_bucket_t bucket, sched_clutch_edge edge)
++{
++	if (src == PSET_AMP_P && dst == PSET_AMP_E) {
++		edge.sce_migration_weight = bucket == TH_BUCKET_FIXPRI ? 1024 :
++		    bucket <= TH_BUCKET_SHARE_IN ? 512 : bucket == TH_BUCKET_SHARE_DF ? 64 : 0;
++		edge.sce_migration_allowed = edge.sce_steal_allowed = 1;
++	} else if (src == PSET_AMP_E && dst == PSET_AMP_P) {
++		edge.sce_migration_weight = bucket == TH_BUCKET_SHARE_DF ? 64 : 0;
++		edge.sce_migration_allowed = edge.sce_steal_allowed = bucket <= TH_BUCKET_SHARE_DF;
++	}
++	return edge;
++}
+ 
+ /*
+  * sched_edge_cpu_init_completed()
+@@ -6460,6 +6576,7 @@
+ 				 * values when deciding to enforce performance islands for certain buckets.
+ 				 */
+ #endif /* CONFIG_SCHED_PERF_ISLANDS */
++				edge_config = hes_edge_balanced(src_pset->pset_type, dst_pset->pset_type, bucket, edge_config);
+ 				sched_edge_config_set(src_pset_id, dst_pset_id, bucket, edge_config);
+ 				if (edge_config.sce_migration_allowed) {
+ 					src_pset->max_parallel_cores[bucket] += dst_pset->cpu_set_count;
+@@ -6500,7 +6617,11 @@
+ extern int sched_amp_spill_deferred_ipi;
+ extern int sched_amp_pcores_preempt_immediate_ipi;
+ 
++#if defined(BCM2837) && !defined(HAS_IPI)
++int sched_edge_migrate_ipi_immediate = 0;
++#else
+ int sched_edge_migrate_ipi_immediate = 1;
++#endif
+ 
+ sched_ipi_type_t
+ sched_edge_ipi_policy(processor_t dst, thread_t thread, boolean_t dst_idle, sched_ipi_event_t event)
+@@ -6546,7 +6667,8 @@
+ 				 */
+ 				uint64_t avg_execution_time_us =
+ 				    os_atomic_load(&preferred_pset->pset_execution_time[thread->th_sched_bucket].pset_avg_thread_execution_time, relaxed);
+-				if ((avg_execution_time_us * NSEC_PER_USEC) >= ml_cpu_signal_deferred_get_timer()) {
++				uint64_t timer_ns = ml_cpu_signal_deferred_get_timer();
++				if (timer_ns != 0 && (avg_execution_time_us * NSEC_PER_USEC) >= timer_ns) {
+ 					return dst_idle ? SCHED_IPI_IDLE : SCHED_IPI_IMMEDIATE;
+ 				}
+ 			}

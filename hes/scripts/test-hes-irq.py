@@ -1,5 +1,5 @@
 """Replay the interrupt-mask and preemption timeouts on the built ARM64 kernel."""
-import argparse
+import argparse, os
 import re
 import struct
 import subprocess
@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'upstream/kits/XnuPre
 from kc_image import Image
 
 
-def preempt(cpu,addr,thread,stack,slide,load,write,read):
+def preempt(cpu,addr,thread,stack,slide,load,write,read,preempt_offset):
     """Execute the linked collector, substituting per-CPU state and clock only."""
     x=UC_ARM64_REG_X0
     first='hes_preempt_first'
@@ -30,6 +30,7 @@ def preempt(cpu,addr,thread,stack,slide,load,write,read):
     if traced:
         write('hes_preempt_slow',0,4)
         write(first,0,24)
+        if 'hes_preempt_claimed' in addr:write('hes_preempt_claimed',0,4)
     stubs={addr['current_thread']:thread,addr['current_percpu_base']:0,
            addr['ml_set_interrupts_enabled_with_debug']:0}
     panic=[]
@@ -60,7 +61,7 @@ def preempt(cpu,addr,thread,stack,slide,load,write,read):
         panic.clear()
         write('sched_preemption_disable_threshold_mt',threshold)
         if traced:write('hes_preempt_trace',int(enabled),1)
-        write(thread+0x228,0x80000000,4)
+        write(thread+preempt_offset,0x80000000,4)
         cpu.reg_write(UC_ARM64_REG_SP,stack)
         cpu.reg_write(UC_ARM64_REG_LR,site)
         cpu.reg_write(UC_ARM64_REG_PSTATE,0x3c5)
@@ -68,7 +69,7 @@ def preempt(cpu,addr,thread,stack,slide,load,write,read):
         assert bool(panic)==stop,(elapsed,interrupts,stop,hex(cpu.reg_read(UC_ARM64_REG_PC)))
         if not stop:
             assert cpu.reg_read(UC_ARM64_REG_PC)==site and cpu.reg_read(UC_ARM64_REG_SP)==stack
-            assert not any(cpu.mem_read(thread+0x228,4))
+            assert not any(cpu.mem_read(thread+preempt_offset,4))
     run(119999,0,False)
     run(gross,gross-119999,False)
     run(gross,gross-net,True,enabled=False)
@@ -79,10 +80,21 @@ def preempt(cpu,addr,thread,stack,slide,load,write,read):
         assert cpu.mem_read(addr[first],24)==record,cpu.mem_read(addr[first],24).hex()
         run(120000,0,False,site=0x08120004)
         run(239999,0,False)
-        run(240000,0,True)
+        if 'hes_preempt_claimed' in addr:
+            run(295296,2832,False)  # 12.304 gross, 12.186 net at 24 MHz
+            long_record=struct.pack('<II',292464,295296)+record[8:]
+            run(240000,0,False)
+            run(359999,0,False)
+            run(360000,0,True)
+            assert cpu.mem_read(addr[first]+24,24)==long_record
+            print('Preemption: 12.186 ms resumed, second record retained, 15 ms panic OK')
+        else:
+            run(240000,0,True)
+            run(295296,2832,True)
+            print("Preemption: 12.186 ms triggered previous panic path")
         run(gross,gross-net,True,threshold=130000)
         run(gross,gross-net,False,threshold=0)
-        assert read('hes_preempt_slow',4)==3 and cpu.mem_read(addr[first],24)==record
+        assert read('hes_preempt_slow',4)==(6 if 'hes_preempt_claimed' in addr else 3) and cpu.mem_read(addr[first],24)==record
         print('Preemption: 176675 gross / 171840 net resumed, first trace immutable, 5/10 ms edges, opt-out and custom threshold OK')
     else:
         print('Original collector reproduced 7.160 ms net preemption panic at 5 ms limit')
@@ -130,12 +142,16 @@ def replay(path, legacy, events=None):
     def read(p,n=8):
         return int.from_bytes(cpu.mem_read(addr[p],n),'little')
 
-    write(thread+0x220,cpu_data)
+    # AMP adds 8 bytes before the timer and machine-dependent fields.
+    # Confirm the offsets by executing the timer call and preemption clear.
+    offset=8 if 'sched_edge_dispatch' in addr else 0
+    irq_snapshot=thread+0x1a0+offset
+    write(thread+0x220+offset,cpu_data)
     write('vm_kernel_slid_base',0x07000000)
     write('vm_kernel_slid_top',0x18000000)
     slide=0x4000
     write('vm_kernel_slide',slide)
-    preempt(cpu,addr,thread,stack,slide,load,write,read)
+    preempt(cpu,addr,thread,stack,slide,load,write,read,0x228+offset)
     write('debug_cpu_performance_degradation_factor',1,4)
     write('stackshot_interrupt_masked_timeout',0xf9999)
     write('interrupt_masked_debug_mode',2,4)
@@ -154,7 +170,7 @@ def replay(path, legacy, events=None):
             uc.emu_stop()
         elif pc in stubs:
             if pc==addr['kern_timeout_end']:
-                assert uc.reg_read(UC_ARM64_REG_X0)==thread+0x1a0
+                assert uc.reg_read(UC_ARM64_REG_X0)==irq_snapshot
             uc.reg_write(UC_ARM64_REG_X0,stubs[pc])
             uc.reg_write(UC_ARM64_REG_PC,uc.reg_read(UC_ARM64_REG_LR))
     cpu.hook_add(UC_HOOK_CODE,step)
@@ -163,8 +179,8 @@ def replay(path, legacy, events=None):
         stubs[addr['stackshot_active']]=int(stackshot)
         write('interrupt_masked_timeout',limit)
         if not legacy:write('hes_irq_trace',int(trace),1)
-        write(thread+0x1a0,start)
-        write(thread+0x1a8,start+ticks)
+        write(irq_snapshot,start)
+        write(irq_snapshot+8,start+ticks)
         cpu.reg_write(UC_ARM64_REG_SP,stack)
         cpu.reg_write(UC_ARM64_REG_LR,site)
         cpu.reg_write(UC_ARM64_REG_X0,thread if handler else 1)
@@ -226,11 +242,16 @@ if __name__=='__main__':
             entry,=[e for e in cfg['entry'] if e['id']==cfg['boot']['default']]
             flags=entry['args'].split()
             assert 'timebase-hz=24000000' in flags
-            assert [f for f in flags if f.partition('=')[0]=='hes-irq-trace']==([] if args.legacy else ['hes-irq-trace=1'])
+            from hes_persona_adt import parse
+            defaults=parse(get(entry['path']+'.adt')).get(('defaults',),{})
+            for key in ('hes-irq-trace','hes-preempt-trace'):
+                active=[a for a in flags if a.partition('=')[0]==key]
+                if key in defaults:
+                    assert key=='hes-preempt-trace' and defaults[key]==struct.pack('<I',1) and 'armcpu-edge=1' in flags
+                    active.append(key+'=1')
+                assert active==([key+'=1'] if os.getenv('HES_APP_BASELINE')=='1' else [])
             assert not any(f.split('=')[0] in ('interrupt-masked-debug-mode','wdt','sched_preemption_disable_debug_mode') for f in flags)
             kernel=t/'kernel.macho'
             data=get(entry['path'])
-            trace=[f for f in flags if f.partition('=')[0]=='hes-preempt-trace']
-            assert trace==(['hes-preempt-trace=1'] if b'hes-preempt-trace\0' in data else [])
             kernel.write_bytes(data)
             replay(kernel,args.legacy,args.events)

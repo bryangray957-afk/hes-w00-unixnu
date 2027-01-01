@@ -18,6 +18,7 @@ harness=r'''
 #include <cstdio>
 #include <cstring>
 #include "AdrenoPM4.h"
+#include "HesSurfaceHistory.h"
 ''' + observer + r'''
 struct Submit { unsigned deadReason(){return 0;} } submit;
 struct { Submit *submit; void *restart; } g{&submit,nullptr};
@@ -90,7 +91,8 @@ int main(){
 with TemporaryDirectory() as d:
     test=Path(d)/'test'
     subprocess.run(['clang','-fsanitize=address,undefined','-c',pm4/'AdrenoPM4.c','-o',Path(d)/'pm4.o'],check=True)
-    subprocess.run(['clang++','-std=c++17','-include','initializer_list','-fsanitize=address,undefined','-I',pm4,Path(d)/'pm4.o',
+    subprocess.run(['clang++','-std=c++17','-include','initializer_list','-fsanitize=address,undefined',
+                    '-I',pm4,'-I',here.parent/'gpu',Path(d)/'pm4.o',
                     '-x','c++','-','-o',test],input=harness,text=True,check=True)
     log=subprocess.check_output([test],text=True).splitlines()
     result=list(report(log))

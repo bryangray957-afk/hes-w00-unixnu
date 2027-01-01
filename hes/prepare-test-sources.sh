@@ -3,7 +3,7 @@
 # Use a fresh checkout. Leave existing development trees untouched.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-sources=(upstream NativeMetal iceland sheng)
+sources=(upstream NativeMetal iceland sheng ShengHidInput)
 for dir in "${sources[@]}"; do
     if [[ -e $dir || -L $dir ]]; then
         echo "$dir already exists. Prepare test sources in a fresh checkout." >&2
@@ -30,7 +30,9 @@ git -C "$stage/upstream" submodule update --init --depth=1 -- \
     drivers/Adreno740 drivers/ArmCpu drivers/GopFramebuffer drivers/QcomGeniSpi kits/AdrenoPM4
 fetch_source NativeMetal UniXNU/NativeMetal bb5a94e9436866d5ed7327c5229421c84f547f07
 fetch_source iceland zhangxucheng018/UniXNU-iceland ed9dc17c91cfc994d755c8bc76c2de70aed3c20d
-fetch_source sheng UniXNU/UniXNU-sheng 2b4662bca3615c412d73f565cc78d0d57639986e
+fetch_source sheng UniXNU/UniXNU-sheng f9d82c2b3be6e389939aa3fb9094ac328827cbf7
+git -C "$stage/sheng" submodule update --init --depth=1 -- drivers/Ath12kWifi
+fetch_source ShengHidInput UniXNU/ShengHidInput 57ad33add7ec79c129c0c657307e009c2f09ff3a
 apply_source_patch upstream unixnu
 apply_source_patch upstream/drivers/ArmCpu armcpu
 apply_source_patch NativeMetal native-metal-gen8

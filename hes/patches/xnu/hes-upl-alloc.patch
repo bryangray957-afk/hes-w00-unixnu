@@ -1,0 +1,184 @@
+--- a/osfmk/vm/vm_pageout.c
++++ b/osfmk/vm/vm_pageout.c
+@@ -6459,6 +6459,21 @@
+ 	}
+ }
+ 
++/* HES: no allocation and no page/object lock in this error report. */
++static void
++hes_upl_shortage(unsigned site, int type, uint32_t pages)
++{
++	static unsigned failures;
++	unsigned n = __atomic_add_fetch(&failures, 1u, __ATOMIC_RELAXED);
++	if (n && !(n & (n - 1))) {
++		extern void hes_record(const char *);
++		char line[96];
++		snprintf(line, sizeof(line), "MARK UPLMEM n=%u site=%u type=%x pages=%u free=%u",
++		    n, site, (unsigned)type, pages, (unsigned)vm_page_free_count);
++		hes_record(line);
++	}
++}
++
+ static upl_t
+ upl_create(int type, int flags, upl_size_t size)
+ {
+@@ -6467,16 +6482,14 @@
+ 
+ 	assert(page_aligned(size));
+ 
+-	/*
+-	 * FIXME: this code assumes the allocation always succeeds,
+-	 *        however `pages` can be up to MAX_UPL_SIZE.
+-	 *
+-	 *        The allocation size is above 32k (resp. 128k)
+-	 *        on 16k pages (resp. 4k), which kalloc might fail
+-	 *        to allocate.
+-	 */
++	/* Large internal lists can exceed the largest zone on a 4 KiB
++	 * kernel. Do not publish a partially initialized UPL. */
+ 	upl = kalloc_type(struct upl, struct upl_page_info,
+ 	    (type & UPL_CREATE_INTERNAL) ? pages : 0, Z_WAITOK | Z_ZERO);
++	if (upl == NULL) {
++		hes_upl_shortage(1, type, pages);
++		return NULL;
++	}
+ 	if (type & UPL_CREATE_INTERNAL) {
+ 		flags |= UPL_INTERNAL;
+ 	}
+@@ -6485,12 +6498,15 @@
+ 		flags |= UPL_LITE;
+ 		if (pages) {
+ 			upl->lite_list = bitmap_alloc(pages);
++			if (upl->lite_list == NULL) {
++				hes_upl_shortage(2, type, pages);
++				goto free_header;
++			}
+ 		}
+ 	}
+ 
+ 	upl->flags = flags;
+ 	upl->ref_count = 1;
+-	hes_count_upl_4k(flags, pages, 0);
+ 	upl_lock_init(upl);
+ #if CONFIG_IOSCHED
+ 	if (type & UPL_CREATE_IO_TRACKING) {
+@@ -6502,6 +6518,14 @@
+ 		thread_t        curthread = current_thread();
+ 		upl->upl_reprio_info = kalloc_data(sizeof(uint64_t) * pages,
+ 		    Z_WAITOK | Z_ZERO);
++		if (pages && upl->upl_reprio_info == NULL) {
++			hes_upl_shortage(3, type, pages);
++			upl_lock_destroy(upl);
++			if (flags & UPL_LITE) {
++				bitmap_free(upl->lite_list, pages);
++			}
++			goto free_header;
++		}
+ 		upl->flags |= UPL_EXPEDITE_SUPPORTED;
+ 		if (curthread->decmp_upl != NULL) {
+ 			upl_set_decmp_info(upl, curthread->decmp_upl);
+@@ -6519,7 +6543,13 @@
+ 	upl->upl_create_btref = btref_get(__builtin_frame_address(0), 0);
+ #endif /* UPL_DEBUG */
+ 
++	hes_count_upl_4k(flags, pages, 0);
+ 	return upl;
++
++free_header:
++	kfree_type(struct upl, struct upl_page_info,
++	    (type & UPL_CREATE_INTERNAL) ? pages : 0, upl);
++	return NULL;
+ }
+ 
+ static void
+@@ -6983,13 +7013,26 @@
+ 		} else {
+ 			upl = upl_create(UPL_CREATE_INTERNAL | io_tracking_flag, 0, size);
+ 		}
+-		user_page_list = size ? upl->page_list : NULL;
+ 	} else {
+ 		if (cntrl_flags & UPL_SET_LITE) {
+ 			upl = upl_create(UPL_CREATE_EXTERNAL | UPL_CREATE_LITE | io_tracking_flag, 0, size);
+ 		} else {
+ 			upl = upl_create(UPL_CREATE_EXTERNAL | io_tracking_flag, 0, size);
+ 		}
++	}
++	if (!upl) {
++		*upl_ptr = NULL;
++		if (page_list_count) {
++			*page_list_count = 0;
++		}
++		if (dwp_start && dwp_finish_ctx) {
++			vm_page_delayed_work_finish_ctx(dwp_start);
++		}
++		_vm_track_upl_request(0, tag, cntrl_flags);
++		return KERN_RESOURCE_SHORTAGE;
++	}
++	if (cntrl_flags & UPL_SET_INTERNAL) {
++		user_page_list = size ? upl->page_list : NULL;
+ 	}
+ 	*upl_ptr = upl;
+ 
+@@ -9071,9 +9114,22 @@
+ 
+ 	if (cntrl_flags & UPL_SET_INTERNAL) {
+ 		upl = upl_create(UPL_CREATE_INTERNAL | UPL_CREATE_LITE | io_tracking_flag, UPL_IO_WIRE, psize);
+-		user_page_list = size ? upl->page_list : NULL;
+ 	} else {
+ 		upl = upl_create(UPL_CREATE_LITE | io_tracking_flag, UPL_IO_WIRE, psize);
++	}
++	if (!upl) {
++		*upl_ptr = NULL;
++		if (page_list_count) {
++			*page_list_count = 0;
++		}
++		if (dwp_start && dwp_finish_ctx) {
++			vm_page_delayed_work_finish_ctx(dwp_start);
++		}
++		_vm_track_iopl_request(0, tag, KERN_RESOURCE_SHORTAGE);
++		return KERN_RESOURCE_SHORTAGE;
++	}
++	if (cntrl_flags & UPL_SET_INTERNAL) {
++		user_page_list = size ? upl->page_list : NULL;
+ 	}
+ 	if (user_page_list) {
+ 		user_page_list[0].device = FALSE;
+@@ -10299,6 +10355,10 @@
+ 	vector_upl_t vector_upl = kalloc_type(struct _vector_upl, typeof(vector_upl->upls[0]), max_upls, Z_WAITOK | Z_NOFAIL | Z_ZERO);
+ 
+ 	upl = upl_create(0, UPL_VECTOR, 0);
++	if (!upl) {
++		kfree_type(struct _vector_upl, typeof(vector_upl->upls[0]), max_upls, vector_upl);
++		return NULL;
++	}
+ 	upl->vector_upl = vector_upl;
+ 	upl->u_offset = upl_offset;
+ 	vector_upl->offset = upl_offset;
+--- a/bsd/vfs/vfs_cluster.c
++++ b/bsd/vfs/vfs_cluster.c
+@@ -3494,6 +3494,12 @@
+ 		} else {
+ 			if (!vector_upl_index) {
+ 				vector_upl = vector_upl_create(upl_offset, uio->uio_iovcnt);
++				if (!vector_upl) {
++					ubc_upl_abort(upl, 0);
++					upl = NULL;
++					retval = ENOMEM;
++					goto wait_for_dwrites;
++				}
+ 				v_upl_uio_offset = uio->uio_offset;
+ 				vector_upl_offset = upl_offset;
+ 			}
+@@ -5926,6 +5932,12 @@
+ 		} else {
+ 			if (!vector_upl_index) {
+ 				vector_upl = vector_upl_create(upl_offset, uio->uio_iovcnt);
++				if (!vector_upl) {
++					ubc_upl_abort(upl, 0);
++					upl = NULL;
++					retval = ENOMEM;
++					goto wait_for_dreads;
++				}
+ 				v_upl_uio_offset = uio->uio_offset;
+ 				vector_upl_offset = upl_offset;
+ 			}

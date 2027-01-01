@@ -2,15 +2,27 @@
 // HES copies the compositor surface to a linear GOP. Snapshot both queues
 // once so unrelated later submissions cannot extend this frame's wait.
 extern "C" bool native_adreno_both_rings_fences(uint32_t *,uint32_t *,uint32_t *,uint32_t *);
+#ifdef HES_PANEL
+static unsigned hesWaitUs,hesWaitTimeouts;
+static void hesCountWait(uint64_t ns,bool expired){
+    __atomic_fetch_add(&hesWaitUs,unsigned(ns/1000),__ATOMIC_RELAXED);
+    if(expired)__atomic_fetch_add(&hesWaitTimeouts,1u,__ATOMIC_RELAXED);
+}
+extern "C" void hes_wait_stats(unsigned *v){
+    v[0]=__atomic_load_n(&hesWaitUs,__ATOMIC_RELAXED);
+    v[1]=__atomic_load_n(&hesWaitTimeouts,__ATOMIC_RELAXED);
+}
+#endif
 // Zero means no pending snapshot. If progress disappears during a wait,
 // keep the last known targets just as on expiry of the time budget.
-extern "C" uint64_t hes_wait_scanout(void){
+extern "C" uint64_t hes_wait_scanout(uint32_t *initial=nullptr){
     uint32_t target0=0,target1=0,done0=0,done1=0;
     bool known=native_adreno_both_rings_fences(&target0,&done0,&target1,&done1);
     if(!known)target0=target1=0; // CPU-only or before the first GPU submission
     // Allow one slow startup fence without increasing steady-state latency.
     static unsigned calls;
     const unsigned frame=__atomic_add_fetch(&calls,1u,__ATOMIC_RELAXED);
+    // Keep the desktop-tested wait budgets during the CPU experiment.
     const unsigned budget=frame==1?64:8;
     unsigned tries=0;
     const auto ready=[&](){
@@ -30,8 +42,18 @@ extern "C" uint64_t hes_wait_scanout(void){
             known=native_adreno_both_rings_fences(&ignored0,&done0,&ignored1,&done1);
             if(!known || ready())break;
         }
+#ifdef HES_PANEL
+        uint64_t elapsed=0;
+        absolutetime_to_nanoseconds(mach_absolute_time()-start,&elapsed);
+        hesCountWait(elapsed,known && !ready());
+#endif
     }
     const unsigned state=!known?0:!ready()?3:tries?2:1;
+    if(initial){
+        initial[0]=state;
+        initial[1]=target0;
+        initial[2]=target1;
+    }
     static unsigned reported;
     if(!(__atomic_fetch_or(&reported,1u<<state,__ATOMIC_RELAXED)&(1u<<state)) ||
        (frame>=2 && frame<=256 && !(frame&(frame-1)))){
@@ -49,14 +71,20 @@ extern "C" uint64_t hes_wait_scanout(void){
 extern "C" bool hes_retry_writer(uint32_t a,uint32_t b,bool pollOnly=false){
     if(!a && !b)return true;
     const uint64_t start=mach_absolute_time();
-    for(unsigned n=0;n<=24;++n){
+    // Leave time for conversion and latch. An unresolved writer retains
+    // its target for the next vblank; expiry never authorizes a copy.
+    constexpr unsigned writerMs=24;
+    for(unsigned n=0;n<=writerMs;++n){
         uint32_t x=0,y=0,i=0,j=0;
         if(!native_adreno_both_rings_fences(&i,&x,&j,&y))return false;
         const bool ready=(!a || int32_t(x-a)>=0) && (!b || int32_t(y-b)>=0);
         if(pollOnly)return ready;
         uint64_t ns=0;
         absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);
-        if(ready || n==24 || ns>=24000000ULL){
+        if(ready || n==writerMs || ns>=writerMs*1000000ULL){
+#ifdef HES_PANEL
+            hesCountWait(ns,!ready);
+#endif
             static unsigned reported;
             if(!(__atomic_fetch_or(&reported,ready?1u:2u,__ATOMIC_RELAXED)&(ready?1u:2u))){
                 char line[96];

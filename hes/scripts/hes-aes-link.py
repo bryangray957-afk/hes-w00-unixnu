@@ -22,7 +22,8 @@ def resolve(data,layout):
             return getattr(layout,k)
         def section_address(self,i,off,new=False):
             old=layout.section_address(i,off)
-            if new and old in targets:
+            # Preserve the ordinal of an adjacent section's end marker.
+            if new and old in targets and (i==0 or off<layout.native.sections[i-1]['size']):
                 seen.add(old)
                 return targets[old]
             return layout.section_address(i,off,new)

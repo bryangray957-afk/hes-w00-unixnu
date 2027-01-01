@@ -37,8 +37,14 @@ def use_real_draw_state(source):
     path.write_text(text+'\n#[cfg(feature = "host-mock")]\nunsafe extern "C" {\n'+abi+'}\n')
 
 
-def build_host(work, host, builder):
-    source = hes_metal.stage(work)
+def build_host(work, host, builder, os_root):
+    version = os.getenv('HES_RENDER_VERSION')
+    v = int(version or 0)
+    source = hes_metal.stage(work, baldur=v>=10, gmem=v>=11,
+                            quartz=hes_metal.hes_quartz.extract(os_root) if v>=12 else None,
+                            desktop=v>=13, packets=v>=14, overlap=v>=15,
+                            present=v>=16, composer=v>=17, tile_bounds=v>=18, ui_passes=v>=19, slice_fence=v>=20,
+                            pass_chain=v>=21, wide_passes=v>=22)
     mesa = builder['DEFAULT_MESA_SRC']
     env = builder['check_env'](builder['DEFAULT_MESA_ARM64E'], mesa, target='macos27')
     if not env['ok']:
@@ -60,6 +66,8 @@ def build_host(work, host, builder):
     common = [tools['clang++'], '-isysroot', tools['sdk'], '-std=c++20', '-O1',
               '-DNM_HES_A840_ONLY=1', '-DNM_V2_HOST_TEST=1', '-Wno-deprecated-declarations',
               '-Wno-missing-field-initializers']
+    if v>=12:
+        common.append('-DHES_TEST_QUARTZ=1')
     for path in (source/'schema/include', pm4/'include', pm4/'third_party/mesa-registers/generated',
                  driver, shader/'src', shader/'include'):
         common.extend(['-I', path])
@@ -125,7 +133,7 @@ def run(work, args):
     air.verify_bundle(bundle)
     pack = bundle/air.RESOURCE/air.PACK
     builder = runpy.run_path(str(hes_metal.BUILDER))
-    unit, exe = build_host(work, args.mesa_host or work/'mesa-host', builder)
+    unit, exe = build_host(work, args.mesa_host or work/'mesa-host', builder, args.os_root)
     env = {k: v for k, v in builder['clean_compiler_env']().items()
            if not k.startswith(('NM_', 'NATIVE_METAL_'))}
     env['TMPDIR'] = str(work)
@@ -134,10 +142,23 @@ def run(work, args):
                NATIVE_METAL_SEED_CACHE_PACK=str(pack), NATIVE_METAL_SEED_CACHE_DIR=str(work/'absent'),
                NATIVE_METAL_DIAG_LOG=str(work/'driver.log'))
     (work/'writable').mkdir()
-    for inline in (False,True):
-        print('Checking inline pipeline state' if inline else 'Checking precompiled pipeline state')
+    # Run in fresh processes. The driver snapshots its GMEM policy at startup.
+    env.pop('HES_AIR_EXPECT_GMEM', None)
+    gmem = int(os.getenv('HES_RENDER_VERSION') or 0)>=11
+    modes = (True, False) if gmem else (False,)
+    for enabled, inline in ((mode, i) for mode in modes for i in (False, True)):
+        local = env.copy()
+        if gmem:
+            if enabled:
+                local['HES_AIR_EXPECT_GMEM'] = '1'
+            else:
+                local['NATIVE_METAL_DISABLE_GMEM'] = '1'
+        if inline:
+            local['NM_DISABLE_SDS'] = '1'
+        print('Checking', 'GMEM' if enabled else 'Sysmem',
+              'inline' if inline else 'precompiled', 'pipeline state')
         result = subprocess.run([exe, libs['default.metallib'], libs['SkyLightShaders.air64.metallib']],
-                                env=dict(env,NM_DISABLE_SDS='1') if inline else env,
+                                env=local,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         print(result.stdout, end='')
         result.check_returncode()

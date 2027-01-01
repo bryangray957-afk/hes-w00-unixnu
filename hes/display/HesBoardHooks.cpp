@@ -2,6 +2,7 @@
 // The static kernel link requires definitions for Darwin weak imports.
 #include <IOKit/IOLib.h>
 #include <libkern/libkern.h>
+#include <kern/clock.h>
 #ifdef HES_GOODIX
 #include "../package/HesTouchBoard.h"
 #endif
@@ -22,6 +23,26 @@ void hes_record(const char *);
 volatile unsigned hes_gpu_clients,hes_gpu_busy_pct;
 // Device-side timestamps survive USB polling delays and dropped text events.
 uint64_t hes_first_event[5];
+// FF: bracket one paired XNU calendar/absolute sample with raw counter reads.
+// Drop a preempted sample. Only the low 32 bits of each ms clock go on USB.
+bool hes_clock_sample(unsigned *out){
+    uint64_t hz,before,after,absolute,ns;
+    clock_sec_t sec;
+    clock_usec_t us;
+    __asm__ volatile("mrs %0, cntfrq_el0\n\tisb\n\tmrs %1, cntvct_el0"
+                     : "=r"(hz),"=r"(before) :: "memory");
+    clock_get_calendar_absolute_and_microtime(&sec,&us,&absolute);
+    __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(after) :: "memory");
+    if(!hz || after<before || after-before>hz/1000)return false;
+    const uint64_t raw=before+(after-before)/2;
+    absolutetime_to_nanoseconds(absolute,&ns);
+    out[0]=unsigned(hz);
+    out[1]=unsigned(raw>>32);out[2]=unsigned(raw);
+    out[3]=unsigned(absolute>>32);out[4]=unsigned(absolute);
+    out[5]=unsigned(ns/1000000);
+    out[6]=unsigned(sec)*1000u+us/1000u;
+    return true;
+}
 void hes_touch_boot();
 void hes_first_mark(unsigned slot){
     if(slot>=5 || __atomic_load_n(&hes_first_event[slot],__ATOMIC_RELAXED))return;
@@ -33,11 +54,20 @@ void hes_first_mark(unsigned slot){
     __atomic_compare_exchange_n(&hes_first_event[slot],&empty,now,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
 }
 volatile unsigned hes_ws_submit_ok,hes_ws_submit_fail;
+unsigned hes_ws_activity[7];
+unsigned hes_present_counts[7];
+unsigned hes_diag_contacts,hes_diag_touch[5];
 #ifdef HES_GOODIX
 extern unsigned hes_gui_events;
 unsigned hes_touch_desktop_submit;
 #endif
+#ifdef HES_INTERACTIVE_CPU
+void hes_ws_cpu_hint();
+#endif
 void hes_ws_submit_observed(unsigned status){
+#ifdef HES_INTERACTIVE_CPU
+    if(!status)hes_ws_cpu_hint();
+#endif
 #ifdef __arm64__
     hes_first_mark(status?2:1);
 #endif
@@ -53,10 +83,22 @@ void hes_ws_submit_observed(unsigned status){
     snprintf(line,sizeof(line),"MARK WS submit rc=%x",status);
     hes_record(line);
 }
+#ifdef HES_ICELAND_DVFS
+void hes_client_cpu_hint();
+#endif
 void sheng_sched_note_gpu_client_thread(){
+#ifdef HES_ICELAND_DVFS
+    hes_client_cpu_hint();
+#endif
     if(!__atomic_fetch_add(&hes_gpu_clients,1u,__ATOMIC_RELAXED))hes_record("GPU first client submission");
 }
+#ifdef HES_INTERACTIVE_CPU
+void hes_cpu_hint(bool,unsigned);
+#endif
 void hes_gpu_activity_notify(uint32_t pct){
+#ifdef HES_INTERACTIVE_CPU
+    if(pct>=25 && pct<=100)hes_cpu_hint(false,pct);
+#endif
     __atomic_store_n(&hes_gpu_busy_pct,pct>100?100:pct,__ATOMIC_RELAXED);
 }
 void native_aks_call_detail(uint32_t selector, uint32_t count, uint64_t, int32_t result) {

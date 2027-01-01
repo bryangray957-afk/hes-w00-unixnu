@@ -1,5 +1,5 @@
 """Run the actual HesWindow read loop against the pinned image with mock IOKit."""
-import subprocess, os
+import subprocess, os, sys
 import tempfile
 from pathlib import Path
 from page_hashes import generate
@@ -11,6 +11,7 @@ end = source.index('extern "C" IOService *hes_create_window', start)
 loop = source[start:end].split('#undef runRead')[0].replace('tables_+', 'tablesBuffer.data()+')
 harness = r'''
 #include <CommonCrypto/CommonDigest.h>
+#include "HesTableIndex.h"
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -27,7 +28,8 @@ unsigned hesAheadStats[7];
 unsigned limit,integrityFailure,corrupt,fail,reads,hesDemandPages,hesCachePages,hesAheadPages;
 unsigned hesReadLimit(){return limit>14?14:limit;}
 unsigned allocations;
-void *IOMalloc(size_t n){++allocations;return malloc(n);}
+size_t maxAllocation=~size_t(0);
+void *IOMalloc(size_t n){++allocations;return n>maxAllocation?nullptr:malloc(n);}
 void IOFree(void *p,size_t){free(p);}
 void IOLockLock(bool &b){assert(!b);b=true;}
 void IOLockUnlock(bool &b){assert(b);b=false;}
@@ -58,14 +60,35 @@ unsigned ceiling=512;
 unsigned hesAheadCeiling(){return ceiling;}
 unsigned hesWideLimit(){return 28;}
 bool outstanding,disablePool;
-unsigned char wideBuffer[28*4096],tableBuffer[16384];
-unsigned tablePending=0,overlaps=0;
+unsigned char wideBuffer[28*4096],tableBuffer[32768];
+unsigned tableSingles,tablePairs;
+bool rejectTablePair;
+unsigned tablePending=0,overlaps=0,tableBase=61774592;
 bool tableReady=false;
 unsigned char slices[2][28*4096];
 bool busy[2]{},ok[2]{};
 unsigned dual=0,shortWriteAt=~0u;
+#ifdef HES_STAGE_MEDIUM
+unsigned mediumLoans=0;
+bool mediumBusy=false;
+#ifdef HES_STAGE_TOUCH
+bool recentTouch=false;
+#endif
+unsigned hesWideMedium(unsigned lba,unsigned pages){
+#ifdef HES_STAGE_TOUCH
+    assert(pages>=5 && pages<=28);
+    if(pages>14 && !recentTouch)return 64;
+#else
+    assert(pages>=5 && pages<=14);
+#endif
+    if(disablePool || mediumBusy || busy[0])return 16;
+    ++mediumLoans;
+    busy[0]=true;ok[0]=hesReadPages(lba,slices[0],pages);
+    return 0;
+}
+#endif
 unsigned hesWideSubmit(unsigned lba,unsigned pages){
-    if(lba<61774592){
+    if(lba<tableBase){
         assert(pages==28);
         if(disablePool || (busy[0] && busy[1]))return 16;
         unsigned i=busy[0];
@@ -73,10 +96,11 @@ unsigned hesWideSubmit(unsigned lba,unsigned pages){
         busy[i]=true;ok[i]=hesReadPages(lba,slices[i],pages);
         return i;
     }
-    assert(pages==4);
-    if(disablePool || tablePending)return 16;
+    assert(pages==4 || pages==8);
+    if(disablePool || tablePending || (pages==8 && rejectTablePair))return 16;
+    if(pages==8)++tablePairs;else ++tableSingles;
     tablePending=lba;
-    tableReady=hesReadPages(lba,tableBuffer,4);
+    tableReady=hesReadPages(lba,tableBuffer,pages);
     return 2;
 }
 unsigned hesWidePair(unsigned lba,unsigned pages,unsigned *next){
@@ -84,6 +108,18 @@ unsigned hesWidePair(unsigned lba,unsigned pages,unsigned *next){
     *next=first<16?hesWideSubmit(lba+pages,pages):16;
     return first;
 }
+#ifdef HES_STAGE_STREAM
+unsigned streamAccepted=0,streamAttempts=0;
+bool streamOpen=false,onlyFirst=false;
+unsigned hesWideStreamPair(unsigned lba,unsigned pages,unsigned *next){
+    assert(pages==28 && (lba-57510656)%512<=456 && !*cacheHeld);
+    *next=64;
+    ++streamAttempts;
+    if(!streamOpen || disablePool || busy[0] || busy[1])return 64;
+    ++streamAccepted;
+    return onlyFirst?hesWideSubmit(lba,pages):hesWidePair(lba,pages,next);
+}
+#endif
 const unsigned char *hesWideWait(unsigned id){
     if(id<2){
         assert(busy[id]);
@@ -102,7 +138,28 @@ const unsigned char *hesWideRead(unsigned lba,unsigned pages,unsigned *id){
     *id=3;outstanding=true;
     return wideBuffer;
 }
+#ifdef HES_ROOT_STAGE
+#include "root_read.h"
+bool rootHeld=false;
+int rootResult=0;
+unsigned rootCount=0,rootPages=0,rootCopies=0;
+unsigned char rootBytes[hesufs::RootRead::maxPages*4096];
+int hesRootAcquire(unsigned lba,unsigned pages,const unsigned char **out,unsigned *tag){
+    using R=hesufs::RootRead;
+    assert(!rootHeld && !*cacheHeld && R::allowed(lba,pages));
+    if(rootResult<=0)return rootResult;
+    rootHeld=true;++rootCount;rootPages+=pages;
+    readImage(UInt64(lba-57510400)*4096,rootBytes,pages*4096);
+    if(corrupt>=lba && corrupt-lba<pages)rootBytes[(corrupt-lba)*4096]^=1;
+    for(unsigned p=0;p<R::chunks(pages);++p)out[p]=rootBytes+p*R::stride;
+    *tag=4;
+    return 1;
+}
+#endif
 void hesWideRelease(unsigned id){
+#ifdef HES_ROOT_STAGE
+    if(id==4){assert(rootHeld);rootHeld=false;return;}
+#endif
     if(id<2){assert(busy[id]);busy[id]=false;return;}
     if(id==2){assert(tablePending);tablePending=0;return;}
     assert(id==3 && outstanding);outstanding=false;
@@ -120,6 +177,9 @@ struct Buffer {
     int getDirection(){return direction;}
     size_t writeBytes(size_t off,const void *p,size_t n){
         if(clientMode)++clientWrites;
+#ifdef HES_ROOT_STAGE
+        ++rootCopies;
+#endif
         assert(off+n<=data.size());
 #ifdef HES_UFS_WIDE
         if(off==shortWriteAt)return 0;
@@ -128,12 +188,40 @@ struct Buffer {
         return n;
     }
 };
+#ifdef HES_ROOT_STAGE
+int rootDirect=0;
+unsigned testPolicy=0,checkedProofs=0,checkedRetries=0;
+bool emulateStale=false;
+void hesRootProof(unsigned lba,const unsigned char *ref){
+    assert(!*cacheHeld && hesufs::RootRead::allowed(lba,1) && ref);
+    ++checkedProofs;
+}
+void hesRootRecover(hesufs::RootRead::Scratch *work,unsigned n){
+    assert(!*cacheHeld && n && work->policy==hesufs::RootRead::Scratch::Fast);
+    if(emulateStale)*work->va[n-1]^=1;
+    ++checkedRetries;
+}
+unsigned directCalls=0,directPages=0,directOverlap=0;
+int hesRootClient(Buffer *b,UInt64 off,unsigned lba,unsigned n,hesufs::RootRead::Scratch *work,IOMemoryMap **view){
+    assert(!*cacheHeld && !*view && off+n*4096<=b->data.size() && hesufs::RootRead::allowed(lba,n));
+    if(rootDirect<=0)return rootDirect;
+    work->policy=testPolicy;
+    ++directCalls;directPages+=n;
+    if(tablePending)++directOverlap;
+    for(unsigned i=0;i<n;++i){
+        work->va[i]=b->data.data()+off+i*4096;
+        readImage(UInt64(lba-57510400+i)*4096,work->va[i],4096);
+        if(lba+i==corrupt || (emulateStale && i==n-1))*work->va[i]^=1;
+    }
+    return 1;
+}
+#endif
 int hesWideClient(Buffer *b,UInt64 off,unsigned lba,unsigned n,unsigned char **data,IOMemoryMap **){
     if(!clientMode)return 0;
     assert(off+n*4096<=b->data.size());
-    if(n==56){
+    if(n>28){
         ++clientPairs;
-        assert((lba-57510656)%512<=456 && !(off&4095));
+        assert(n<=56 && (lba-57510656)%512+n<=512 && !(off&4095));
         if(clientMode==4)n=28; // second hardware tag unavailable
     }
     for(unsigned j=0;j<n;j++){
@@ -142,8 +230,8 @@ int hesWideClient(Buffer *b,UInt64 off,unsigned lba,unsigned n,unsigned char **d
         readImage(UInt64(lba-57510400+j)*4096,data[j],4096);
     }
     if(clientMode==2)data[0][0]^=1;
-    if((clientMode==3 || clientMode==6) && n==56)data[55][0]^=1;
-    return n==56?2:1;
+    if((clientMode==3 || clientMode==6) && n>28)data[n-1][0]^=1;
+    return n>28?2:1;
 }
 struct Completion {
     void *target=nullptr,*parameter=nullptr;
@@ -238,6 +326,105 @@ int main(int argc,char **argv){
         }
         check(0,1);
 #ifdef HES_UFS_WIDE
+#ifdef HES_STAGE_MEDIUM
+        {
+            unsigned before=mediumLoans,completions=clientCompleted;
+            clientMode=1;
+            for(unsigned n=5;n<=14;++n)check(64*8,n*8);
+            assert(mediumLoans==before+10 && clientCompleted==completions && !busy[0]);
+            mediumBusy=true;check(64*8,8*8);mediumBusy=false;
+            assert(clientCompleted==completions+1 && mediumLoans==before+10);
+            clientMode=0;
+            fail=s.first+64;unsigned prev=reads;
+            check(64*8,8*8,kIOReturnIOError);
+            assert(!busy[0] && reads==prev+1);fail=0;
+            corrupt=s.first+69;check(64*8,8*8,kIOReturnIOError);
+            assert(!busy[0]);corrupt=0;
+#ifdef HES_STAGE_TOUCH
+            recentTouch=true;
+            clientMode=1;
+            before=mediumLoans;completions=clientCompleted;
+            unsigned writes=clientWrites;
+            for(unsigned n=15;n<=28;++n)check(96*8,n*8);
+            assert(mediumLoans==before+14 && clientCompleted==completions);
+            assert(clientWrites==writes+14 && !busy[0]);
+            // A refused loan still goes to client DMA, with just one completion.
+            mediumBusy=true;check(96*8,28*8);mediumBusy=false;
+            assert(clientCompleted==completions+1 && mediumLoans==before+14);
+            auto pairs=clientPairs;
+            check(96*8,56*8);
+            assert(clientPairs==pairs+1 && clientCompleted==completions+2 && mediumLoans==before+14);
+            clientMode=0;
+            prev=reads;
+            fail=s.first+96;check(96*8,28*8,kIOReturnIOError);fail=0;
+            assert(!busy[0] && reads==prev+1);
+            corrupt=s.first+123;check(96*8,28*8,kIOReturnIOError);corrupt=0;
+            assert(!busy[0] && reads==prev+2);
+            shortWriteAt=0;check(96*8,28*8,kIOReturnIOError);shortWriteAt=~0u;
+            assert(!busy[0] && reads==prev+3);
+            // Direct-size staging never retains a second copy in the stream cache.
+            std::vector<unsigned char> touchCache(32*Window::capacity_*4096);
+            w.ahead_=touchCache.data();
+            before=mediumLoans;
+            check(96*8,28*8);check(96*8,28*8);
+            assert(mediumLoans==before+2 && !busy[0]);
+            w.ahead_=nullptr;
+            recentTouch=false;
+            puts("Touch loans: 15-28 pages, pair preserved, refused, failed, corrupt, short and uncached OK");
+#ifdef HES_STAGE_STREAM
+            auto clean=[](){assert(!busy[0] && !busy[1] && !outstanding && !tablePending);};
+            auto admitted=streamAccepted;
+            auto submitted=streamAttempts;
+            auto originalPairs=clientPairs;
+            auto originalCompleted=clientCompleted;
+            auto originalWrites=clientWrites;
+            clientMode=1;
+            streamOpen=true;
+            check(96*8,56*8);clean();
+            check(228*8,112*8);clean();
+            check(456*8,56*8);clean();
+            assert(streamAccepted==admitted+4 && streamAttempts==submitted+4);
+            assert(clientPairs==originalPairs && clientCompleted==originalCompleted);
+            assert(clientWrites==originalWrites+8);
+            // A pair cannot cross the digest boundary or include a partial page.
+            check(457*8,56*8);clean();
+            check(96*8+1,56*8-1);clean();
+            check(96*8,56*8-1);clean();
+            assert(streamAttempts==submitted+4);
+            streamOpen=false;
+            check(96*8,56*8);clean();
+            assert(clientPairs==originalPairs+1 && streamAttempts==submitted+5);
+            assert(streamAccepted==admitted+4);
+            streamOpen=true;
+            clientMode=0;
+            // Failure never duplicates an already submitted request. Drain
+            // the other loan even when its data is not delivered.
+            for(unsigned half=0;half<2;half++){
+                auto first=s.first+96+half*28;
+                auto transferred=half*28*4096;
+                prev=reads;
+                fail=first;check(96*8,56*8,kIOReturnIOError,transferred);fail=0;
+                clean();assert(reads==prev+2);
+                corrupt=first+27;check(96*8,56*8,kIOReturnIOError,transferred);corrupt=0;
+                clean();assert(reads==prev+4);
+                shortWriteAt=transferred;check(96*8,56*8,kIOReturnIOError,transferred);shortWriteAt=~0u;
+                clean();assert(reads==prev+6);
+            }
+            onlyFirst=true;
+            check(96*8,56*8);clean();
+            onlyFirst=false;
+            w.ahead_=touchCache.data();
+            admitted=streamAccepted;
+            check(96*8,56*8);check(96*8,56*8);clean();
+            assert(streamAccepted==admitted+2);
+            w.ahead_=nullptr;
+            streamOpen=false;
+            puts("Stream loans: 56/112 pages, no third loan, fallback, group limit, both failure halves and drain OK");
+#endif
+#endif
+            clientWrites=0;
+        }
+#endif
         unsigned count=clientCompleted;
         clientMode=1;check(128*8,8);
         assert(clientCompleted==count+1 && !clientWrites);
@@ -645,9 +832,31 @@ int main(int argc,char **argv){
 '''
 with tempfile.TemporaryDirectory() as tmp:
     directory = Path(tmp)
-    generate(directory / 'pins.h')
+    if sys.argv[1:]==['--synthetic-tail']:
+        # Exercise the same C++ read loop, but no actual volume or pins.
+        import hashlib
+        filename=directory/'fixture.bin'
+        raw=hashlib.shake_256(b'HES synthetic read tail').digest(1024*4096)
+        table=b''.join(hashlib.sha256(raw[i:i+4096]).digest() for i in range(0,len(raw),4096))
+        pin=b''.join(hashlib.sha256(table[i:i+16384]).digest() for i in range(0,len(table),16384))
+        filename.write_bytes(bytes(256*4096)+raw+table)
+        (directory/'pins.h').write_text('static const unsigned char pins[]={'+','.join(map(str,pin))+'};')
+        harness=harness.split('int main(')[0]+(here/'test-window-tail.inc').read_text()
+        os.environ.update(CHECK_WIDE='1',CHECK_MEDIUM='1',CHECK_TOUCH_STAGE='1',CHECK_STREAM_STAGE='1',CHECK_ROOT_STAGE='1')
+    elif len(sys.argv)==1:
+        generate(directory / 'pins.h')
+        filename=here.parents[1]/'private/d105-work/hes-system.shngroot'
+    else:
+        raise SystemExit('usage: test_window_io.py [--synthetic-tail]')
     exe = directory / 'window'
-    subprocess.run(['xcrun','clang++',*(['-DHES_UFS_WIDE'] if os.getenv('CHECK_WIDE') else []),*(['-DCHECK_SCRATCH'] if 'scratchBusy_' in source and not os.getenv('NO_SCRATCH') else []),*(['-DCHECK_JOIN'] if 'joinedPages' in source else []),*(['-DCHECK_REUSE'] if 'demanded=' in source else []),'-std=c++17','-fsanitize=address,undefined',
-                    *(['-DHES_TABLE_EVICTION'] if os.getenv('CHECK_EVICTION') else []),'-I',tmp,'-x','c++','-','-o',exe],input=harness.replace('AHEAD_CODE',(here/'window_ahead.inc').read_text().replace('HesWindow','Window')).replace('CACHE_FIELDS',source[source.index('unsigned tag_'):source.index('unsigned char *ahead_')]).replace('READ_LOOP',loop).replace('AHEAD_FIELDS',source[source.index('unsigned char *ahead_'):source.index('bool online_')]),
+    stage_flags=['-DHES_ROOT_STAGE'] if os.getenv('CHECK_ROOT_STAGE') else []
+    if os.getenv('CHECK_TOUCH_STAGE'):
+        assert os.getenv('CHECK_WIDE') and os.getenv('CHECK_MEDIUM')
+        stage_flags.append('-DHES_STAGE_TOUCH')
+    if os.getenv('CHECK_STREAM_STAGE'):
+        assert os.getenv('CHECK_TOUCH_STAGE')
+        stage_flags.append('-DHES_STAGE_STREAM')
+    subprocess.run(['xcrun','clang++',*stage_flags,*(['-DHES_STAGE_MEDIUM'] if os.getenv('CHECK_MEDIUM') else []),*(['-DHES_UFS_WIDE'] if os.getenv('CHECK_WIDE') else []),*(['-DCHECK_SCRATCH'] if 'scratchBusy_' in source and not os.getenv('NO_SCRATCH') else []),*(['-DCHECK_JOIN'] if 'joinedPages' in source else []),*(['-DCHECK_REUSE'] if 'demanded=' in source else []),'-std=c++17','-fsanitize=address,undefined',
+                    *(['-DHES_TABLE_EVICTION'] if os.getenv('CHECK_EVICTION') else []),'-I',tmp,'-I',str(here),'-x','c++','-','-o',exe],input=harness.replace('AHEAD_CODE',(here/'window_ahead.inc').read_text().replace('HesWindow','Window')).replace('CACHE_FIELDS',source[source.index('unsigned tag_'):source.index('unsigned char *ahead_')]).replace('READ_LOOP',loop).replace('AHEAD_FIELDS',source[source.index('unsigned char *ahead_'):source.index('bool online_')]),
                    text=True,check=True)
-    subprocess.run([exe,here.parents[1]/'private/d105-work/hes-system.shngroot'],check=True)
+    subprocess.run([exe,filename],check=True)

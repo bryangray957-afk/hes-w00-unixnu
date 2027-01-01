@@ -1,55 +1,4 @@
-#include "stock243.h"
-#include <cassert>
-#include <cstdio>
-#include <cstring>
-using S=hesusb::Stock243;
-struct Board {
-    uint32_t d[1024]{},q[1024]{},link[8]{},ref[24]{},gcc[38]{},aux[7]{},
-             m31[128]{},eud[1]{},pcs[1024]{},combo[8]{};
-    unsigned delays=0,mode=0;
-    static inline Board *active;
-    static void fence(){
-        auto &b=*active;
-        if(b.mode==4 && (b.d[68]&1))b.d[68]&=~1u;
-        if(b.mode==5 && (b.d[68]&1))b.q[0x810/4]^=8;
-        if(b.mode==6 && (b.q[0x810/4]&0x100000))b.q[0x810/4]&=~0x100000;
-        if(b.mode==7 && b.d[64]==14)b.d[64]=0;
-        // Simulate a controller window unavailable throughout CLK_DIS.
-        if(b.mode==8)b.d[72]=(b.q[0x808/4]&256)?~0u:0x33313130;
-    }
-    static void stall(unsigned us){
-        auto &b=*active;
-        if(us==1500){assert(b.ref[23]&1);return;}
-        assert(us==100 && b.delays<2);
-        assert(b.q[0x808/4]==(b.delays?0x4109u:0x4300u));
-        if(b.mode==1)b.q[0x808/4]^=0x4000;
-        if(b.mode==2)b.gcc[28]=1;
-        if(b.mode==3)b.d[449]=1u<<31;
-        ++b.delays;
-    }
-    S board;
-    explicit Board(bool ss=false):board{d,q,link,ref,m31,eud,{gcc,aux,q,pcs,combo},ss,fence,stall}{
-        active=this;
-        gcc[1]=0xfa22f800;aux[6]=0xfa222800;
-        gcc[6]=gcc[36]=gcc[37]=0x08000001;
-        gcc[10]=gcc[11]=gcc[26]=gcc[27]=1;gcc[28]=ss?1:0x80000001;
-        d[68]=0x102004;d[72]=0x33313130;d[80]=0x4020400a;d[83]=2;
-        d[451]=0x420004;d[448]=0x80000005;d[176]=0x40001;
-        d[71]=0x2060000;d[65]=0x48ad;link[4]=0x74a2ad88;
-        q[0x810/4]=0x10000042;q[0x808/4]=0x4200;q[0x828/4]=0x400;
-        q[0x830/4]=ss?1u<<24:0;
-        ref[21]=0x12345678;ref[19]=0x20;ref[23]=0x24;
-        combo[0]=1;combo[1]=!ss;combo[2]=ss;
-        pcs[0xe00/4]=!ss;pcs[0xe14/4]=ss?0:64;
-        pcs[0xe40/4]=ss;pcs[0xe44/4]=ss?3:0;
-        m31[0x54/4]=0x6b;m31[0x3c/4]=1;m31[0x64/4]=7;m31[0xb8/4]=1;
-    }
-    void clean(){
-        assert(!d[256] && !d[257] && !d[258] && !d[259]);
-        assert(!d[450] && !d[456] && !d[515] && !d[519]);
-        assert(ref[21]==0x12345678 && !eud[0]);
-    }
-};
+#include "test-stock-fixture.h"
 int main(int argc,char **argv){
     if(argc==2 && !std::strcmp(argv[1],"--sequence")){
         auto emit=[](const char *name,const auto &list){
@@ -82,6 +31,29 @@ int main(int argc,char **argv){
         assert(b.d[68]==0x102005 && b.d[128]==0 && !(b.d[176]&1));
         assert(b.d[448]==(ss?0x80400005u:0x80400000u));
         b.clean();
+    }
+    // Exercise the exact post-DCFG guard. Neither drift in any other
+    // register nor a real transfer appearing during the wait can pass.
+    for(unsigned ss=0;ss<=1;ss++){
+        for(unsigned mode=9;mode<=15;mode++){
+            Board b(ss);
+            assert(b.board.start(11) && b.board.finishReset());
+            b.mode=mode;
+            if(mode==11 || mode==15)b.d[451]&=~(1u<<22);
+            const Board before=b;
+            const bool ok=b.board.postResetIdle(45);
+            assert(ok==(mode==9 || mode==11));
+            if(ok)assert(!b.board.fault && b.settles==1 && b.board.idle());
+            else{
+                assert((b.board.fault&0xfffff000)==0xc02d8000u && (b.board.fault&0xfff));
+                assert(b.settles==((mode==10 || mode==15)?8u:mode==14?0u:1u));
+            }
+            if(mode==12)assert(b.d[256]==0x3000 && (b.board.fault&256));
+            if(mode==13)assert((b.d[449]>>31) && (b.board.fault&4));
+            assert(!std::memcmp(b.q,before.q,sizeof b.q));
+            for(unsigned i=0;i<1024;i++)if(i!=451 && i!=256 && i!=449 && i!=448)
+                assert(b.d[i]==before.d[i]);
+        }
     }
     for(unsigned fault=0;fault<=23;fault++){
         Board b;

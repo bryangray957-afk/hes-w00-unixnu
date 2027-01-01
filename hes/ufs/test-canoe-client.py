@@ -11,8 +11,12 @@ using IOByteCount=uint64_t;
 constexpr int kIOMemoryMapperNone=0,kIODirectionIn=1,kIOReturnSuccess=0;
 constexpr uintptr_t kernel=0xfffffff000000000ull;
 constexpr uint64_t bus=0x123450000ull;
+int hesClientVMShift=12;
+unsigned managedCalls,cacheCalls,aliasCalls;
+unsigned lastCached;
 unsigned fault,flushes,submitted,released,held,queries;
-unsigned clientBytes(){return fault>=12 ? 56*4096 : 8192;}
+unsigned testRange=56;
+unsigned clientBytes(){return fault>=12 ? testRange*4096 : 8192;}
 uint64_t clientPage(uint64_t off){
     if(fault==15 && off==28*4096)return bus; // second slice aliases the first
     return bus+off*((fault==8 || fault==13)?2:1);
@@ -26,7 +30,7 @@ struct IOMemoryMap {
 } testView;
 struct IOMemoryDescriptor {
     IOMemoryMap *createMappingInTask(unsigned t,unsigned a,unsigned flags,uint64_t off,unsigned len){
-        assert(held && t==1 && !a && flags==2 && !off && len==clientBytes());
+        assert(hesClientVMShift==12 && held && t==1 && !a && flags==2 && !off && len==clientBytes());
         if(fault==10)return nullptr;
         ++views;return &testView;
     }
@@ -48,17 +52,21 @@ struct {unsigned load(unsigned){return fault==4?1:0x0a9f00e0;}} diskIO;
 unsigned diskBase=0xbf580000,hesBatchMode=1;
 uint64_t hesClientPhys(uintptr_t v){return clientPage(v-kernel)+(fault==5 && v!=kernel);}
 bool hesClientManaged(unsigned pn){
-    assert(held && (uint64_t(pn)<<12)>=bus);
-    return fault!=10 && !(fault==18 && (uint64_t(pn)<<12)==bus+4096);
+    ++managedCalls;
+    assert(held && pn>=(bus>>hesClientVMShift) && pn<((bus+0x400000)>>hesClientVMShift));
+    return fault!=10 && !(fault==18 && (uint64_t(pn)<<hesClientVMShift)==bus+4096);
 }
 unsigned hesClientCache(unsigned pn){
-    assert(hesClientManaged(pn));
+    ++cacheCalls;
+    assert(hesClientManaged(pn));lastCached=pn;
     return fault==11 || fault==19 ? 1 : 2;
 }
 uintptr_t hesClientAlias(uint64_t pa){
-    assert(hesClientCache(pa>>12)==2);return kernel+0x1000000+(pa-bus);
+    assert((pa>>hesClientVMShift)>=(bus>>hesClientVMShift));return kernel+0x1000000+(pa-bus);
 }
 uint64_t hesClientWritable(uintptr_t alias){
+    ++aliasCalls;
+    assert(lastCached==((bus+alias-(kernel+0x1000000))>>hesClientVMShift));
     if(fault==9 || (fault==20 && alias!=kernel+0x1000000))return 0;
     return bus+alias-(kernel+0x1000000);
 }

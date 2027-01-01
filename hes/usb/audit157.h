@@ -1,11 +1,17 @@
 #pragma once
 #include <stdint.h>
+#ifdef HES_USB_BULK
+#include "HesBulkPages.h"
+#endif
 namespace hesusb {
 // Independent audit of the unpublished 40-bit VA -> 36-bit PA, 4 KiB
 // event mapping. Never follow pointers obtained from descriptors.
 struct Audit157 {
     unsigned pass=0, high=0, checked=0, bad=0;
     uint64_t saved[6]{};
+#ifdef HES_USB_BULK
+    const BulkPages *bulk=nullptr;
+#endif
     template<class Mem> bool verify(Mem &mem,uint8_t *root,uint8_t *data,bool mapped,uint8_t *transfer=nullptr){
         if(bad)return false;
         if(mapped!=(pass<2)||pass>2){bad=1;return false;}
@@ -19,6 +25,9 @@ struct Audit157 {
             if(!pass)saved[i]=pa[i];
             high|=unsigned(pa[i]>>32)<<(i*4);
         }
+#ifdef HES_USB_BULK
+        if(bulk && (!transfer || !bulk->verify(mem,pa))){bad=0x30;return false;}
+#endif
         // IOVA 0xa0000000 indexes 0, 2, 256, 0. The optional TRB page uses leaf 1. Each leaf
         // disappears on unmap. Validate the full descriptor, including XN.
         constexpr unsigned index[]={0,2,256,0};
@@ -32,6 +41,10 @@ struct Audit157 {
                 }
                 if(level==3 && n==1 && transfer && mapped)
                     want=pa[5]|0x0060000000000f47ULL;
+#ifdef HES_USB_BULK
+                if(mapped && bulk && level==3 && n>=BulkPages::first && n<BulkPages::first+BulkPages::count)
+                    want=bulk->pa[n-BulkPages::first]|0x0060000000000f47ULL;
+#endif
                 if(table[n]!=want){bad=0x1000+level*512+n;return false;}
                 ++checked;
             }

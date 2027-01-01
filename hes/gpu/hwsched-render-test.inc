@@ -1,5 +1,6 @@
 #include <initializer_list>
 #include "hwsched_render.h"
+#include "HesDeferred.h"
 struct RenderModel: Firmware {
     static constexpr uint64_t kernel=0x2000000018000ull, process=0x100000000ab000ull;
     static constexpr uint32_t ib=0x70bf8003;
@@ -113,6 +114,139 @@ struct RenderModel: Firmware {
 };
 static void checkRender() {
     using M=RenderModel;
+    // Alternate private scanout and compositor VMs. Firmware timestamps
+    // restart at 1 but the native fence must remain strictly sequential.
+    {
+        M m;
+        Deferred d{};
+        volatile uint32_t page=17;
+        assert(!d.eligible(18,18,&page,m.r,4,false,0));
+        assert(m.adopt()==Ack);
+        for(unsigned i=0;i<64;++i){
+            assert(m.r.switchTo(m.h,m,M::process)==Ack && !m.registered);
+            const unsigned next=page+1;
+            const bool reset=(i&1)!=0;
+            assert(!d.eligible(0,next,&page,m.r,4,reset,0));
+            assert(!d.eligible(next,next,&page,m.r,4,reset,3));
+            assert(!d.eligible(next,next,&page,m.r,332,reset,0));
+            const bool async=d.eligible(next,next,&page,m.r,4,reset,0);
+            assert(async);
+            m.scenario=NoEop;
+            assert(m.r.submit(m.h,m,m.words,4,M::ib,reset,0,nullptr,async)==Waiting);
+            assert(m.registered && m.r.ts==1 && m.r.stage==10);
+            d.begin(&page,next,m.r,10,50);
+            assert(d.sample(m.h,m,m.r,11)==Waiting && page==next-1);
+            m.s[2]=m.last;
+            assert(d.sample(m.h,m,m.r,12)==Ack && page==next);
+            m.scenario=Normal;
+            assert(m.r.switchTo(m.h,m,M::kernel)==Ack);
+            assert(!d.eligible(0,next+1,&page,m.r,4,false,0));
+            assert(m.issue(1)==Ack);
+            page=next+1;
+        }
+        assert(page==145 && m.changes==128 && m.doorbells==128);
+    }
+    for(auto sc:{NoReply,NoEop,NoConsume,NoNotify}){
+        M m;
+        volatile uint32_t page=17;
+        Deferred d{};
+        assert(m.adopt()==Ack && m.r.switchTo(m.h,m,M::process)==Ack);
+        const bool async=d.eligible(18,18,&page,m.r,4,false,0);
+        assert(async);
+        m.scenario=sc;
+        auto rc=m.r.submit(m.h,m,m.words,4,M::ib,false,0,nullptr,async);
+        if(sc==NoNotify){assert(rc==Transport && page==17);continue;}
+        assert(rc==Waiting);
+        d.begin(&page,18,m.r,10,50);
+        assert(d.sample(m.h,m,m.r,11)==Waiting && page==17);
+        assert(d.sample(m.h,m,m.r,50)==Timeout && d.failed && page==17);
+    }
+    // Idle pre-EOP checks avoid GMU reads. An arriving packet, a changed
+    // EOP, the full-check period or the deadline must bypass that shortcut.
+    for(unsigned trial=0;trial<5;++trial){
+        M m;
+        Deferred d{};
+        volatile uint32_t page=17;
+        assert(m.adopt()==Ack && m.r.switchTo(m.h,m,M::process)==Ack);
+        m.scenario=NoReply;
+        assert(m.r.submit(m.h,m,m.words,4,M::ib,false,0,nullptr,true)==Waiting);
+        m.s[2]=m.last-1;
+        d.begin(&page,18,m.r,10,trial==4?15:50,10);
+        assert(d.sample(m.h,m,m.r,11)==Waiting && d.lastFull==11);
+        assert(d.sample(m.h,m,m.r,12)==Waiting && d.lastFull==11 && page==17);
+        uint32_t event[]={0x485,1,m.last,0};
+        if(trial==0){
+            m.emit(event,4);
+            assert(d.sample(m.h,m,m.r,13)==Waiting && d.lastFull==13 && page==17);
+            m.s[2]=m.last;
+            assert(d.sample(m.h,m,m.r,14)==Ack && page==18);
+        }else if(trial==1){
+            m.s[2]=m.last;
+            assert(d.sample(m.h,m,m.r,13)==Waiting && d.lastFull==13 && page==17);
+            m.emit(event,4);
+            assert(d.sample(m.h,m,m.r,14)==Ack && page==18);
+        }else if(trial==2){
+            event[0]=0x464;
+            m.emit(event,4);
+            assert(d.sample(m.h,m,m.r,13)==Fault && page==17 && d.failed);
+        }else if(trial==3){
+            m.scenario=Failed;
+            assert(d.sample(m.h,m,m.r,21)==Fault && page==17 && d.failed);
+        }else assert(d.sample(m.h,m,m.r,15)==Timeout && page==17 && d.failed);
+    }
+    for(unsigned fault=0;fault<3;++fault){
+        M m;
+        Deferred d{};
+        volatile uint32_t page=17;
+        assert(m.adopt()==Ack);
+        m.idleOk=fault!=0;m.canSwitch=fault!=1;m.wrongTable=fault==2;
+        assert(m.r.switchTo(m.h,m,M::process)==Fault);
+        assert(!d.eligible(18,18,&page,m.r,4,false,0) && page==17);
+    }
+    for(auto sc:{Normal,NoReply,NoEop,NoConsume,Stale,NoNotify}){
+        M m;
+        assert(m.adopt()==Ack);
+        volatile uint32_t page=17;
+        Deferred d{};
+        auto eligible=[&](unsigned n,unsigned count,bool reset,unsigned trace) {
+            return d.eligible(18,n,&page,m.r,count,reset,trace);
+        };
+        assert(eligible(18,4,false,0) && !eligible(19,4,false,0));
+        assert(!eligible(18,4,true,0) && !eligible(18,4,false,3) && !eligible(18,332,false,0));
+        m.scenario=sc;
+        auto rc=m.r.submit(m.h,m,m.words,4,M::ib,false,0,nullptr,true);
+        assert(page==17 && m.doorbells==1 && !m.delays);
+        if(sc==NoNotify){assert(rc==Transport);continue;}
+        assert(rc==Waiting);
+        d.begin(&page,18,m.r,10,50);
+        assert(!eligible(18,4,false,0));
+        if(sc==Stale){
+            assert(d.sample(m.h,m,m.r,12)==Unexpected && page==17 && d.failed);
+            continue;
+        }
+        if(sc!=Normal){
+            assert(d.sample(m.h,m,m.r,15)==Waiting && page==17);
+            if(sc==NoReply){uint32_t msg[]={0x485,1,m.last,0};m.emit(msg,4);}
+            if(sc==NoEop)m.s[2]=m.last;
+            if(sc==NoConsume)m.pages[5]=m.pages[6];
+        }
+        assert(d.sample(m.h,m,m.r,51)==Ack && page==18 && !d.page);
+        assert(d.sample(m.h,m,m.r,52)==Invalid);
+        m.scenario=Normal;
+        assert(m.issue(1)==Ack);
+    }
+    {
+        M m;
+        assert(m.adopt()==Ack);
+        volatile uint32_t page=41;
+        m.scenario=NoEop;
+        assert(m.r.submit(m.h,m,m.words,4,M::ib,false,0,nullptr,true)==Waiting);
+        Deferred d{};
+        d.begin(&page,42,m.r,100,120);
+        assert(d.sample(m.h,m,m.r,120)==Timeout && d.failed && page==41);
+        m.s[2]=m.last;
+        assert(d.sample(m.h,m,m.r,121)==Invalid && page==41);
+    }
     M traced;
     assert(traced.adopt()==Ack);
     assert(traced.r.submit(traced.h,traced,traced.words,8,M::ib,false,3)==Invalid);

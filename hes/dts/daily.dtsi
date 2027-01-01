@@ -1,0 +1,17 @@
+/* HES-W00 QCA Kiwi PCIe and Hamilton H4. The TTY speed is independent
+ * of the firmware UART rate. Never publish a placeholder address. */
+/ {
+    wlan {
+        status = "okay";
+    };
+    bluetooth {
+        device_type = "bluetooth";
+        compatible = "qcom,wcn7851-bt", "qcom,wcn7850-bt";
+        unixnu,adt-name = "bluetooth";
+        /* The macOS 26C5035r transport selectors return 3 for UART. */
+        transport-encoding = <3>;
+        /* Logical H4 speed for clients. The ROM still starts at 115200. */
+        transport-speed = <3200000>;
+        status = "okay";
+    };
+};

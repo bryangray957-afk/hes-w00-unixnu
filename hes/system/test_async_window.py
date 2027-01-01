@@ -5,6 +5,8 @@ src=Path(__file__).with_name('HesWindow.cpp').read_text()
 code=r'''
 #include <cassert>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <vector>
 using UInt64=uint64_t;
 using IOReturn=int;
@@ -34,6 +36,22 @@ thread_call_t thread_call_allocate_with_priority(void (*cb)(void*,void*),void *p
 }
 void thread_call_enter(Call *c){queue.push_back(c);}
 unsigned hesWideLimit(){return 28;}
+#ifdef HES_STAGE_STREAM
+static int pid=5;
+static unsigned marks=0;
+extern "C" int proc_selfpid(){return pid;}
+extern "C" void proc_selfname(char *out,int n){snprintf(out,n,"UI service");}
+uint64_t mach_absolute_time(){return 42000000;}
+void absolutetime_to_nanoseconds(uint64_t t,uint64_t *out){*out=t;}
+extern "C" void hes_record(const char *s){
+    assert(!strcmp(s,"MARK UFS READ ms=42 pid=5 mib=64 UI_service"));
+    ++marks;
+}
+#endif
+#ifdef HES_BALANCED_DVFS
+unsigned observed=0;
+extern "C" void hesObserveReadClass(){ ++observed; }
+#endif
 ''' + src[src.index('extern "C" { unsigned hesReadClasses'):src.index('#else\n#define runRead')] + r'''
 int done=0,failures=0;
 void finish(void*,void*,int rc,UInt64 n){
@@ -63,10 +81,33 @@ int main(){
     }
     assert(done==70 && nextCall==66);
     assert(hesReadClasses[0]==66 && hesReadClasses[1]==1 && hesReadClasses[2]==2);
+#ifdef HES_BALANCED_DVFS
+    assert(observed==66);
+    assert(w.doAsyncReadWrite(&buf,0,0,nullptr,&c)==kIOReturnBadArgument);
+    w.online_=false;
+    assert(w.doAsyncReadWrite(&buf,0,8,nullptr,&c)==kIOReturnNotReady);
+    assert(observed==66);
+#endif
     for(auto &task:hesReadTasks)assert(!task.busy);
+#ifdef HES_STAGE_STREAM
+    assert(unsigned(hesCallerSectors[5])==70*8 && !marks);
+    hesReadCaller(131072-70*8-1);
+    assert(!marks);
+    hesReadCaller(1);
+    assert(marks==1);
+    pid=1029;
+    hesReadCaller(32);
+    assert(unsigned(hesCallerSectors[5])==32 && (hesCallerSectors[5]>>32)==1029);
+    pid=5;
+    hesReadCaller(131071);
+    assert(marks==1);
+    hesReadCaller(8);
+    assert(marks==2);
+#endif
 }
 '''
 with tempfile.TemporaryDirectory() as d:
-    subprocess.run(['clang++','-std=c++17','-fsanitize=address,undefined','-x','c++','-','-o',d+'/async'],input=code,text=True,check=True)
-    subprocess.run([d+'/async'],check=True)
-print('Async completion copy, reversed order, offline, full queue and retain/release OK')
+    for extra in ([],['-DHES_BALANCED_DVFS'],['-DHES_BALANCED_DVFS','-DHES_STAGE_STREAM']):
+        subprocess.run(['clang++',*extra,'-std=c++17','-fsanitize=address,undefined','-x','c++','-','-o',d+'/async'],input=code,text=True,check=True)
+        subprocess.run([d+'/async'],check=True)
+print('Async completion copy, tier filtering, reversed order, offline, full queue and retain/release OK')

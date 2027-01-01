@@ -7,7 +7,7 @@ class Ep161 {
     Control160::Reply reply{};
     bool reportRead=false;
 public:
-    enum Phase { setup, dataIn, statusOut, statusIn, stalled };
+    enum Phase { setup, dataIn, statusOut, statusIn, stalled, dataOut, statusAfterOut };
     Phase phase=setup;
     const Control160::Reply &response()const{return reply;}
     // A new SETUP superseded a diagnostic read. DWC3 still needs the OUT
@@ -27,11 +27,15 @@ public:
         reply=c.setup(s,size,vid,pid,record);
         phase=reply.action==Control160::data?dataIn:
             reply.action==Control160::status?statusIn:stalled;
+#ifdef HES_USB_DUAL_ROLE
+        if(reply.action==Control160::receive)phase=dataOut;
+#endif
         reportRead=phase==dataIn && s[0]==0xc0 && s[1]==0x5a && reply.size==96;
     }
     bool finish(Control160 &c,bool in,unsigned actual,bool &done){
         if(phase==dataIn && in && actual==reply.size){phase=statusOut;return true;}
-        if(!actual && ((phase==statusIn && in) || (phase==statusOut && !in))){
+        if(phase==dataOut && !in && actual==reply.size){phase=statusAfterOut;return true;}
+        if(!actual && (((phase==statusIn || phase==statusAfterOut) && in) || (phase==statusOut && !in))){
             c.complete(true);
             if(reportRead)done=true;
             reportRead=false;phase=setup;

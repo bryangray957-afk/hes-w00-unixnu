@@ -1,4 +1,5 @@
-// Read-only macOS control pipe client. No device capture or reconfiguration.
+// Default client reads telemetry only. Separate builds can opt into one
+// narrow protocol. No device capture or reconfiguration.
 #include <IOKit/IOCFPlugIn.h>
 #include <IOKit/usb/IOUSBLib.h>
 #include <stdio.h>
@@ -6,10 +7,22 @@
 #include <unistd.h>
 #include <string.h>
 
+#if defined(HES_DRAIN_EVENTS) && !defined(HES_BOOT_LOG)
+#error "Event draining requires the read-only boot observer"
+#endif
 #ifdef HES_BOOT_LOG
 enum { count=32, delay_us=8000 };
 #else
 enum { count=5, delay_us=100000 };
+#endif
+#ifdef HES_FB_PROXY
+#if defined(HES_SSH_PROXY) || defined(HES_BOOT_LOG)
+#error "Use a separate USB Fastboot client"
+#endif
+#include "usb-fastboot-stream.h"
+#endif
+#ifdef HES_SSH_PROXY
+#include "ssh-stream.h"
 #endif
 static int sample(IOUSBDeviceInterface500 **dev, UInt32 location, int limit) {
     UInt16 vid=0,pid=0;
@@ -17,6 +30,13 @@ static int sample(IOUSBDeviceInterface500 **dev, UInt32 location, int limit) {
     if ((*dev)->GetLocationID(dev,&port) || port!=location ||
         (*dev)->GetDeviceVendor(dev,&vid) || vid!=0x1209 ||
         (*dev)->GetDeviceProduct(dev,&pid) || pid!=1) return 3;
+#ifdef HES_FB_PROXY
+    return fastboot_exchange(dev);
+#endif
+#ifdef HES_SSH_PROXY
+    return stream(dev);
+#endif
+    unsigned interval_us=delay_us;
     for (int i=0;i<limit;i++) {
         unsigned char bytes[96]={0};
         IOUSBDevRequestTO req={0};
@@ -42,8 +62,13 @@ static int sample(IOUSBDeviceInterface500 **dev, UInt32 location, int limit) {
 #ifdef HES_BOOT_LOG
         // Drain queued messages immediately, including a panic during a quiet sample.
         if (!memcmp(bytes,"HES243-DD000243",15) || !memcmp(bytes,"HES243-DB000243",15)) limit=count;
+#ifdef HES_DRAIN_EVENTS
+        // Only shorten the remainder of this bounded batch after a real event
+        // fragment. Leave quiet samples, request types and timeouts unchanged.
+        if (!memcmp(bytes,"HES243-DD000243",15)) interval_us=1500;
 #endif
-        if(i+1<limit)usleep(delay_us);
+#endif
+        if(i+1<limit)usleep(interval_us);
     }
     return 0;
 }

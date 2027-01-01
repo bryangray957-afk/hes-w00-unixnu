@@ -1,0 +1,231 @@
+"""Run with uv run --with pillow --with zxing-cpp python hes/scripts/test-capture207.py."""
+from pathlib import Path
+import subprocess
+from read154 import photo, records
+
+work = Path("private/d207-work")
+for mode, stage in enumerate((0xfb,0x50,0x49,0x39,0x56,0x45,0x56,0x81,0xa1,0xa1,0xc1,0xc1,0xc1,0xf1,0xfc,0xfd,0xf3,0xfd,0x39,0xf1,0xf3,0xf3,0xf3)):
+    raw = subprocess.check_output([str(work/"test-plan153-host"), "-v plan153=832", str(mode)])
+    assert b"D207 EP0 replay failed" not in raw
+    record, = records(raw[i:i+1] for i in range(len(raw)))
+    assert photo(work/f"replay-{mode}.pgm") == record
+    assert record["halted_ring_roundtrip"]==(mode in (0,14,15,17))
+    if mode in (0,14,15,17):
+        assert record["local_gate_checked"] and record["pinned_after_unlock"]
+        assert record["private_setup_verified"] and not record["setup_submitted"]
+        stage=0xea
+        assert record["retained_checks"]==[]
+        assert record["registry_missing"]==["exclusive","coherent","quiescent","cb3","two_page_range","page_validator","usb_provider"]
+        assert record["local_cb3_asid3_cycle"]
+        assert record["active_banks"]==[0,2] and record["route_samples"]==3
+        assert record["route_counts"]==dict(valid=2,translate=2,bypass=0,fault=0)
+        assert not record["route_failure"] and not record["asid_ownership_verified"]
+    assert int(record["rows"]["A"][0],16) == stage
+    assert record["ep0_replay_ok"] == record["page_audit_ok"] == (mode in (0,8,9,10,11,12,13,14,15,16,17,19,20,21,22))
+    assert record["ttbr_roundtrip"] == (mode < 8 or mode >= 10)
+    assert record["high_ttbr_roundtrip"] == (mode < 8 or mode>=13)
+    assert record["tcr2_read"] == ("FFFFFFFF" if mode in (8,9) else "00038091" if mode==10 else "00038071")
+    assert record["tcr2_xor"] == (None if mode in (8,9) else "00000080" if mode==10 else "00000060")
+    assert record["sctlr_cycle_ok"] == (mode < 8 or mode>=13)
+    assert record["local_sync_ok"] == (mode < 8 or mode>=13)
+    if mode in (11,12):assert record["high_status"] == (0x43 if mode==11 else 0x53)
+    if mode==13:
+        assert record["usb_flags"]==0x630 and record["usb_snapshot_complete"]
+        assert record["usb_observations"]==["ep0_out_busy","ep0_in_busy","device_events","device_address"]
+    if mode>=14:assert record["reset_stage"]==[6,6,2,6,0,0,1,1,1][mode-14]
+    assert record["event_address_cleared"]==(mode in (0,14,15,17))
+    if mode==16:
+        assert record["extra_wait_ms"]==800 and record["reset_bit_set"]
+        assert record["timeout_dctl"]==record["final_dctl"]=="40000000"
+        assert record["gcc_before"]==record["gcc_timeout"]
+        assert not record["gcc_final_differs"] and "guard_phase" not in record
+    if mode>=20:
+        assert record["guard_phase"]==2
+        assert record["guard_failures"]==[["dctl"],["dsts"],["dctl","dsts"]][mode-20]
+        assert record["first_observed"]==("00420005" if mode==21 else "00000100")
+    assert not record["hardware_dma_tested"]
+print("D207 23 QR, byte stream and status checks passed")
+
+# F4 uses C for address readback before sizing and size readback afterwards.
+from read154 import decode
+from zlib import crc32
+for step in (1,2,3,5,6):
+    values=(0xf4,0x80007,(step<<24)|0x80000,0x1000,0x1000,0,0x38071,0xc8280,0xe0400,10)
+    prefix=b'HES207-'+b''.join(b'%08X'%v for v in values)+b'-'
+    result=decode(prefix+b'%08X'%crc32(prefix))
+    assert result['address_step']==step and result['address_mask']==0x80000
+    assert not result['halted_ring_roundtrip'] and not result['hardware_dma_tested']
+    field='size' if step>=3 else 'address'
+    assert result[field+'_read']=='00001000' and result[field+'_restore']=='00000000'
+print('D207 five diagnostic records passed')
+raw=subprocess.check_output([str(work/"test-plan153-host"), "-v plan153=832", "23"])
+record,=records([raw])
+assert record==photo(work/"replay-23.pgm")
+assert record["rows"]["A"][0]=="000000ED" and record["route_failure"]==64
+assert record["active_banks"]==[0,5] and record["route_samples"]==1
+assert not record["local_cb3_asid3_cycle"] and not record["hardware_dma_tested"]
+print("D207 unexpected bank blocked before controller writes")
+for mode,reason in [(24,["cb0_ttbr0_zero","cb2_ttbr0_zero"]),(25,["missing_handoff"])]:
+    raw=subprocess.check_output([str(work/"test-plan153-host"), "-v plan153=832", str(mode)])
+    record,=records([raw])
+    assert record==photo(work/f"replay-{mode}.pgm")
+    assert record["rows"]["A"][0]=="000000EB" and record["retained_checks"]==reason
+    assert not record["hardware_dma_tested"] and not record["asid_ownership_verified"]
+print("D207 zero TTBRs and absent handoff blocked")
+for status,flag in [(0x5487384d,None),(0x54873a4d,'cb0_sctlr_changed'),(0x54c7384d,'cb2_tcr_changed')]:
+    values=(0xeb,0x80007,0x52001001,status,0x888888,0,0x38071,0xc8280,0x11040400,15)
+    prefix=b'HES207-'+b''.join(b'%08X'%v for v in values)+b'-'
+    found=decode(prefix+b'%08X'%crc32(prefix))
+    a,b=found['bank_modes']['cb0'],found['bank_modes']['cb2']
+    assert a['sctlr_zero'] and not a['sctlr_m'] and a['tcr_zero'] and a['ttbr1_zero']
+    assert b['sctlr_m'] and b['epd0'] and b['epd1'] and not b['tcr_zero']
+    assert found['retained_checks']==['cb0_ttbr0_zero','cb2_ttbr0_zero']+([flag] if flag else [])
+print('D207 mixed bank modes and changes passed')
+for code in (0x85f30400,0x85090000,0x84030000):
+    values=(0xf3,0x80007,code,0x40f00000,0x420004,0xf00000,0x38071,0xc8280,0x110a0400,15)
+    prefix=b'HES207-'+b''.join(b'%08X'%v for v in values)+b'-'
+    try:
+        result=decode(prefix+b'%08X'%crc32(prefix))
+    except ValueError as exc:
+        assert code!=0x85f30400 and 'timeout trace' in str(exc)
+        continue
+    assert code==0x85f30400 and result['extra_wait_ms']==300
+    assert result['gcc_timeout']==4 and result['gcc_before']==0
+    assert result['gcc_final_differs'] and result['gctl_changed'] and result['dsts_changed']
+    assert not result['reset_bit_set'] and not result['hardware_dma_tested']
+print('D207 delayed reset and malformed traces passed')
+values=(0xed,0x80007,5,0,0x80020000,0x10c00,0x38071,0xc8280,0x11040400,15)
+prefix=b'HES207-'+b''.join(b'%08X'%v for v in values)+b'-'
+result=decode(prefix+b'%08X'%crc32(prefix))
+assert result['bank_phase']==1 and result['cb2_issue']==12 and not result['cb0_issue']
+assert not result['retained_runtime_ok'] and 'route_counts' not in result
+print('D207 collision decode passed')
+for code in [0x12020000,0x40000]:
+    values=(0xed,0x80007,5,0,0x80040000,code,0x38071,0xc8280,0x11040400,15)
+    prefix=b'HES207-'+b''.join(b'%08X'%v for v in values)+b'-'
+    result=decode(prefix+b'%08X'%crc32(prefix))
+    assert result['bank_phase']==(2 if code>>24 else 4)
+    assert result['cb3_issues']==(['ttbr0','tlb_busy'] if code>>24 else [])
+    assert not result['hardware_dma_tested']
+print('D207 CB3 and post-probe errors decoded')
+values=(0xed,0x80007,5,0,0x80060000,0x04050000,0x38071,0xc8280,0xe0400,15)
+prefix=b'HES207-'+b''.join(b'%08X'%v for v in values)+b'-'
+result=decode(prefix+b'%08X'%crc32(prefix))
+assert result['setup_issue']==4 and 'cb3_issues' not in result
+assert not result['private_setup_verified'] and not result['setup_submitted']
+print("D207 setup failure decoded")
+for mask in (0,1,2,4,8,16,32,64,128,255,256):
+    values=(0xea,0x80007,5,0xa7000000|mask,0x60000,0x202,0x38071,0xc8280,0xe0400,15)
+    prefix=b'HES207-'+b''.join(b'%08X'%v for v in values)+b'-'
+    try:
+        record=decode(prefix+b'%08X'%crc32(prefix))
+    except ValueError as exc:
+        assert mask==256 and 'registry record' in str(exc)
+        continue
+    assert mask<256 and len(record["registry_missing"])==bin(mask).count("1")
+    assert record["active_banks"]==[0,2]
+    assert not record["asid_ownership_verified"] and not record["hardware_dma_tested"]
+print("D207 registry masks passed")
+for sample in range(128):
+    values=(0xea,0x80007,5,0xa700007f|(sample<<9)|((sample>>5==1)<<23),0x60000,0x202,0x38071,0xc8280,0xe0400,15)
+    prefix=b'HES207-'+b''.join(b'%08X'%v for v in values)+b'-'
+    try:
+        rec=decode(prefix+b'%08X'%crc32(prefix))
+    except ValueError:
+        assert sample>>5!=1 and sample&31
+        continue
+    assert sample>>5==1 or not sample&31
+    assert rec['clock_sample']==('unmapped','stable','invalid','changed')[sample>>5]
+    if sample>>5==1:
+        for i,name in enumerate(('utmi_selected','pipe_status_sw','utmi_disabled','usb2_susphy','usb3_susphy')):
+            assert rec[name]==bool(sample&(1<<i))
+    else:
+        assert 'utmi_selected' not in rec
+print('D207 all 128 clock encodings passed')
+for profile in range(256):
+    values=(0xea,0x80007,5,0xa700407f|(profile<<16),0x60000,0x202,0x38071,0xc8280,0xe0400,15)
+    prefix=b'HES207-'+b''.join(b'%08X'%v for v in values)+b'-'
+    try:
+        rec=decode(prefix+b'%08X'%crc32(prefix))
+    except ValueError:
+        assert profile<128
+        continue
+    assert profile>=128 and rec['dcfg_speed']==profile&7
+    for bit,key in enumerate(('utmi_vbus_valid_bit','sw_session_select','lane0_power_bit','phyif_bit'),3):
+        assert rec[key]==bool(profile&(1<<bit))
+    assert rec['clock_sample']=='stable' and not rec['setup_submitted']
+print('D207 all 256 speed and session encodings passed')
+for trial in range(6):
+    values=(0xea,0x80007,5,0xa795407f,0x60000|trial,0x202,0x38071,0xc8280,0xe0400,15)
+    prefix=b'HES207-'+b''.join(b'%08X'%v for v in values)+b'-'
+    try:
+        rec=decode(prefix+b'%08X'%crc32(prefix))
+    except ValueError:
+        assert trial==5
+        continue
+    assert rec['hs_trial']==('skipped','restored','unchanged','restore_failed','state_changed')[trial]
+    assert rec['active_banks']==[0,2] and rec['dcfg_speed']==5
+    assert not rec['setup_submitted'] and not rec['hardware_dma_tested']
+print('D207 trial records passed')
+for session in range(6):
+    values=(0xea,0x80007,5,0xa795407f,0x60001|(session<<4),0x202,0x38071,0xc8280,0xe0400,15)
+    prefix=b'HES207-'+b''.join(b'%08X'%v for v in values)+b'-'
+    try:
+        rec=decode(prefix+b'%08X'%crc32(prefix))
+    except ValueError:
+        assert session==5
+        continue
+    assert rec['session_trial']==('skipped','restored','unchanged','restore_failed','state_changed')[session]
+    assert rec['hs_trial']=='restored' and not rec['setup_submitted']
+print('D207 session records passed')
+
+names=('skipped','restored','readback_failed','restore_failed','unstable')
+for out in range(6):
+    for inc in range(6):
+        values=(0xea,0x80007,5,0xa795407f,0x60011|(out<<8)|(inc<<12),0x202,0x38071,0xc8280,0xe0400,15)
+        prefix=b'HES207-'+b''.join(b'%08X'%v for v in values)+b'-'
+        valid=out<5 and inc<5 and (not inc or out!=0)
+        try:
+            rec=decode(prefix+b'%08X'%crc32(prefix))
+        except ValueError:
+            assert not valid
+            continue
+        assert valid and rec['ep0_out_params']==names[out] and rec['ep0_in_params']==names[inc]
+        assert not rec['ep0_command_sent']
+print('D207 EP0 parameter records passed')
+for flags in range(1,65536):
+    values=(0xea,0x80007,(flags<<16)|0xc817,0xa795407f,0x61111,0x202,0x38071,0xc8280,0xe0400,15)
+    prefix=b'HES207-'+b''.join(b'%08X'%v for v in values)+b'-'
+    rec=decode(prefix+b'%08X'%crc32(prefix))
+    assert rec["forward_mask"]==23 and rec["reverse_mask"]==0 and rec["blocks_16k"]==2
+    assert rec["offset_mask_16k"] == flags >> 12
+    assert rec['local_page_check']==bool(flags&2048)
+    assert rec['active_banks']==[0,2] and rec['page_range_mask']==flags&63
+    for bit,key in enumerate(('pages_distinct','usb_registered','ufs_registered','page_validator_present','cb3_registered'),6):
+        assert rec[key]==bool(flags&(1<<bit))
+    assert not rec['asid_ownership_verified']
+print('D207 combined resource records passed')
+for k in range(7):
+  for valid,found in ((0,0),(1,0),(1,1)):
+    status=0x4000|(valid<<13)|(valid*63<<7)|(found<<k)
+    values=(0xea,0x80007,0xf87fcbe0,0xa795407f,0x61111,0x202|(status<<16),0x38071,0xc8280,0xe0400,15)
+    prefix=b'HES207-'+b''.join(b'%08X'%v for v in values)+b'-'
+    rec=decode(prefix+b'%08X'%crc32(prefix))
+    assert rec['forward_mask']==0 and rec['reverse_mask']==31
+    assert not rec["sorted_contiguous"]
+    assert rec["registry_complete"]==bool(valid)
+    assert rec["registry_count_capped_63"]==(63 if valid else None)
+    assert rec["iokit_scanned"] and "shared_16k" not in rec
+    assert list(rec["iokit_services"].values())[k] is (bool(found) if valid else None)
+    assert rec['route_counts']==dict(valid=2,translate=2,bypass=0,fault=0)
+print('D207 IOKit status, direction and route counts passed')
+
+from itertools import permutations
+for rank,order in enumerate(permutations(range(6))):
+    values=(0xea,0x80007,0xf87fc800|rank,0xa795407f,0x61111,0x80000202,0x38071,0xc8280,0xe0400,15)
+    prefix=b'HES207-'+b''.join(b'%08X'%v for v in values)+b'-'
+    rec=decode(prefix+b'%08X'%crc32(prefix))
+    assert tuple(rec["page_offsets_4k"])==order
+    roles=("L0","L1","L2","L3","event","transfer")
+    assert rec["physical_order"]==[role for _,role in sorted(zip(order,roles))]
+print("D207 all 720 physical orders decoded")

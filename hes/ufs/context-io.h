@@ -74,6 +74,53 @@ class ContextIO {
             fence();
         }
     }
+    // Batched context readback (control/TCR/MAIR/FSR and TTBR0/1): one
+    // barrier completes the whole snapshot. Callers hold the domain lock and
+    // keep the same per-field checks as the former per-register reads.
+    void readContextState(uint32_t &control, uint32_t &fault,
+                          uint32_t *tcr = nullptr, uint64_t *ttbr0 = nullptr) const {
+        if (!cb) {
+            control = fault = UINT32_MAX;
+            if (tcr) *tcr = UINT32_MAX;
+            if (ttbr0) *ttbr0 = UINT64_MAX;
+            return;
+        }
+        fault = cb[0x58 / 4];
+        control = cb[0];
+        if (tcr) *tcr = cb[0x30 / 4];
+        if (ttbr0) {
+#if defined(__aarch64__)
+            uint64_t v;
+            __asm__ volatile("ldr %0, [%1]" : "=r"(v) : "r"(cb + 0x20 / 4) : "memory");
+            *ttbr0 = v;
+#else
+            *ttbr0 = uint64_t(cb[0x20 / 4]) | (uint64_t(cb[0x20 / 4 + 1]) << 32);
+#endif
+        }
+        fence();
+    }
+    void readGr1Pair(uint32_t &first, uint32_t &at800) const {
+        if (!gr) {
+            first = at800 = UINT32_MAX;
+            return;
+        }
+        first = gr[0];
+        at800 = gr[0x800 / 4];
+        fence();
+    }
+    // Complete all prior context writes before the next command (batch TLBIVAL).
+    void contextFence() const { fence(); }
+    // ARM SMMUv2 AArch64 TLBIVAL (+0x620): VA[55:12] in bits 43:0, ASID in 63:48.
+    // Leaf entries only; caller fences after the batch and before TLBSYNC (0x7f0).
+    void tlbInvalidateLeaf(uint64_t value) {
+        if (!cb) return;
+#if defined(__aarch64__)
+        __asm__ volatile("str %0, [%1]" :: "r"(value), "r"(cb + 0x620 / 4) : "memory");
+#else
+        cb[0x620 / 4] = uint32_t(value);
+        cb[0x620 / 4 + 1] = uint32_t(value >> 32);
+#endif
+    }
     uint32_t contextRead(unsigned off) {
         if (!cb || (!config(off) && off != 0x7f4))
             return UINT32_MAX;

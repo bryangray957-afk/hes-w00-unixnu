@@ -1,0 +1,246 @@
+// HES-W00 .117 BMI3x0. ADSP/IPCRTR never calls back into HID.
+#include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
+#include <kern/clock.h>
+#include <kern/thread.h>
+#include <kern/sched_prim.h>
+#include "HesMotion.h"
+#include "HesRgb.h"
+extern "C" {
+#include "QcomQrtr.h"
+int sheng_qrtr_register_port(uint32_t,uint32_t,uint32_t,QcomQrtrReceive,void *);
+void sheng_qrtr_set_service_hook(QcomQrtrServiceEvent,void *);
+int sheng_qrtr_send_data(uint32_t,uint32_t,uint32_t,const uint8_t *,uint32_t);
+extern unsigned hes_panel_dark;
+extern volatile int32_t native_fastrpc_stats[16];
+extern volatile int32_t native_tftp_stats[8];
+extern unsigned hes_sensor_io[4];
+bool hes_motion_hid(unsigned,const void *,unsigned);
+void hes_record(const char *);
+}
+namespace {
+using namespace hes::motion;
+Group state;
+IOSimpleLock *motionGate;
+unsigned ticket,display,frames[Count],failed[Count],bad,registered;
+uint64_t millis(){
+    uint64_t ns=0;
+    absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+    return ns/1000000;
+}
+void wakeMotion(){
+    __atomic_add_fetch(&ticket,1u,__ATOMIC_RELEASE);
+    thread_wakeup(event_t(&ticket));
+}
+#include "HesRgbWorker.inc"
+void service(void *,QcomQrtr *,uint32_t id,uint32_t instance,uint32_t node,uint32_t port,int added){
+    if(id!=QSH_SNS_CLIENT_SVC_ID)return;
+    IOSimpleLockLock(motionGate);
+    const bool changed=state.link(node,port,instance,added!=0);
+    if(changed)lamps.link();
+    IOSimpleLockUnlock(motionGate);
+    if(changed)wakeMotion();
+}
+void receive(void *,QcomQrtr *,uint32_t port,uint32_t node,uint32_t remote,const uint8_t *data,uint32_t length){
+    unsigned k=port-basePort;
+    if(k>=Count)return;
+    Message m{};
+    if(!decode(k,data,length,m)){
+        __atomic_add_fetch(&bad,1u,__ATOMIC_RELAXED);
+        return;
+    }
+    uint64_t now=millis();
+    IOSimpleLockLock(motionGate);
+    bool notify=state.rx(k,node,remote,m,now);
+    IOSimpleLockUnlock(motionGate);
+    if(notify)wakeMotion();
+}
+void handle(unsigned k){
+    const bool dark=__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE)!=0;
+    uint64_t now=millis();
+    Sample sample{};
+    IOSimpleLockLock(motionGate);
+    if(!state.online){IOSimpleLockUnlock(motionGate);return;}
+    Channel &c=state.ch[k];
+    const unsigned node=state.node,port=state.port,epoch=state.epoch;
+    bool report=c.take(dark,sample);
+    Action a=c.step(now,dark);
+    IOSimpleLockUnlock(motionGate);
+    if(a.op!=Op::None){
+        uint8_t wire[192];
+        const size_t bytes=encode(k,a.op,a.id,a.us,a.txn,wire,sizeof wire);
+        if(!bytes || sheng_qrtr_send_data(basePort+k,node,port,wire,uint32_t(bytes))){
+            Message fault{};
+            fault.response=a.txn;fault.fault=true;
+            IOSimpleLockLock(motionGate);
+            if(epoch==state.epoch)c.reply(fault,now);
+            IOSimpleLockUnlock(motionGate);
+        }
+    }
+    if(!report)return;
+    IOSimpleLockLock(motionGate);
+    const bool live=state.online && epoch==state.epoch;
+    IOSimpleLockUnlock(motionGate);
+    if(live && !__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE)){
+        bool delivered=hes_motion_hid(k,&sample,sizeof sample);
+        __atomic_add_fetch(delivered?frames+k:failed+k,1u,__ATOMIC_RELAXED);
+    }
+}
+void drive(void *,wait_result_t){
+    for(;;){
+        unsigned seen=__atomic_load_n(&ticket,__ATOMIC_ACQUIRE);
+        for(unsigned k=0;k<Count;k++)handle(k);
+        handleRgb();
+        // Once enumeration and the one-sample probe finish, there is no
+        // motion timer. Display transitions and client requests rearm us.
+        bool timed=false,rgbTimed=false;
+        unsigned waitMs=250;
+        IOSimpleLockLock(motionGate);
+        if(state.online){
+            rgbTimed=lampPort && lamps.waiting();
+            if(rgbTimed && !hes::rgb::discovery(lamps.pending.op))waitMs=40;
+            for(auto &c:state.ch)
+                timed|=c.active || (c.pending==Op::Lookup && c.tries<5 && !display);
+        }
+        IOSimpleLockUnlock(motionGate);
+        uint64_t deadline=0;
+        timed|=rgbTimed;
+        if(timed)clock_interval_to_deadline(waitMs,kMillisecondScale,&deadline);
+        if(seen!=__atomic_load_n(&ticket,__ATOMIC_ACQUIRE))continue;
+        wait_result_t w=timed ? assert_wait_deadline(event_t(&ticket),THREAD_UNINT,deadline) :
+                              assert_wait(event_t(&ticket),THREAD_UNINT);
+        if(w!=THREAD_WAITING)continue;
+        if(seen!=__atomic_load_n(&ticket,__ATOMIC_ACQUIRE))
+            (void)clear_wait(current_thread(),THREAD_AWAKENED);
+        else (void)thread_block(THREAD_CONTINUE_NULL);
+    }
+}
+}
+extern "C" unsigned hes_motion_interval(unsigned k,unsigned value,bool set){
+    if(k>=hes::motion::Count || !__atomic_load_n(&registered,__ATOMIC_ACQUIRE))return 0;
+    IOSimpleLockLock(motionGate);
+    const bool changed=set && state.ch[k].change(value);
+    const unsigned requested=state.ch[k].requested;
+    IOSimpleLockUnlock(motionGate);
+    if(changed)wakeMotion();
+    return requested;
+}
+extern "C" void hes_motion_offline(){
+    if(!__atomic_load_n(&registered,__ATOMIC_ACQUIRE))return;
+    IOSimpleLockLock(motionGate);
+    bool changed=state.link(state.node,state.port,state.instance,false);
+    if(changed)lamps.link();
+    IOSimpleLockUnlock(motionGate);
+    if(changed)wakeMotion();
+}
+extern "C" int hes_motion_attach(){
+    if(__atomic_load_n(&registered,__ATOMIC_ACQUIRE))return 1;
+    motionGate=IOSimpleLockAlloc();
+    if(!motionGate)return 0;
+    for(unsigned i=0;i<hes::motion::Count;i++){
+        if(sheng_qrtr_register_port(0,0,hes::motion::basePort+i,receive,nullptr))return 0;
+    }
+    // One locator, two motion ports, three RGB clients and six TFTP listeners.
+    static_assert(QCOM_QRTR_MAX_LOCAL>=12,"keep room for sensor registry TFTP");
+    for(unsigned i=0;i<3;i++)
+        if(!sheng_qrtr_register_port(0,0,hes::rgb::port+i,recvRgb,nullptr))lampRoutes|=1u<<i;
+    lampPort=lampRoutes==7;
+    thread_t t=nullptr;
+    if(kernel_thread_start(drive,nullptr,&t)!=KERN_SUCCESS)return 0;
+    thread_deallocate(t);
+    __atomic_store_n(&registered,1u,__ATOMIC_RELEASE);
+    sheng_qrtr_set_service_hook(service,nullptr);
+    return 1;
+}
+// The daily service thread already observes display state. No ALS policy.
+extern "C" void hes_motion_tick(unsigned second){
+    if(second<10 || second%30==2)(void)hes_rgb_register();
+    if(!__atomic_load_n(&registered,__ATOMIC_ACQUIRE))return;
+    const unsigned dark=__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE);
+    unsigned mask=0,rx[2]={},errors=0;
+    IOSimpleLockLock(motionGate);
+    const bool changed=display!=dark;
+    display=dark;
+    if(second%30==20){
+        mask=unsigned(state.online);
+        for(unsigned k=0;k<hes::motion::Count;k++){
+            const auto &c=state.ch[k];
+            if(hes::motion::valid(c.id))mask|=2u<<k;
+            if(c.active)mask|=8u<<k;
+            rx[k]=c.received;errors+=c.errors;
+        }
+    }
+    IOSimpleLockUnlock(motionGate);
+    if(changed)wakeMotion();
+    tickRgb(second,dark!=0);
+    if(second%30==24){
+        const auto io=[](unsigned ix){return __atomic_load_n(hes_sensor_io+ix,__ATOMIC_RELAXED);};
+        char row[128];
+        snprintf(row,sizeof row,"MARK DAILY SENSORFS %u %u %u %u %u %u %u %u",
+                 unsigned(native_fastrpc_stats[4]),unsigned(native_fastrpc_stats[5]),
+                 unsigned(native_fastrpc_stats[6]),unsigned(native_fastrpc_stats[7]),
+                 io(0),io(1),io(2),io(3));
+        hes_record(row);
+    }
+    if(second%30!=20 && second%30!=21)return;
+    char line[112];
+    if(second%30==20){
+        const auto counter=[](unsigned *p){return __atomic_load_n(p,__ATOMIC_RELAXED);};
+        errors+=counter(&bad)+counter(failed)+counter(failed+1);
+        snprintf(line,sizeof line,"MARK DAILY MOTION %u %u %u %u %u %u",mask,rx[0],rx[1],
+            counter(frames),counter(frames+1),errors);
+    }else{
+        snprintf(line,sizeof line,"MARK DAILY SENSORPD %d %d %d %d %d %d",
+            native_fastrpc_stats[0],native_fastrpc_stats[1],native_fastrpc_stats[2],
+            native_tftp_stats[0],native_tftp_stats[3],native_tftp_stats[4]);
+    }
+    hes_record(line);
+}
+extern "C" void hes_rgb_power_status(int code){
+    __atomic_store_n(&rgbPower,code,__ATOMIC_RELEASE);
+}
+extern "C" void hes_rgb_blank(){
+    __atomic_store_n(&rgbBlank,1u,__ATOMIC_RELEASE);
+    if(__atomic_load_n(&registered,__ATOMIC_ACQUIRE) && lampPort)wakeMotion();
+}
+extern "C" int hes_rgb_request(const HesRgbRequest *r){
+    if(!hes_rgb_valid(r) || !__atomic_load_n(&registered,__ATOMIC_ACQUIRE) || !lampPort)return 0;
+    IOSimpleLockLock(motionGate);
+    const bool powerOK=r->mode==HesRgbOff || __atomic_load_n(&rgbPower,__ATOMIC_ACQUIRE)>0;
+    const bool ok=powerOK && state.online && lamps.request(*r,__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE)!=0);
+    IOSimpleLockUnlock(motionGate);
+    if(ok)wakeMotion();
+    return ok;
+}
+// The thermal worker is the only producer. Publishing a readout does
+// not require a lamp SUID or trigger fan, sensor or GPIO operations.
+static HesFanReadout recentFan{};
+extern "C" void hes_rgb_fan(const HesFanReadout *value){
+    if(!__atomic_load_n(&registered,__ATOMIC_ACQUIRE))return;
+    IOSimpleLockLock(motionGate);
+    recentFan=*value;
+    IOSimpleLockUnlock(motionGate);
+}
+extern "C" void hes_rgb_get(HesRgbInfo *out){
+    if(!out)return;
+    *out={};
+    out->power=__atomic_load_n(&rgbPower,__ATOMIC_ACQUIRE);
+    if(!__atomic_load_n(&registered,__ATOMIC_ACQUIRE))return;
+    const uint64_t now=millis();
+    IOSimpleLockLock(motionGate);
+    const bool retry=lampPort && state.online && lamps.retry(now);
+    *out=lamps.status(state.online,__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE)!=0,out->power);
+    out->routes=lampRoutes;
+    out->fan=recentFan;
+    out->responses=lampResponses;
+    out->malformed=__atomic_load_n(&lampMalformed,__ATOMIC_RELAXED);
+    out->configReads=__atomic_load_n(hes_sensor_io+2,__ATOMIC_RELAXED);
+    out->registryReads=__atomic_load_n(hes_sensor_io+1,__ATOMIC_RELAXED);
+    out->emptyLookups=blankLookups;
+    out->lookupErrors=lookupFaults;
+    out->rpcStage=native_fastrpc_stats[0];
+    out->rpcResult=native_fastrpc_stats[1];
+    out->tftpStage=native_tftp_stats[0];
+    IOSimpleLockUnlock(motionGate);
+    if(retry)wakeMotion();
+}

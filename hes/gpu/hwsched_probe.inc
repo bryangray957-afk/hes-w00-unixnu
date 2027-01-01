@@ -132,14 +132,15 @@ struct HesSchedPort {
                (ao & IGM_GMU_AO_FATAL) || (intr & IGM_CM3_FAULT) || (fw&0xe00u);
     }
     void delay() { IODelay(100); }
+    void shortPause() { IODelay(10); }
     bool clear() { return !gwr(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_GMU2HOST_INTR_CLR), 1); }
     bool dispatch(unsigned mask) { return !gwr(nullptr,IGM_WIN_GMU,IGM_GMU(IGM_HOST2GMU_INTR_SET),mask); }
     bool idle() {
-        for (unsigned t=0;t<2000;++t) {
+        for (unsigned t=0;t<HesSched::ReplyWindow::steps(2000);++t) {
             uint32_t busy=0;
             if (fault() || grd(nullptr,IGM_WIN_GMU,IGM_GMU(IGM_CX_BUSY_STATUS),&busy)) return false;
             if (!(busy&(1u<<23))) return true;
-            delay();
+            HesSched::ReplyWindow::pause(*this,t);
         }
         return false;
     }

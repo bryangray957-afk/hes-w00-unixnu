@@ -22,13 +22,20 @@ static void hes_strip_worker(void *arg,wait_result_t) {
        native_legacy_gop_width!=panelW || native_legacy_gop_height!=panelH ||
        native_legacy_gop_bytes!=panelBytes)goto done;
     valid=true;
-    presenter=native_gop_presenter_create();
-    if(!presenter || !home || !activeGOPNub || !presenter->init())goto done;
-    native_gop_presenter_set_source(presenter,activeGOPNub);
-    attached=presenter->attach(home);
-    if(!attached)goto done;
-    started=presenter->start(home);
-    if(!started)goto done;
+    // The phase-4 probe owns this service for the lifetime of the boot.
+    // The boot transfer must not replace its registered handoff target.
+    if(gpuHandoffPresenter){
+        presenter=gpuHandoffPresenter;
+        started=true;
+    }else{
+        presenter=native_gop_presenter_create();
+        if(!presenter || !home || !activeGOPNub || !presenter->init())goto done;
+        native_gop_presenter_set_source(presenter,activeGOPNub);
+        attached=presenter->attach(home);
+        if(!attached)goto done;
+        started=presenter->start(home);
+        if(!started)goto done;
+    }
     for(unsigned i=0;i<2;i++){
         hes_frame_state=3+2*i;
         buffers[i]=native_legacy_default_surface_create(root,panelW,panelH);

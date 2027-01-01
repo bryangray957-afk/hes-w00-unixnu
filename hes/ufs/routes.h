@@ -24,13 +24,13 @@ struct TouchRoutes {
 };
 struct Inventory {
     uint32_t match[116]{}, route[116]{};
-    // Only the desktop's late GPI owner may extend a pinned snapshot.
+    // Only the desktop's GPI and registered peripheral owners may extend a snapshot.
     // Never infer ownership from a new match seen during a route walk.
     // Live HES DT: GPI1 reads TREs and QUP1 SE2 may master data. Both
     // have the same restricted IOVA window, never the storage domain.
     static constexpr unsigned gpiSlot=4, gpiMatch=0x800000b6, gpiBank=4;
     static constexpr unsigned qupSlot=5, qupMatch=0x800000a3;
-    unsigned gpi=0;
+    unsigned gpi=0,services=0,serviceVersion=0,video=0;
     bool vacant(unsigned pos,unsigned sid) const {
         return pos>=4 && pos<116 && !route[pos] &&
                (!match[pos] || match[pos]==(sid&0x7fff));
@@ -66,7 +66,7 @@ struct Inventory {
         if(p.dual()){match[p.gpi]=gpiMatch;route[p.gpi]=gpiBank;}
         match[p.qup]=qupMatch;route[p.qup]=gpiBank;gpi=1u+unsigned(p.dual());
     }
-    unsigned expected(bool usb)const{return 2u+unsigned(usb)+gpi;}
+    unsigned expected(bool usb)const{return 2u+unsigned(usb)+gpi+services+video;}
     template <class Read> Routes inspect(Read read, bool record) {
         return scan(read, record, false);
     }

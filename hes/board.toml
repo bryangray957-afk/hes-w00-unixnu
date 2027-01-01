@@ -11,7 +11,7 @@ kit = "hes"
 include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot"]
 
 [kernel]
-archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "../../../../../../../hes/scripts/hes-aes-d44.py", "../../../../../../../hes/display/archive.py", "build-libpthread-kernel.py"]
+archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "../../../../../../../hes/scripts/hes_arm_irq.py", "../../../../../../../hes/scripts/hes-aes-d44.py", "../../../../../../../hes/display/archive.py", "build-libpthread-kernel.py"]
 defconfig = "hes_macos_defconfig"
 config_fragments = ["arch:configs/common.config", "soc:configs/sm8850.config", "os:configs/macos.config"]
 patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu/series"]
@@ -52,7 +52,14 @@ kernel_args = ["-v","debug=0x100","keepsyms=1","window-auto=0","use_contiguous_h
 [payload.adt]
 chip_id = "6050"
 unique_chip_id = "required"
-owned_memory_size = "0x100000000"
+# Match sheng/iceland: give XNU 6 GiB instead of 4 GiB on this 16 GiB board.
+# DarwinBoot picks the best window from the UEFI map and excludes firmware
+# reservations/gaps through /chosen/darwinboot-memory-excluded.
+owned_memory_size = "0x180000000"
+owned_memory_excluded_ranges = 64
+# Record loader input ranges so verified payload RAM disk/initrd pages inside
+# the excluded-range window still count as usable memory.
+loader_inputs = true
 
 # The source corecrypto build seals this exact standalone executable.
 [kernel.prelink]

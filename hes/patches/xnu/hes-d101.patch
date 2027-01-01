@@ -1,6 +1,6 @@
 --- a/iokit/Kernel/IOPMrootDomain.cpp
 +++ b/iokit/Kernel/IOPMrootDomain.cpp
-@@ -1393,6 +1393,38 @@
+@@ -1393,6 +1393,63 @@
      CTLTYPE_STRUCT | CTLFLAG_RW | CTLFLAG_KERN | CTLFLAG_LOCKED | CTLFLAG_ANYBODY,
      NULL, 0, sysctl_progressoptions, "S,vc_progress_user_options", "");
  
@@ -36,6 +36,31 @@
 +static SYSCTL_PROC(_kern, OID_AUTO, hes_display,
 +    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED,
 +    NULL, 0, sysctl_hes_display, "A", "HES published graphics services");
++
++// Published only after the primary display has installed its live timer.
++// Idle link throttling does not change the desktop's notification rate.
++extern "C" {
++extern int hes_compositor_hz;
++int hes_compositor_hz = 0;
++}
++extern "C" void hes_record(const char *);
++static int
++sysctl_hes_compositor_hz SYSCTL_HANDLER_ARGS
++{
++	static int sent;
++	const int hz = __atomic_load_n(&hes_compositor_hz, __ATOMIC_ACQUIRE);
++	const int error = sysctl_io_number(req, hz, sizeof(hz), NULL, NULL);
++	if (!error && req->oldptr && hz > 0 &&
++	    __atomic_exchange_n(&sent, hz, __ATOMIC_RELAXED) != hz) {
++		char line[40];
++		snprintf(line, sizeof(line), "MARK DPU CAHZ %x", (unsigned)hz);
++		hes_record(line);
++	}
++	return error;
++}
++static SYSCTL_PROC(_kern, OID_AUTO, hes_compositor_hz,
++    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_KERN | CTLFLAG_LOCKED,
++    NULL, 0, sysctl_hes_compositor_hz, "I", "HES primary desktop refresh rate");
  
  static int
  sysctl_wakereason SYSCTL_HANDLER_ARGS

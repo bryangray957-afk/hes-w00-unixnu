@@ -1,0 +1,54 @@
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -115,6 +115,11 @@
+ //  1 : normal
+ //  2 : overhead simulation (delay & flags)
+ TUNABLE(unsigned int, wfi, "wfi", 1);
++#if defined(BCM2837) && !defined(APPLE_ARM64_ARCH_FAMILY) && !HAS_RETENTION_STATE
++/* HES SM8850P, ordinary coherent WFI only. No change to retention,
++ * shutdown, platform sleep or cache maintenance for noncoherent DMA. */
++static TUNABLE_DT(unsigned int, hes_idle_smp, "/defaults", "hes-idle-smp", "hes-idle-smp", 0, TUNABLE_DT_NONE);
++#endif
+ #if DEVELOPMENT || DEBUG
+ 
+ // wfi_flags
+@@ -587,7 +592,12 @@
+ 
+ 	if (wfi) {
+ #if !defined(APPLE_ARM64_ARCH_FAMILY)
+-		platform_cache_idle_enter();
++#if defined(BCM2837) && !HAS_RETENTION_STATE
++		if (hes_idle_smp != 1 || wfi != 1 || real_ncpus < 2)
++#endif
++		{
++			platform_cache_idle_enter();
++		}
+ #endif
+ 
+ #if HAS_MTE
+@@ -934,6 +944,11 @@
+ 
+ 		flush_dcache((vm_offset_t)&CpuDataEntries[cpu], sizeof(cpu_data_entry_t), FALSE);
+ 		flush_dcache((vm_offset_t)cpu_data_ptr, sizeof(cpu_data_t), FALSE);
++#if defined(BCM2837) && !CONFIG_SPTM
++		/* The reset vector consumes cpu_ttep with the secondary MMU off. */
++		extern pmap_paddr_t cpu_ttep;
++		flush_dcache((vm_offset_t)&cpu_ttep, sizeof(cpu_ttep), FALSE);
++#endif
+ #if CONFIG_SPTM
+ 		/**
+ 		 * On SPTM devices, CTRR is configured entirely by the SPTM. Due to this, this logic
+--- a/osfmk/arm/rtclock.c
++++ b/osfmk/arm/rtclock.c
+@@ -468,7 +468,10 @@
+ 	*secs = t64 = abstime / rtclock_sec_divisor;
+ 	abstime -= (t64 * rtclock_sec_divisor);
+ 
+-	*microsecs = (uint32_t)(abstime / rtclock_usec_divisor);
++	/* HES normally scales to 24 MHz. Retain exact subsecond conversion
++	 * on native 19.2 MHz diagnostic boots as well. The remainder is
++	 * bounded by the 32-bit clock divisor above. */
++	*microsecs = (uint32_t)((abstime * USEC_PER_SEC) / rtclock_sec_divisor);
+ }
+ 
+ void

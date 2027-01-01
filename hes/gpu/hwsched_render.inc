@@ -184,6 +184,54 @@ static bool hesGmuResult(HesSched::Result rc,uint64_t draw=0) {
     return false;
 }
 static bool hesDrawTrace;
+#ifdef HES_GX_HWCG
+// Called once on the boot thread after the HWSCHED test job retired and
+// before run10 publishes the first native client. No runtime MMIO polling.
+struct HesCgcPort {
+    static bool readAo(unsigned word,uint32_t &v){
+        return !grd(nullptr,IGM_WIN_GMU,IGM_GMU(word),&v);
+    }
+    static bool writeAo(unsigned word,uint32_t v){
+        return !gwr(nullptr,IGM_WIN_GMU,IGM_GMU(word),v);
+    }
+    static bool read(unsigned word,uint32_t &v){
+        return !grd(nullptr,IGM_WIN_GPU,word*4,&v);
+    }
+    static bool write(unsigned word,uint32_t v){
+        return !gwr(nullptr,IGM_WIN_GPU,word*4,v);
+    }
+    static void delayUs(){IODelay(1);}
+    static bool idle(){
+        // EOP can arrive just before CX clears GPU_BUSY. Never wait on an
+        // unreadable status or extend this startup check into normal submits.
+        for(unsigned i=0;i<8;++i){
+            uint32_t busy=0;
+            if(!readAo(IGM_CX_BUSY_STATUS,busy) || busy==UINT32_MAX)return false;
+            if(!(busy&(1u<<23)))return true;
+            if(i!=7)delayUs();
+        }
+        return false;
+    }
+    static bool ready(){
+        uint32_t power=0,aperture=0;
+        return hesSchedPort && !gHfi.poisoned && !gHfi.pending_header &&
+            gM6.oob_ok && gM6.step==9 && !gM7.io_errors && (gM7.slices&255u)==7 &&
+            hesRenderer.active && hesRenderer.events.retired==hesRenderer.ts &&
+            hesRenderer.events.eop==hesRenderer.ts && hesRenderer.events.consumed==hesRenderer.cursor &&
+            !hesSchedPort->fault() && readAo(IGM_PWR_CLK_STATUS,power) && !(power&3u) &&
+            idle() && !hesSchedPort->fault() &&
+            read(A840_CP_APERTURE_CNTL_HOST,aperture) && aperture==A840_APERTURE_PIPE(A840_PIPE_NONE);
+    }
+};
+static __attribute__((noinline)) void hesEnableHwcg(){
+    static_assert(IGM_GMU(0x23b0b)+4<=IGM_GMU_SIZE && 4*(HesClockGating::status+1)<=IGM_GPU_SIZE);
+    HesCgcPort p;
+    const auto rc=HesClockGating::enable(p);
+    char line[48];
+    snprintf(line,sizeof line,"MARK HWS HWCG %u",unsigned(rc));
+    hes_record(line);
+}
+#endif
 extern "C" bool hesGmuDrawTrace() { return hesDrawTrace; }
 static bool hesGmuAdopt() {
     unsigned trace=0;
@@ -200,7 +248,13 @@ static bool hesGmuAdopt() {
     hes_record("MARK GMU render adopted");
     return true;
 }
+#ifdef HES_ASYNC_GMU
+#include "gmu_async.inc"
+#endif
 extern "C" bool hesGmuSwitch(uint64_t table) {
+#ifdef HES_ASYNC_GMU
+    if(hesGmuProgress(true)<0)return false;
+#endif
     if (!hesSchedPort || gHfi.poisoned) return false;
     auto rc=hesRenderer.switchTo(gHfi,*hesSchedPort,table);
     if (++hesVmChanges<=12 || rc!=HesSched::Ack) {
@@ -217,7 +271,11 @@ extern "C" void hesGmuPlan(const uint32_t *words,const unsigned *cuts,unsigned w
     for(unsigned i=0;i<5;++i)hesCuts[i]=cuts[i];
     for(unsigned i=0;i<4;++i)hesCutKey[i]=words[i];
 }
-extern "C" bool hesGmuSubmit(const uint32_t *words,unsigned count,unsigned number,bool reset) {
+extern "C" bool hesGmuSubmit(const uint32_t *words,unsigned count,unsigned number,bool reset
+#ifdef HES_ASYNC_GMU
+                             ,volatile uint32_t *page
+#endif
+                             ) {
     uint32_t header=0;
     if (!hesSchedPort || gHfi.poisoned || AdrenoPM4Type7(0x3f,3,&header)!=AdrenoPM4Success) return false;
     auto &r=hesRenderer;
@@ -229,7 +287,60 @@ extern "C" bool hesGmuSubmit(const uint32_t *words,unsigned count,unsigned numbe
     split=split && !why;
     hesPlanWhy=9;
     hesCutKey[0]=0;
-    auto rc=r.submit(gHfi,*hesSchedPort,words,count,header,reset,trace,split?hesCuts:nullptr);
+    bool defer=false;
+    const HesSched::Render::Path *behind=nullptr;
+#ifdef HES_ASYNC_GMU
+#ifdef HES_GPU_PIPELINE
+    const unsigned offered=hesAppendPlan;
+    hesAppendPlan=0;
+    if(hesGmuPending()){
+        if(hesGmuProgress(false)<0)return false;
+        if(hesGmuPending() && offered==number &&
+           hesPipeline.canIssue(hesDeferred,r,hesAsyncPlan,number,page,count,reset,trace))
+            behind=&hesPipeline.path;
+        else if(hesGmuProgress(true)<0)return false;
+    }
+#else
+    if(hesGmuPending())return false;
+#endif
+    defer=behind!=nullptr ||
+          hesDeferred.eligible(hesAsyncPlan,number,page,r,count,reset,trace);
+    hesAsyncPlan=0;
+#endif
+    auto rc=r.submit(gHfi,*hesSchedPort,words,count,header,reset,trace,split?hesCuts:nullptr,defer,behind);
+#ifdef HES_ASYNC_GMU
+    if(defer && rc==HesSched::Waiting && r.stage==10){
+        uint64_t deadline;
+        clock_interval_to_deadline(500,NSEC_PER_MSEC,&deadline);
+        uint64_t interval=0;
+#ifdef HES_GMU_SINGLE_POLL
+        // Keep full GMU fault checks at least as frequent as drain().
+        nanoseconds_to_absolutetime(100*NSEC_PER_USEC,&interval);
+#endif
+        auto *slot=&hesDeferred;
+#ifdef HES_GPU_PIPELINE
+        const bool follow=behind!=nullptr;
+        slot=&hesPipeline.posted(hesDeferred,r,count,follow);
+#endif
+        slot->begin(page,number,r,mach_absolute_time(),deadline,interval);
+        const auto n=__atomic_add_fetch(hes_async_stats,1ull,__ATOMIC_RELAXED);
+        if(n==1)hes_record("MARK GMU ASYNC FIRST");
+#ifdef HES_GPU_PIPELINE
+        if(follow){
+            const auto k=unsigned(hesPipeline.display);
+            if((++hesQueued[hesPipeline.path.count-2][k]&127)==1){
+                char line[80];
+                snprintf(line,sizeof line,"MARK GMU PIPE f=%u ws=%u/%u client=%u/%u",number,
+                    hesQueued[0][1],hesQueued[1][1],hesQueued[0][0],hesQueued[1][0]);
+                hes_record(line);
+            }
+            return true; // The current IRQ and watchdog still own the head.
+        }
+#endif
+        hesGmuArm(number);
+        return true;
+    }
+#endif
     if(trace && r.stage==10) {
         char mark[96];
         snprintf(mark,sizeof mark,"MARK GMU edge f=%u pre=%u post=%u wr=%u cut=%x why=%x dw=%u",

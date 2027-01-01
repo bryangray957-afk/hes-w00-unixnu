@@ -53,7 +53,13 @@ assert struct.unpack_from('<II',a,a.index(field)+32)==(4,1)
 print('ADT kernel text restriction property OK')
 print('ADT chip ID and local diagnostic identity OK')
 i=a.index(b'darwinboot-memory-size')
-assert struct.unpack_from('<Q',a,i+36)[0]==0x100000000
+import tomllib
+expected_memory=int(tomllib.loads(Path('hes/board.toml').read_text())['payload']['adt']['owned_memory_size'],0)
+if os.getenv('HES_HIGH_RAM')=='1':
+ from hes_high_ram import WINDOW
+ assert expected_memory==6<<30 and rev=='121'
+ expected_memory=WINDOW
+assert struct.unpack_from('<Q',a,i+36)[0]==expected_memory
 for slot,color in [(1,0xff0080ff),(2,0xffff0000),(2,0xffffff00),(3,0xffff00ff),(4,0xff00ffff),(5,0xffffffff)]:
  addr=0xfc800000+2256*5760+(1320-slot*36)*4
  head=struct.pack('<4I',0xd2800010+((addr&65535)<<5),0xf2a00010+((addr>>16)<<5),0x52800011+((color&65535)<<5),0x72a00011+((color>>16)<<5))

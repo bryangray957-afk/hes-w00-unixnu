@@ -1,6 +1,7 @@
 """Summarize HES frame evidence from live.txt or events.txt, per USB enumeration."""
 import re
 import sys
+from statistics import median
 
 event = re.compile(r'^(\d+) tick=\d+ #critical-\d+ MARK (.+)$')
 pixel = re.compile(r'PIX (\d+) raw=(\d+) alpha=(\d+) lit=(\d+) peak=(\d+) pitch=(\d+)')
@@ -321,7 +322,7 @@ def matched_scanout(messages):
         elif kind=='IRQ':
             m=re.fullmatch(r'IRQ (\d+) n=[\da-f]+ seen=[\da-f]+ fatal=([\da-f]{1,8}) cp=[\da-f]+ prot=[\da-f]+ mask=[\da-f]+',msg)
         elif kind=='DPU':
-            m=re.fullmatch(r'DPU PRESENT (\d+) ok=([01]) us=(\d{1,17})',msg)
+            m=re.fullmatch(r'DPU PRESENT (\d+) ok=([01]) us=(\d{1,17})(?: polls=\d{1,2} yield_us=\d{1,17})?',msg)
         else:
             continue
         if not m or len(m[1])>10 or not 0<int(m[1])<=256:
@@ -345,6 +346,156 @@ def matched_scanout(messages):
         yield (f'第 {n} 次复制时 GPU 提交和完成序号均为 {done}，采样未报致命中断或复位。'
                f'送显前非黑 {lit}/3317760，DPU 提交成功，耗时 {present[3]} 微秒。')
 
+# FLOW and TAP are adjacent on the wire, but USB can drop either one.
+# Never borrow a fence from a nearby frame, a DPU slot or another boot.
+_hex=r'([0-9a-fA-F]{1,8})'
+_num=r'([1-9][0-9]{0,9})'
+_flow=re.compile(rf'FLOW {_num} {_hex} {_hex} {_hex}/{_hex} {_hex}/{_hex} {_hex} {_hex}')
+_tap=re.compile(rf'TAP {_num} {_hex} {_hex}/{_hex} {_hex} {_hex} ([0-3]) (\d{{1,4}})/(\d{{1,4}})/(\d{{1,4}})')
+_hold=re.compile(rf'HOLD {_num} ([0-3]) {_hex} {_hex} {_hex}/{_hex} {_hex}/{_hex}')
+_job=rf'{_num} {_hex} ([01])/{_hex}'
+_rt=re.compile(rf'RT {_job} ([1-4]) {_hex} {_hex}/{_hex}/{_hex} {_hex} {_hex} {_hex} {_hex}/{_hex}')
+_mix=re.compile(rf'MIX {_job} {_hex}/{_hex} {_hex} {_hex} {_hex}/{_hex}')
+_parts={'FLOW':_flow,'TAP':_tap,'RT':_rt,'MIX':_mix}
+source_events=('FLOW ','TAP ','HOLD ','RT ','MIX ')
+
+def draw_state(n,pair,sid,issued):
+    # One job may draw to several attachments. The first explicit state in
+    # its primary IB is context, not proof of the final render target.
+    invalid=f'第 {n} 帧的绘制记录缺失、冲突或乱序，不推断绘制状态。'
+    rt=pair.get('RT')
+    if not rt or rt[0]<=pair['TAP'][0]:
+        return invalid
+    tag,ring,fence,status,words,draws,blits,groups,mask,info,pitch,lo,hi=(
+        int(v,16) for v in rt[1].groups()[1:])
+    if not sid or sid!=tag or not fence or issued[ring]!=fence:
+        return invalid
+    prefix=f'第 {n} 帧 Surface {sid:x} 写入队列 {ring}，围栏 {fence:x}，'
+    if status<4:
+        if any((draws,blits,groups,mask,info,pitch,lo,hi)) or 'MIX' in pair:return invalid
+        return prefix+('','命令流超出采样范围','命令缓冲不可读','命令流解析不完整')[status]+'。'
+    if not 0<words<=8192 or draws+blits+groups>words or mask>0x3fff:
+        return invalid
+    summary=f'首层命令共 {words} 字，绘制 {draws}，位块复制 {blits}，状态组 {groups}'
+    if not draws:
+        return invalid if 'MIX' in pair else prefix+summary+'，未见直接绘制。'
+    mix=pair.get('MIX')
+    if not mix or mix[0]<=rt[0]:return invalid
+    s,r,f,rb,sp,factors,ps,screen,viewport=(int(v,16) for v in mix[1].groups()[1:])
+    if (s,r,f)!=(sid,ring,fence):return invalid
+    fields=((1,info,0x16fff),(2,pitch,0xffffffc0),(4,lo,0x3fff3fff),(8,hi,0x3fff3fff),
+            (0x20,screen,0x3fff3fff),(0x80,viewport,0x3fff3fff),(0x100,rb,0x783),
+            (0x200,sp,0x783),(0x400,factors,0x1fff1fff),(0x800,ps,0xfffffff))
+    if any(v&~bits or (v and not mask&flag) for flag,v,bits in fields):return invalid
+    def value(flag,v):return f'{v:x}' if mask&flag else '?'
+    def xy(flag,v):return f'{v&0x3fff},{v>>16}' if mask&flag else '?'
+    extra=('，含间接命令' if mask&4096 else '')+('，含计算命令' if mask&8192 else '')
+    return (prefix+summary+extra+f'。首个直接绘制前的 MRT0 信息 {value(1,info)}，'
+            f'行距 {pitch if mask&2 else "?"}，窗口 {xy(4,lo)} 至 {xy(8,hi)}，'
+            f'屏幕和视口右下角 {xy(32,screen)} 与 {xy(128,viewport)}，'
+            f'混合 RB/SP {value(256,rb)}/{value(512,sp)}，因子 {value(1024,factors)}，'
+            f'片元程序长度寄存器 {value(2048,ps)}。')
+
+def surface_flow(messages):
+    pairs={}
+    accepted={}
+    phases=('无初始快照','初查就绪','等待结束','初查超时')
+    def reasons(flags):
+        return '、'.join(name for i,name in enumerate(('提交锁忙','查询失败','待写入','初查后发现写入',
+            '复制后复查未通过','保守等待','写入等待已返回','重新取样','同步后复查未通过','最终复查重试')) if flags&(1<<i))
+    for pos,msg in enumerate(messages):
+        if msg.startswith('HOLD '):
+            m=_hold.fullmatch(msg)
+            if not m or int(m[1])>0xffffffff or not 0<int(m[3],16)<=1023:
+                yield '无效的延迟送显记录'
+                continue
+            n,phase,flags,sid,a,b,x,y=m.groups()
+            yield (f'暂缓第 {n} 帧，Surface {sid}，{phases[int(phase)]}，{reasons(int(flags,16))}，'
+                   f'目标 {a}/{b}，完成 {x}/{y}。')
+            continue
+        # TAP flip= is HID-to-latch timing, independent of FLOW/TAP copy IDs.
+        if msg.startswith('TAP flip=') or not msg.startswith(source_events):continue
+        key=msg.split(' ',1)[0]
+        m=_parts[key].fullmatch(msg)
+        if not m or int(m[1])>0xffffffff:
+            yield '无效的源帧关联记录'
+            continue
+        n=int(m[1])
+        pair=pairs.setdefault(n,{})
+        pair[key]=None if key in pair else (pos,m)
+    for n,pair in pairs.items():
+        if not pair.get('FLOW') or not pair.get('TAP') or pair['FLOW'][0]>=pair['TAP'][0]:
+            yield f'第 {n} 帧的写入或采样记录缺失、重复或乱序，不作关联。'
+            continue
+        f,t=pair['FLOW'][1],pair['TAP'][1]
+        sid,gen,a,b,x,y,epoch,flags=(int(s,16) for s in f.groups()[1:])
+        tag,first0,first1,sub,digest=(int(s,16) for s in t.groups()[1:6])
+        slot,lit,mid,diff=map(int,t.groups()[6:])
+        if (sid!=tag or flags>0x7fff or lit>1440 or mid>1024 or diff>2464 or (slot>=2 and diff)
+            or bool(flags&4096)!=(slot<2) or (not flags&1024 and (sid or a or b))):
+            yield f'第 {n} 帧的标识或采样值冲突，不作关联。'
+            continue
+        pending=any(w and 0<(w-d)&0xffffffff<0x80000000 for w,d in ((a,x),(b,y)))
+        if pending:
+            status='读取时写入未完成'
+        elif not sid or not (a or b) or flags&2048:
+            status='写入覆盖不完整'
+        else:
+            status='已记录的写入完成'
+        route=f'槽 {slot}，复制差异 {diff}' if slot<2 else f'直扫槽 {slot}，未复查副本'
+        retries=(flags&255)|((flags>>5)&768)
+        delay='，'+reasons(retries) if retries else ''
+        yield (f'第 {n} 帧 Surface {sid:x}，代次 {gen:x}，恢复 {epoch:x}，'
+               f'{phases[(flags>>8)&3]} {first0:x}/{first1:x}，全局提交 {sub:x}，'
+               f'写入 {a:x}/{b:x}，完成 {x:x}/{y:x}，{status}{delay}，'
+               f'源摘要 {digest:08x}，非黑 {lit}/1440，中央 {mid}/1024，{route}。')
+        if ('RT' in pair or 'MIX' in pair) and not flags&2048:
+            yield draw_state(n,pair,sid,(a,b))
+        if (sid and (a or b) and flags&4096 and not flags&2048 and not pending and not diff):
+            accepted[n]=(epoch,lit,pair['FLOW'][0],pair['TAP'][0])
+        if n-2 in accepted and n-1 in accepted and n in accepted:
+            u,v,z=(accepted[j] for j in range(n-2,n+1))
+            if (u[0]==v[0]==z[0] and u[3]<v[2] and v[3]<z[2] and
+                abs(u[1]-z[1])<=36 and min(u[1],z[1])-v[1]>=144):
+                yield (f'第 {n-2}–{n} 帧在已记录写入完成后仍出现明暗交替，三帧采样均与副本一致。'
+                       '优先核对合成器的着色器、混合与渲染目标。')
+
+
+def press_timing(messages):
+    # A second accepted press can supersede one that has not flipped yet.
+    # The DPU flip counter is independent of ROWS/PRESENT copy numbers.
+    records = {}
+    bad = 0
+    for msg in messages:
+        if not msg.startswith('TAP flip='):
+            continue
+        m = re.fullmatch(r'TAP flip=([0-9]{1,10}) submit_us=([0-9]{1,17}) latch_us=([0-9]{1,17})', msg)
+        if not m or not 0 < int(m[1]) <= 0xffffffff:
+            bad += 1
+            continue
+        flip, submit, latch = map(int, m.groups())
+        if flip in records:
+            # Never choose between conflicting counters or count a replay twice.
+            if records[flip] != (submit, latch):
+                records[flip] = None
+        else:
+            records[flip] = (submit, latch)
+    bad += sum(pair is None for pair in records.values())
+    if bad:
+        yield f'跳过 {bad} 条不完整或冲突的触控翻帧计时。'
+    samples = [pair for pair in records.values() if pair is not None]
+    if not samples:
+        return
+    totals = sorted(a+b for a,b in samples)
+    yield (f'触控按下到下一次翻帧锁存共 {len(totals)} 个样本，中位数 {median(totals)/1000:.2f} ms，'
+           f'最长 {totals[-1]/1000:.2f} ms。其他动画也可能触发翻帧，不能据此判定应用首窗时间。')
+    yield (f'按下到提交中位数 {median(a for a,b in samples)/1000:.2f} ms，'
+           f'提交到锁存中位数 {median(b for a,b in samples)/1000:.2f} ms。两段分别统计。')
+    for flip, pair in records.items():
+        if pair is not None:
+            a,b = pair
+            yield f'翻帧 {flip}，按下到提交 {a} µs，提交到锁存 {b} µs，合计 {a+b} µs。'
+
 def report(lines):
     sessions = {}
     evidence = {}
@@ -353,10 +504,11 @@ def report(lines):
         if not m:
             continue
         entry, msg = m.groups()
-        if not msg.startswith(('TRIO ', 'BAND ', 'SCAN ', 'STORE ', 'DPU ', 'DIRTY ', 'PRESENT ', 'ROWS ', 'TILE ', 'GMU ', 'HWS ', 'CSW ', 'GOP ', 'SRC ', 'GEN ', 'IRQ ', 'HANG ', 'CP ', 'TS ', 'IB ', 'IBREAD ', 'INIT ', 'RING ', 'BOUNDS ', 'MMU ', 'PIX ', 'BOX ', 'WS submit ', 'USB REARM ', 'surface transfer', 'swap retired')):
+        if not msg.startswith(source_events+('TRIO ', 'BAND ', 'SCAN ', 'STORE ', 'DATA ', 'DPU ', 'DIRTY ', 'PRESENT ', 'ROWS ', 'TILE ', 'GMU ', 'HWS ', 'CSW ', 'GOP ', 'SRC ', 'GEN ', 'IRQ ', 'HANG ', 'CP ', 'TS ', 'IB ', 'IBREAD ', 'INIT ', 'RING ', 'BOUNDS ', 'MMU ', 'PIX ', 'BOX ', 'WS submit ', 'USB REARM ', 'surface transfer', 'swap retired')):
             continue
         evidence.setdefault(entry,[]).append(msg)
         log = sessions.setdefault(entry, [])
+        if msg.startswith(source_events):continue
         if msg.startswith('TRIO '):
             t=re.fullmatch(r'TRIO ([1-9][0-9]{0,9}) s=([0-3]{3}) grid=([0-9]{1,4}/[0-9]{1,4}/[0-9]{1,4}) mid=([0-9]{1,4}/[0-9]{1,4}/[0-9]{1,4}) diff=([0-9]{1,4}/[0-9]{1,4}/[0-9]{1,4})',msg)
             if t:
@@ -395,9 +547,31 @@ def report(lines):
             else:
                 log.append(f'直扫源帧 {t[1]} {t[2]} 正 RGB 样点，左上角 {t[3]}/4096，其他区域 {t[4]}/3236')
             continue
+        if msg.startswith('DATA '):
+            mode=re.fullmatch(r'DATA MODE result=([0-9]) rw=([01]) pages=4194304 ms=(\d{1,10})',msg)
+            active=re.fullmatch(r'DATA ACTIVE direct=([01]) cache=([01]) stages=(\d{1,2}) state=([0-7])',msg)
+            check=re.fullmatch(r'DATA CHECK pages=(\d{1,7}) ms=(\d{1,10})',msg)
+            io=re.fullmatch(r'DATA IO ok=([01]) k=([012]) n=(\d{1,10}) pages=(\d{1,10}) us=(\d{1,20}) max=(\d{1,10})',msg)
+            if mode and int(mode[2])==int(int(mode[1])<=1) and int(mode[3])<=0xffffffff:
+                states=('创建成功','恢复已有卷','禁用','分区检查失败','头部不符','预留区有非零内容',
+                        '读取失败','资源不可用','写头或同步失败','复读不符')
+                log.append(f'Data 准入 {mode[3]} ms，{states[int(mode[1])]}')
+            elif active and active[1]=='1' and active[4]=='2' and 0<int(active[3])<=16:
+                log.append(f'Data 设备已接入 UFS，{active[3]} 个缓冲区，写回缓存{("关闭","开启")[int(active[2])]}')
+            elif active and active.groups()[:3]==('0','0','0'):
+                log.append(f'Data 设备使用临时内存盘，状态 {active[4]}')
+            elif check and 0<int(check[1])<=4194433 and int(check[2])<=0xffffffff:
+                log.append(f'Data 已检查 {check[1]}/4194433 块，用时 {check[2]} ms')
+            elif io and (io[2]!='2' or io[4]=='0') and int(io[5])<=0xffffffffffffffff and all(
+                    int(io[i])<=0xffffffff for i in (3,4,6)):
+                log.append(f'Data {("读","写","刷新")[int(io[2])]} 本次{("失败","成功")[int(io[1])]}，'
+                           f'累计 {io[3]} 条命令、{io[4]} 页、{io[5]} µs，跨类别最慢 {io[6]} µs')
+            else:
+                log.append('Data 记录无效')
+            continue
         if msg.startswith('STORE '):
             t=re.fullmatch(r'STORE RO status=([0-6])',msg)
-            states=('头部与当前种子匹配，未挂载','未识别 SHNGDATA 签名，保留现有内容',
+            states=('头部与当前种子匹配，挂载状态见 DATA ACTIVE','未识别 SHNGDATA 签名，保留现有内容',
                     '版本、长度或校验失败','数据区页数或种子不匹配','读取失败',
                     '首块全零，区域占用情况未知','设备或种子未就绪')
             log.append('Data 只读探测  '+states[int(t[1])] if t else 'Data 探测记录无效')
@@ -430,6 +604,25 @@ def report(lines):
                     log.append(f'第 {a} 和 {b} 次换帧均回到 BGRA，本次启动停用 FP16 直扫')
                 elif name=='ROLLBACK':
                     log.append('已确认退回启动帧缓冲' if a==1 else '未确认回退，保留扫描页')
+                elif name=='RATE' and a in (60,120,165) and not (b or c):
+                    log.append(f'DPU 合成目标 {a} Hz')
+                elif name=='HERTZ' and a in (0,60,120,165) and b in (0,1) and c in (0,60,120,165):
+                    log.append(f'DPU 面板同步初测 {a or "未知"}，切换命令完成 {b}，复测 {c or "未确认"}')
+                elif name=='FIFOCFG':
+                    log.append(f'DPU FIFO 控制 0x{a:x}，主机状态 0x{b:x}，中断状态 0x{c:x}')
+                elif name=='IDLEWAIT' and c<=20:
+                    log.append(f'DPU 等待空闲 {c} ms，主机状态 0x{a:x} → 0x{b:x}')
+                elif name=='DCSSEQ' and a in (13,15) and b<=a:
+                    target=120 if a==15 else '60/165'
+                    log.append(f'DPU {target} Hz 指令完成 {b}/{a}，主机状态 0x{c:x}')
+                elif name=='RATECHECK' and a in (60,120,165) and b in (0,60,120,165) and c in (0,60,120,165):
+                    result=f'两轮均测得 {b} Hz' if b==c and b else '两轮未同时确认'
+                    log.append(f'DPU 面板同步初测 {a} Hz，两轮复测 {b or "未知"} / {c or "未知"} Hz，{result}')
+                elif name=='RATEBACK' and a in (0,1) and b in (0,60,120,165) and (c<=15 or c==165):
+                    result='已测得 60 Hz' if b==60 else '未确认恢复 60 Hz'
+                    log.append(f'DPU 恢复命令完成 {a}，复测 {b or "未确认"}，{result}')
+                elif name=='HOST':
+                    log.append(f'DPU DSI0 控制 0x{a:x}，DMA 0x{b:x}，触发 0x{c:x}')
                 elif name=='TE_FAIL':
                     log.append('面板时间戳停滞，尝试接口帧计数器')
                 elif name=='TIMER':
@@ -531,8 +724,10 @@ def report(lines):
             log.append(msg)
     for entry, log in sessions.items():
         yield 'USB '+entry
+        yield from press_timing(evidence[entry])
         if any(s.startswith('直扫源帧 ') and '/4096' in s for s in log):
             yield '直扫统计只读左上角 64×64 及其余网格点。零命中不能证明全屏为黑，非零也不能证明面板出图。'
+        yield from surface_flow(evidence[entry])
         yield from matched_scanout(evidence[entry])
         yield from pixel_transitions(evidence[entry])
         yield from secure_context(evidence[entry])

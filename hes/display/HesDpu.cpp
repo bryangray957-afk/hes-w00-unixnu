@@ -1,20 +1,89 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// HES port of iceland/package/IcelandDpuDirect.cpp. One permanent boot display.
+// HES port of iceland/package/IcelandDpuDirect.cpp. Permanent panel and a separate hot-pluggable DP head.
 // Ported cleanly from mzakamin-hub/UniXNU-iceland (bsd/dev/hakios_iceland_dpu.c) for IOKit linking.
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <kern/task.h>
+#ifdef HES_TABLET_UI
+extern "C" uint64_t hes_press_tick;
+#endif
+#if defined(HES_PANEL) || defined(HES_TABLET_UI)
+#include <kern/clock.h>
+#endif
+#include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include <string.h>
 
 #include "HesDpuPolicy.h"
+#ifdef HES_DP
+#include <kern/sched_prim.h>
+#include <IOKit/IOLocks.h>
+#include "../dp/HesFrames.h"
+#include "../dp/HesRoute.h"
+extern "C" bool hes_dp_scanout_busy();
+extern "C" bool hes_dp_scanout_ready();
+extern "C" void hes_dp_scanout_signal();
+#endif
+#ifdef HES_DAILY
+#include "../package/HesDaily.h"
+#include "../daily/HesPanel.h"
+static_assert(HesMaxLevel==hes::lastStep,"HES brightness levels");
+#include "../package/HesPon.h"
+#include <IOKit/IOWorkLoop.h>
+#include <IOKit/IOTimerEventSource.h>
+#include <mach/mach_time.h>
+extern "C" bool hes_send_buttons(unsigned);
+extern "C" unsigned hes_hid_was_paired();
+extern "C" { unsigned hes_panel_dark; }
+#ifdef HES_BLANK_PACE
+extern "C" { unsigned hes_panel_blanked; }
+#endif
+extern "C" void hes_daily_start();
+extern "C" int hes_try_spmi();
+extern "C" void hes_leave_spmi();
+
+#endif
+#ifdef HES_GUARDED_SCANOUT
+#if !defined(HES_EDGE_PRESENT) || !defined(HES_CPU_SCANOUT) || defined(HES_PANEL)
+#error "Protected FP16 needs the private fallback and HD224 edge checks"
+#endif
+extern "C" unsigned hes_scanout_claim(unsigned,const uint64_t *,unsigned,void *,uint32_t *);
+extern "C" void hes_scanout_release(unsigned);
+extern "C" bool hes_scanout_requested(unsigned);
+extern "C" bool hes_scanout_no_writer();
+#endif
+#ifdef HES_PANEL_CADENCE
+#include "HesDpuCadence.h"
+#endif
+#ifdef HES_INTF_120
+#if !defined(HES_HD224_120) || !defined(HES_PANEL_CADENCE) || !defined(HES_FAST_PRESENT)
+#error "HD224 INTF1 experiment requires measured TE and the private CPU presenter"
+#endif
+#endif
+#if defined(HES_INTF_120) || defined(HES_EDGE_PRESENT)
+#include "HesAutoRefresh.h"
+#endif
+#ifdef HES_IDLE_REFRESH
+#include "HesIdleRefresh.h"
+#endif
+// FE reads these independently. The USB worker never accesses display MMIO.
+extern "C" { unsigned hes_dpu_counts[7]; }
 extern "C" void hes_record(const char *);
 extern "C" uintptr_t hes_panic_bgra;
+extern "C" volatile unsigned hes_ws_submit_ok,hes_ws_submit_fail;
+extern "C" unsigned hes_diag_contacts,hes_diag_touch[5];
+#ifdef HES_IDLE_REFRESH
+extern "C" void hes_display_quiet(bool);
+#endif
 extern "C" bool native_adreno_both_rings_fences(unsigned*,unsigned*,unsigned*,unsigned*);
 namespace {
 using namespace hesdpu;
+enum DpuCount : unsigned { SyncCalls, Edges, Software, Programs, Latches, BootReturns, Lost };
+static void countDpu(DpuCount index){
+    __atomic_add_fetch(&hes_dpu_counts[index],1u,__ATOMIC_RELAXED);
+}
 constexpr uint64_t kMdssPa=0x9800000;
 constexpr uint32_t kMdssSize=0x1c9000;
 constexpr uint64_t kSmmuPa     = 0x15000000ULL;
@@ -28,7 +97,26 @@ constexpr uint32_t kMair0      = 0x44u | (0xffu << 8) | (0x04u << 16) | (0xf4u <
 constexpr uint32_t kAsid       = 0x2du;
 constexpr uint32_t kSlotBase   = 0x80000000u;
 constexpr uint32_t kSlotBytes  = 32u << 20;
+// 0/1 stay private. 2..4 cache three WindowServer mappings. Only the GPU
+// presenter can allocate the last private slot.
+#ifdef HES_GUARDED_SCANOUT
+constexpr uint32_t kBorrowEnd  = 5u;
+#ifdef HES_GPU_PRESENT
+constexpr uint32_t kSlots      = kBorrowEnd+1;
+#else
+constexpr uint32_t kSlots      = kBorrowEnd;
+#endif
+#else
 constexpr uint32_t kSlots      = 4u;
+#endif
+#ifdef HES_DP
+constexpr unsigned kExternalL3=hesdp::Frames::bytes>>21;
+constexpr unsigned kExternalBase=kSlotBase+kSlots*kSlotBytes;
+static_assert(kExternalBase+hesdp::Frames::bytes<=0xc0000000u);
+#else
+constexpr unsigned kExternalL3=0;
+#endif
+static_assert(kSlots*kSlotBytes <= 1u<<30);
 
 inline uint64_t leafEntry(uint64_t pa) {
     return (pa & 0xfffffffff000ULL) | 3ULL | (1ULL << 10) | (2ULL << 8) | (3ULL << 6) | (1ULL << 11) | (3ULL << 53);
@@ -73,6 +161,14 @@ struct DpuState {
 
 } gDpu;
 
+static void disableDpu(){
+    if(gDpu.live)countDpu(Lost);
+    __atomic_store_n(&gDpu.live,false,__ATOMIC_RELEASE);
+#ifdef HES_DP
+    hes_dp_scanout_signal();
+#endif
+}
+
 inline uint64_t *ptTable(uint32_t n) {
     return reinterpret_cast<uint64_t *>(gDpu.ptVa + (uintptr_t)n * 0x1000u);
 }
@@ -81,13 +177,31 @@ inline uint64_t ptTablePa(uint32_t n) {
 }
 
 bool tlbAll() {
+#ifdef HES_DP
+    // Both display heads share the original display context. Keep each
+    // full invalidate paired with its sync. No sleeps or callback here.
+    static unsigned flushing;
+    unsigned tries=0;
+    while(__atomic_exchange_n(&flushing,1u,__ATOMIC_ACQUIRE)){
+        if(++tries>1200)return false;
+        IODelay(10);
+    }
+#endif
     wr(gDpu.cb.va, 0x618u, 0u);
     wr(gDpu.cb.va, 0x7f0u, 0u);
     for (int i = 0; i < 1000 && (rd(gDpu.cb.va, 0x7f4u) & 1u); ++i) IODelay(10);
-    return !(rd(gDpu.cb.va,0x7f4u)&1u);
+    const bool done=!(rd(gDpu.cb.va,0x7f4u)&1u);
+#ifdef HES_DP
+    __atomic_store_n(&flushing,0u,__ATOMIC_RELEASE);
+#endif
+    return done;
 }
 
 void bankBack() {
+#ifdef HES_DP
+    // Never reselect identity while INTF0 could still fetch an IOVA.
+    if(hes_dp_scanout_busy())return;
+#endif
     wr(gDpu.cb.va, 0x0u, gDpu.found[6]);
     tlbAll();
     wr(gDpu.cb.va, 0x58u, rd(gDpu.cb.va, 0x58u));
@@ -250,7 +364,7 @@ static bool setup(){
 
     const uint64_t panelBytes = (uint64_t)stride * height;
     gDpu.panelL3 = (uint32_t)((((gDpu.panel & 0x1fffffu) + panelBytes) + 0x1fffffu) >> 21);
-    const uint32_t slotL3 = kSlots * (kSlotBytes >> 21);
+    const uint32_t slotL3 = kSlots * (kSlotBytes >> 21) + kExternalL3;
     const uint32_t nPages = 3u + slotL3 + gDpu.panelL3;
     const size_t totalBytes = (size_t)nPages * 0x1000u;
 
@@ -307,13 +421,18 @@ static bool setup(){
     return true;
 }
 
-// Slots 0/1 are converted FP16 frames. Slots 2/3 pin the original RGhA or BGRA surface.
+// Slots 0/1 are private copies. Slots 2 and above pin original RGhA or BGRA surfaces.
 // All calls are serialized by the primary display work loop.
 struct Slot {
     IOMemoryDescriptor *memory;
     OSObject *surface;
     uint32_t *cpu;
     bool prepared,half;
+#ifdef HES_GUARDED_SCANOUT
+    bool leased;
+    unsigned char lease;
+    unsigned lastUsed;
+#endif
     void clear(){
         if(prepared)memory->complete();
         if(memory)memory->release();
@@ -324,24 +443,93 @@ struct Slot {
 static Slot slots[kSlots];
 static unsigned flips,attempt,reported,repeatedHalf;
 constexpr unsigned addr(unsigned n){return kSlotBase+n*kSlotBytes;}
+// The presenter owns the back buffer. The observer only borrows a wired
+// front buffer. Publish the reservation before rechecking the front so the
+// presenter can skip reuse without ever waiting for this thread.
+static bool monitor;
+static uintptr_t painting;
+static unsigned beats,latchedFrames;
+#ifdef HES_PANEL
+#include "HesTelemetry.h"
+static void drawProgress(uint32_t *pixels){hesPanel.draw(pixels,false);}
+#else
+static void drawProgress(uint32_t *pixels){
+    static constexpr uint16_t glyph[]={
+        0b111101101101111,0b010110010010111,0b111001111100111,
+        0b111001111001111,0b101101111001001,0b111100111001111,
+        0b111100111101111,0b111001010010010,0b111101111101111,
+        0b111101111001111,0b101101111101101,0b111100111001111,
+        0b111100110100100,0b111100110100111,0b111010010010010,
+        // N P A U R: decoded count, paired once, active, all up, errors
+        0b101111111111101,0b111101111100100,0b010101111101101,
+        0b101101101101111,0b110101110101101
+    };
+    unsigned values[10]={__atomic_load_n(&beats,__ATOMIC_RELAXED),
+        __atomic_load_n(&hes_ws_submit_ok,__ATOMIC_RELAXED),
+        __atomic_load_n(&latchedFrames,__ATOMIC_RELAXED),
+        __atomic_load_n(&hes_ws_submit_fail,__ATOMIC_RELAXED),
+        __atomic_load_n(&hes_diag_contacts,__ATOMIC_RELAXED)};
+    for(unsigned i=0;i<5;++i)values[5+i]=__atomic_load_n(&hes_diag_touch[i],__ATOMIC_RELAXED);
+    for(unsigned i=0;i<10;++i){
+        unsigned value=values[i];
+        for(int col=6;col>=0;--col){
+            unsigned bits=glyph[col?value%10:10+i];
+            value/=10;
+            for(unsigned y=0;y<20;++y){
+                auto row=pixels+(H-128+(i/5)*24+y)*W+336+(i%5)*160+col*16;
+                for(unsigned x=0;x<16;++x)
+                    row[x]=(x<12 && (bits&(1u<<(14-y/4*3-x/4))))?
+                        (col?0xffffffffu:0xff42efc0u):0xff101020u;
+            }
+        }
+    }
+}
+#endif
+static void progressTick(){
+#ifdef HES_PANEL
+    hesPanel.tick(mach_absolute_time());
+#endif
+    __atomic_add_fetch(&beats,1u,__ATOMIC_RELAXED);
+    uintptr_t p=__atomic_load_n(&hes_panic_bgra,__ATOMIC_SEQ_CST);
+    if(!p)return;
+    __atomic_store_n(&painting,p,__ATOMIC_SEQ_CST);
+    if(p==__atomic_load_n(&hes_panic_bgra,__ATOMIC_SEQ_CST)){
+#ifdef HES_PANEL
+        hesPanel.draw(reinterpret_cast<uint32_t *>(p),true);
+        cleanRange(p+(H-430)*Stride,331*Stride);
+#else
+        drawProgress(reinterpret_cast<uint32_t *>(p));
+        cleanRange(p+(H-128)*Stride,44*Stride);
+#endif
+    }
+    __atomic_store_n(&painting,uintptr_t(0),__ATOMIC_SEQ_CST);
+}
+static void progressWorker(void *,wait_result_t){
+    for(;;){progressTick();IOSleep(1000);}
+}
 static void publishFront(unsigned address){
-    // Only 0/1 are wired for the rest of the boot. 2/3 can be unbound and
+    // Only 0/1 are wired for the rest of the boot. Direct slots can be unbound and
     // recycled by WindowServer, so never publish even a BGRA direct surface.
     static_assert(Stride==5760 && H==2304 && W==1440);
     uintptr_t cpu=0;
     if(address==addr(0) || address==addr(1))
         cpu=reinterpret_cast<uintptr_t>(slots[address==addr(1)].cpu);
-    __atomic_store_n(&hes_panic_bgra,cpu,__ATOMIC_RELEASE);
+    __atomic_store_n(&hes_panic_bgra,cpu,__ATOMIC_SEQ_CST);
     front=address;
+    if(address==Panel)countDpu(BootReturns);
+    else countDpu(Latches);
 }
 static bool unbind(unsigned n){
     if(front==addr(n))return false;
+#ifdef HES_GUARDED_SCANOUT
+    if(slots[n].leased)return false;
+#endif
     auto table=ptTable(3+n*(kSlotBytes>>21));
     memset(table,0,HalfPages*8);
     cleanRange(reinterpret_cast<uintptr_t>(table),HalfPages*8);
     if(!tlbAll()){
         log3("TLB_FAIL",n,front,frame());
-        gDpu.live=false;
+        disableDpu();
         return false; // quarantine the descriptor until reboot
     }
     if(n==repeatedHalf)repeatedHalf=0;
@@ -387,64 +575,535 @@ static void program(unsigned address,bool half,bool change){
     }
     wr(gDpu.mdss.va,Flush,gDpu.flushMask);
 }
-static bool latched(){
-    // Require a refresh edge AFTER the shadow register flush, not just a posted store.
-    unsigned first=~0u;
-    for(unsigned i=0;i<50;i++){
-        if(rd(gDpu.cb.va,0x58)&kFsrFault)return false;
+#ifdef HES_PANEL_CADENCE
+static Cadence cadence;
+// Assigned once during startup, before the first presenter is published.
+static unsigned cadenceHz=120;
+#ifdef HES_GUARDED_SCANOUT
+static LatchPace hesPace;
+static TimerSlip hesSlip;
+static unsigned paceShort,paceLong,paceDefault;
+#endif
+static uint64_t displayNowNs(){
+    uint64_t ns=0;
+    absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+    return ns;
+}
+#ifdef HES_EDGE_PRESENT
+// An HD224 flip can clear CTL_FLUSH and advance both INTF counters before
+// the timer first sees a clear flush. In that case the renderer can resume.
+// Keep the OLD slot quarantined until the original extra edge has occurred.
+struct Overlap {
+    struct Sample { unsigned ac,a4,stamp; };
+    Sample start{};
+    bool verified=false,armed=false;
+    unsigned held=0,after=0,tries=0,armedCount=0,accepted=0,waits=0,failed=0;
+#ifdef HES_GUARDED_SCANOUT
+    unsigned privateRotations=0,directRotations=0,fullRotations=0;
+#endif
+    uint64_t waitNs=0;
+    bool sample(Sample &s) const {
+        if(!verified || !gDpu.live || monitor || edge.disabled ||
+#ifndef HES_GUARDED_SCANOUT
+           wide ||
+#endif
+           pipeMask!=3 || gDpu.flushMask!=0x20003 || te!=Dsi[0]+0x214 ||
+           counter!=Dsi[0]+0xac)return false;
+        const auto base=gDpu.mdss.va+Dsi[0];
+        if(rd(base,0x2b4)!=refresh::single)return false;
+        s.stamp=rd(base,0x214);
+        s.ac=rd(base,0xac);
+        s.a4=rd(base,0xa4);
+        return s.stamp!=~0u && s.ac!=~0u && s.a4!=~0u &&
+               s.ac==rd(base,0xac) && s.a4==rd(base,0xa4) && s.stamp==rd(base,0x214);
+    }
+    void arm(){
+        ++tries;
+        // Only use observations made AFTER the programming barrier and
+        // before both VIGs have consumed their pending write.
+        armed=false;
+        if(!sample(start))return;
+        const unsigned mask=rd(gDpu.mdss.va,Flush);
+        armed=(mask&pipeMask)==pipeMask && !(mask&~gDpu.flushMask);
+        if(armed)++armedCount;
+    }
+    bool matched(unsigned observed,unsigned protectedSlot=0) const {
+        if(!armed || held!=protectedSlot || observed==~0u || observed-start.ac!=1)return false;
+        // A three-buffer rotation can satisfy two conditions at the same edge.
+        // It must also advance the exact counter that quarantined the old buffer.
+        if(held && start.ac!=after)return false;
+        Sample now{};
+        if(!sample(now) || now.ac!=observed || now.a4-start.a4!=1)return false;
+        const unsigned dt=now.stamp-start.stamp;
+        return timing::matches(dt,cadenceHz);
+    }
+    void report(unsigned ms){
+        char line[96];
+        snprintf(line,sizeof(line),"MARK DPU PIPE %x %x %x %x %x %x %x",
+                 ms,tries,armedCount,accepted,waits,unsigned(waitNs/1000000),failed);
+        hes_record(line);
+#ifdef HES_GUARDED_SCANOUT
+        if(privateRotations || directRotations){
+            snprintf(line,sizeof(line),"MARK DPU ROTATE %x %x %x %x",
+                     ms,privateRotations,directRotations,fullRotations);
+            hes_record(line);
+        }
+#endif
+    }
+};
+static Overlap overlap;
+#endif
+#ifdef HES_GUARDED_SCANOUT
+// A paired edge can confirm a frame before the old slot is reusable.
+// Neither the current front nor the quarantined slot may lose its lease.
+static void releaseUnscanned(){
+    for(unsigned i=2;i<kBorrowEnd;++i){
+        if(!slots[i].leased || front==addr(i) || overlap.held==addr(i))continue;
+        hes_scanout_release(slots[i].lease);
+        slots[i].leased=false;
+    }
+}
+#endif
+static void reportCadence(unsigned n,uint64_t submit){
+    const auto now=displayNowNs();
+    if(!counter || now<submit || !cadence.latch(now,now-submit,cadenceHz))return;
+    // .117 sde_hw_intf_v1_get_status consults both config words and
+    // uses either +0xa4 or +0xac. Preserve both counters for comparison.
+    const auto base=gDpu.mdss.va+Dsi[0];
+    const auto primary=frame(),alternate=rd(base,0xa4);
+    char line[96];
+    snprintf(line,sizeof(line),cadenceHz==165?"MARK DPU CAD165 %x %x %x %x %x %x %x %x %x":
+        "MARK DPU CAD %x %x %x %x %x %x %x %x %x",
+        unsigned(now/1000000),primary,n,cadence.shortTE,cadence.longTE,cadence.otherTE,
+        cadence.slow,unsigned(cadence.waiting/1000000),alternate);
+    hes_record(line);
+#ifdef HES_EDGE_PRESENT
+    overlap.report(unsigned(now/1000000));
+#ifdef HES_GUARDED_SCANOUT
+    if(paceShort || paceLong){
+        snprintf(line,sizeof line,"MARK DPU PACE %x %x %x %x",
+                 unsigned(now/1000000),paceShort,paceDefault,paceLong);
+        hes_record(line);
+        if(hesSlip.samples){
+            snprintf(line,sizeof line,"MARK DPU SLIP %x %x %x %x %x",
+                     unsigned(now/1000000),hesSlip.samples,hesSlip.average,hesSlip.adjusted,hesSlip.stalled);
+            hes_record(line);
+        }
+    }
+#endif
+#endif
+    if(n==1)log3("INTF",rd(base,0x2b4),rd(base,4),rd(base,0x288));
+}
+#endif
+// A sample can be taken synchronously or from the same work loop's timer.
+// Require a real interface edge AFTER the shadow register flush in both cases.
+struct Latch {
+    unsigned first=~0u,samples=0;
+#ifdef HES_GUARDED_SCANOUT
+    unsigned fastPolls=0,edgeRetries=0;
+#endif
+    int poll(){
+        if(rd(gDpu.cb.va,0x58)&kFsrFault)return -1;
+#ifdef HES_PANEL_CADENCE
+        if(te && counter){
+            const auto begin=displayNowNs();
+            const auto stamp=rd(gDpu.mdss.va,te);
+            const auto end=displayNowNs();
+            cadence.observe(stamp,begin,end,cadenceHz);
+#ifdef HES_GUARDED_SCANOUT
+            if(overlap.verified && !edge.disabled && !monitor && gDpu.live)
+                hesPace.observe(stamp,begin,end,cadenceHz);
+            else hesPace={};
+#endif
+        }
+#endif
         if(!(rd(gDpu.mdss.va,Flush)&gDpu.flushMask)){
             const auto f=frame();
             if(first==~0u)first=f;
-            else if(advances(first,f))return true;
+            else if(advances(first,f))return 1;
+        }else{
+            first=~0u;
         }
-        IOSleep(1);
+        unsigned limit=50;
+#ifdef HES_GUARDED_SCANOUT
+        // Short samples must not consume the original timeout budget.
+        // hes_dpu_poll independently enforces 50 ms of elapsed time.
+        limit+=fastPolls;
+#endif
+        return ++samples>=limit?-1:0;
     }
-    return false;
-}
-static bool switchTo(unsigned next,bool half=false){
+    bool wait(){
+        for(;;){
+            const int result=poll();
+            if(result)return result>0;
+            IOSleep(1);
+        }
+    }
+};
+struct Flip {
+    unsigned next=0;
+    bool half=false;
+#ifdef HES_EDGE_PRESENT
+    unsigned protectedSlot=0;
+#endif
+#ifdef HES_TABLET_UI
+    uint64_t press=0,submit=0;
+#endif
+#ifdef HES_PANEL_CADENCE
+    uint64_t issued=0;
+#endif
+    Latch latch{};
+    void begin(unsigned address,bool useHalf){
+        next=address;
+        half=useHalf;
+        if(next!=Panel)countDpu(Programs);
+#ifdef HES_TABLET_UI
+        // Sample only a flip programmed after an accepted press. It may be
+        // unrelated to the requested application response.
+        press=next==Panel?0:__atomic_load_n(&hes_press_tick,__ATOMIC_ACQUIRE);
+        submit=press?mach_absolute_time():0;
+#endif
+#ifdef HES_PANEL_CADENCE
+        issued=displayNowNs();
+#endif
+        program(next,half,half!=wide);
+    }
+    bool finish(bool confirmed);
+};
+#ifdef HES_FAST_PRESENT
+#if !defined(HES_CPU_SCANOUT) || !defined(HES_PANEL_CADENCE)
+#error "Queued presentation requires private CPU slots and cadence timestamps"
+#endif
+static Flip queued;
+#endif
+#ifdef HES_IDLE_REFRESH
+static void resumeScanout();
+#endif
+static bool readyToFlip(){
     if(!gDpu.live)return false;
-
-    auto base=gDpu.mdss.va;
-    bool clean=rd(base,Flush)==0 && !(rd(gDpu.cb.va,0x58)&kFsrFault);
-    if(!clean || !owns(front,wide)){
+#ifdef HES_FAST_PRESENT
+    if(queued.next)return false;
+#endif
+    const auto base=gDpu.mdss.va;
+    if(rd(base,Flush) || (rd(gDpu.cb.va,0x58)&kFsrFault) || !owns(front,wide)){
         log3("LOST",front,rd(base,Flush),rd(gDpu.cb.va,0x58));
-        gDpu.live=false;
+        disableDpu();
         return false;
     }
-    if(next==front)return half==wide;
-    {
-        program(next,half,half!=wide);
-        if(latched() && owns(next,half)){
-            wide=half;
-            publishFront(next);
-            if(next==Panel || next>=addr(2))repeatedHalf=0;
-            if(next!=Panel){
-                ++flips;
-                unsigned kind=half?4:(next>=addr(2)?2:1);
-                if(!(reported&kind) || flips<=4 || !(flips&(flips-1)))
-                    log3(half?"RGBA16":kind==2?"ZERO":"FP16",flips,(next-kSlotBase)/kSlotBytes,frame());
-                reported|=kind;
+#ifdef HES_IDLE_REFRESH
+    resumeScanout();
+#endif
+    return true;
+}
+bool Flip::finish(bool confirmed){
+    const auto base=gDpu.mdss.va;
+    if(confirmed && !rd(base,Flush) && !(rd(gDpu.cb.va,0x58)&kFsrFault) && owns(next,half)){
+        wide=half;
+        publishFront(next);
+#ifdef HES_GUARDED_SCANOUT
+        releaseUnscanned();
+#endif
+#ifdef HES_TABLET_UI
+        if(press && press<=submit && __atomic_compare_exchange_n(&hes_press_tick,&press,
+                uint64_t(0),false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
+            uint64_t queueNs=0,latchNs=0;
+            absolutetime_to_nanoseconds(submit-press,&queueNs);
+            absolutetime_to_nanoseconds(mach_absolute_time()-submit,&latchNs);
+            // Keep long input stalls, startup and a sparse sample of normal
+            // taps. Avoid formatting a log line on every gesture in a scroll.
+            static unsigned taps;
+            if(++taps<=16 || !(taps&7u) || queueNs+latchNs>=50000000ull){
+                char msg[96];
+                snprintf(msg,sizeof(msg),"MARK TAP flip=%u submit_us=%llu latch_us=%llu",
+                        flips+1,(unsigned long long)(queueNs/1000),(unsigned long long)(latchNs/1000));
+                hes_record(msg);
             }
-            return true;
         }
+#endif
+        bool borrowed=next!=Panel && next>=addr(2);
+#ifdef HES_GUARDED_SCANOUT
+        borrowed=borrowed && next<addr(kBorrowEnd);
+#endif
+        if(next==Panel || borrowed)repeatedHalf=0;
+        if(next!=Panel){
+            ++flips;
+#ifdef HES_PANEL_CADENCE
+            reportCadence(flips,issued);
+#endif
+            if(monitor)__atomic_store_n(&latchedFrames,flips,__ATOMIC_RELAXED);
+            unsigned kind=half?4:(borrowed?2:1);
+            if(!(reported&kind) || flips<=4 || !(flips&(flips-1)))
+                log3(half?"RGBA16":kind==2?"ZERO":"FP16",flips,(next-kSlotBase)/kSlotBytes,frame());
+            reported|=kind;
+        }
+        return true;
     }
     log3("REVERT",rd(base,Flush),rd(gDpu.cb.va,0x58),frame());
-    gDpu.live=false;
+    disableDpu();
     // Keep all pages pinned if recovery cannot be confirmed. Never disable
     // translation with a nonidentity slot potentially still being fetched.
     bool restored=false;
     if(owns(next,half) && !(rd(base,Flush)&~gDpu.flushMask)){
         program(Panel,false,half || wide);
-        restored=latched() && owns(Panel);
+        restored=Latch{}.wait() && owns(Panel);
     }
     if(restored){
         bankBack();
         publishFront(Panel);wide=false;
+#ifdef HES_GUARDED_SCANOUT
+        overlap.held=0;
+        releaseUnscanned();
+#endif
     }
     log3("ROLLBACK",restored,rd(base,Flush),frame());
     return false;
 }
+#ifdef HES_EDGE_PRESENT
+// The same serialized work loop calls this before lending out a writable
+// slot. No user buffer, surface reference or swap pointer is retained.
+static bool releasePrevious(){
+    if(!overlap.held)return true;
+    if(front==overlap.held || !gDpu.live)return false;
+    Latch guard{};
+    guard.first=overlap.after;
+    const auto begin=displayNowNs();
+    int result=guard.poll();
+    if(!result){
+        ++overlap.waits;
+        // A long idle or a reset can exceed advances()'s bounded delta.
+        // Reacquire two fresh observations, as for a synchronous switch.
+        if(guard.first!=~0u && frame()!=guard.first)guard.first=~0u;
+        do {
+            const auto now=displayNowNs();
+            if(now<begin || now-begin>=50000000ull)break;
+            IOSleep(1);
+            result=guard.poll();
+        }while(!result);
+        const auto end=displayNowNs();
+        if(end>=begin)overlap.waitNs+=end-begin;
+    }
+    if(result!=1 || rd(gDpu.mdss.va,Flush) ||
+       (rd(gDpu.cb.va,0x58)&kFsrFault) || !owns(front,wide)){
+        ++overlap.failed;
+        overlap.verified=false;
+        log3("HOLD_FAIL",front,overlap.held,frame());
+        // Do not hand a possibly scanned slot to a writer. Use the
+        // existing, ownership-checked rollback and quarantine on failure.
+        Flip previous{};
+        previous.next=front;
+        previous.finish(false);
+        return false;
+    }
+    overlap.held=0;
+#ifdef HES_GUARDED_SCANOUT
+    releaseUnscanned();
+#endif
+    return true;
+}
+#endif
+static bool switchTo(unsigned next,bool half=false){
+    if(!readyToFlip())return false;
+    if(next==front)return half==wide;
+    Flip step{};
+    step.begin(next,half);
+    return step.finish(step.latch.wait());
+}
+#ifdef HES_HD224_120
+#include "HesRates.h"
+#include "hd224.h"
+static unsigned panelHz=60;
+#ifdef HES_INTF_120
+struct HdRefresh {
+    unsigned read(unsigned off){return rd(gDpu.mdss.va,Dsi[0]+off);}
+    unsigned te(){return read(0x214);}
+    unsigned ac(){return read(0xac);}
+    unsigned a4(){return read(0xa4);}
+    unsigned config(){return read(0x2b4);}
+    uint64_t ns(){return displayNowNs();}
+    void delay(){IOSleep(1);}
+    bool owned(){
+        return gDpu.live && front==Panel && !wide && pipeMask==3 && gDpu.flushMask==0x20003 &&
+            counter==Dsi[0]+0xac && !(rd(gDpu.cb.va,0x58)&kFsrFault) &&
+            !rd(gDpu.mdss.va,Flush) && owns(Panel) && read(4)==0x800000 &&
+            read(0x284)==9 && read(0x288)==0x180080;
+    }
+    void set(unsigned n){wr(gDpu.mdss.va,Dsi[0]+0x2b4,n);}
+    void record(const char *name,unsigned a,unsigned b,unsigned c){log3(name,a,b,c);}
+};
+#endif
+#ifdef HES_DFPS
+// Shared only on the serialized display work loop. An unfinished timing
+// packet may own the FIFO across callbacks, including afterLatch().
+static bool timingOwnsPage=false;
+#endif
+struct HdBus {
+    MapWin host{};
+    bool open(){return mapMmio(host,0x09ac0000,4096);}
+    unsigned stamp(){return rd(gDpu.mdss.va,te);}
+    void sleepMs(){IOSleep(1);}
+    void delayUs(unsigned n){IODelay(n);}
+    unsigned read(unsigned reg){return rd(host.va,reg);}
+    void write(unsigned reg,unsigned val){wr(host.va,reg,val);}
+#ifdef HES_DAILY
+    bool runtime=false;
+#endif
+    bool owned(){
+#ifdef HES_DAILY
+#ifdef HES_DFPS
+        if(runtime && timingOwnsPage)return false;
+#endif
+        if(runtime)return gDpu.live && !monitor && !queued.next &&
+            !rd(gDpu.mdss.va,Flush) && !(rd(gDpu.cb.va,0x58)&kFsrFault) && owns(front,wide);
+#endif
+        return owns(Panel) && !rd(gDpu.mdss.va,Flush);
+    }
+    void record(const char *name,unsigned a,unsigned b,unsigned c){log3(name,a,b,c);}
+};
+#ifdef HES_DAILY
+#include "HesDailyIO.inc"
+#ifdef HES_IDLE_REFRESH
+struct DesktopRefresh : HdRefresh {
+    bool owned(){
+        return gDpu.live && front!=Panel && !monitor && !queued.next && !edge.disabled &&
+            overlap.verified && ::te==Dsi[0]+0x214 && counter==Dsi[0]+0xac && pipeMask==3 &&
+            gDpu.flushMask==0x20003 && !rd(gDpu.mdss.va,Flush) &&
+            !(rd(gDpu.cb.va,0x58)&kFsrFault) && owns(front,wide) &&
+            read(4)==0x800000 && read(0x284)==9 && read(0x288)==0x180080;
+    }
+};
+static refresh::Idle idleRefresh{};
+// Only report verified transitions, never each key scan. A GPU job may
+// independently revoke this hint until the display has gone active again.
+static void publishQuiet(bool quiet){
+    static bool announced=false;
+    if(quiet==announced)return;
+    announced=quiet;
+    hes_display_quiet(quiet);
+}
+static void resumeScanout(){
+    publishQuiet(false);
+#ifdef HES_DFPS
+    // Never invoke the divider state machine while DCS owns the rate.
+    idleRefresh.activity=displayNowNs()/1000000ull;
+#else
+    if(!idleRefresh.slow)return;
+#ifdef HES_BLANK_PACE
+    // Overlap::sample already requires single-rate mode. A hidden swap
+    // at the inherited rate must complete through Latch::poll instead.
+    if(idleRefresh.enabled && idleRefresh.blank &&
+       __atomic_load_n(&hes_panel_blanked,__ATOMIC_ACQUIRE))return;
+#endif
+    DesktopRefresh bus{};
+    idleRefresh.wake(bus,displayNowNs()/1000000ull);
+#endif
+}
+#endif
+#ifdef HES_DFPS
+#include "HesDfps.h"
+// Runtime LTPS DFPS on the stock timing-switch sequences. Uses the same
+// strict ownership gate as DesktopRefresh; never writes +0x2b4 or resets a
+// busy DSI host. The stock 60 Hz profile is the quiet rate; high is the
+// startup-confirmed stock rate (60/90/120/165/185/240).
+struct DfpsBus : HdBus {
+    // Borrow the existing daily DSI host on the same serialized workloop.
+    // DesktopRefresh is a different window (MDSS INTF), not DSI.
+    DfpsBus(){host=daily.bus.host;runtime=true;}
+    bool owned(){
+        DesktopRefresh intf{};
+        return daily.started && host.va && !daily.pending.bytes &&
+            (timingOwnsPage || (!daily.retry && !daily.commandFailed &&
+                               !daily.light.dirty && !daily.hasRequest())) &&
+            intf.owned() && intf.config()==refresh::single && !(read(8)&31u);
+    }
+};
+static void dfpsRecord(const char *tag,unsigned a,unsigned b,unsigned c){log3(tag,a,b,c);}
+static void dfpsApply(unsigned hz){
+    __atomic_store_n(&panelHz,hz,__ATOMIC_RELEASE);
+    if(hz==120 || hz==165)cadenceHz=hz;
+}
+static hesdpu::dfps::Runner<DfpsBus,decltype(&dfpsRecord),decltype(&dfpsApply)> dfps{};
+#endif
+#endif
+#endif
 } // namespace
+#ifdef HES_DAILY
+extern "C" unsigned hes_daily_tick(){
+    uint64_t ns=0;
+    absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+    daily.tick(ns/1000000ull);
+#ifdef HES_BLANK_PACE
+    // Touch suppression starts before the DSI command is issued. Require
+    // the completed zero brightness transaction before slowing the desktop.
+    const bool hidden=daily.started && daily.light.dark && daily.light.applied==0 &&
+        !daily.light.dirty && !daily.pending.bytes && !daily.commandFailed &&
+        __atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE);
+    if(__atomic_exchange_n(&hes_panel_blanked,unsigned(hidden),__ATOMIC_ACQ_REL)!=unsigned(hidden))
+        log3("BLANK",unsigned(hidden),flips,unsigned(ns/1000000ull));
+#endif
+#ifdef HES_IDLE_REFRESH
+    const bool busy=!daily.started || flips<64 || queued.next || daily.retry ||
+        daily.light.dirty || daily.commandFailed || daily.pending.bytes || daily.hasRequest();
+#ifndef HES_DFPS
+    DesktopRefresh bus{};
+    idleRefresh.tick(bus,ns/1000000ull,flips,
+        __atomic_load_n(&hes_diag_touch[2],__ATOMIC_RELAXED),
+        __atomic_load_n(&hes_ws_submit_ok,__ATOMIC_RELAXED),
+        busy
+#ifdef HES_BLANK_PACE
+        ,hidden
+#endif
+        );
+    publishQuiet(!busy && idleRefresh.enabled && idleRefresh.slow && !idleRefresh.checking &&
+                 idleRefresh.last==idleRefresh.changed &&
+                 (!idleRefresh.blank || ns/1000000ull-idleRefresh.activity>=idleRefresh.quietMs));
+#else
+    // Reuse the existing input counters and quiet interval, without
+    // polling or writing the legacy +0x2b4 transfer divider.
+    const uint64_t ms=ns/1000000ull;
+    const unsigned inputs=__atomic_load_n(&hes_diag_touch[2],__ATOMIC_RELAXED);
+    const unsigned ws=__atomic_load_n(&hes_ws_submit_ok,__ATOMIC_RELAXED);
+    auto &idle=idleRefresh;
+    if(!idle.activity || ms<idle.activity || busy || flips!=idle.serial ||
+       inputs!=idle.touch || ws!=idle.submits)idle.activity=ms;
+    idle.touch=inputs;idle.serial=flips;idle.submits=ws;
+    const bool quiet=idle.enabled && !busy && (hidden || ms-idle.activity>=idle.quietMs);
+    DfpsBus link{};
+    if(idle.enabled && daily.started && link.host.va && te==Dsi[0]+0x214){
+        dfps.tick(link,ms,quiet || daily.light.dark,dfpsRecord,dfpsApply);
+        timingOwnsPage=dfps.ownsPage();
+    }
+    publishQuiet(quiet && !dfps.busy() && dfps.current==60 && ms-idle.activity>=idle.quietMs);
+    // Sample faster than TE only during confirmation. Key repeat has
+    // its own deadline and the normal timer remains unchanged at idle.
+    if(dfps.writing || daily.urgent())return 1;
+    if(dfps.busy())return 2;
+#endif
+#endif
+    return daily.delay();
+}
+extern "C" void hes_daily_stop(){
+#ifdef HES_BLANK_PACE
+    __atomic_store_n(&hes_panel_blanked,0u,__ATOMIC_RELEASE);
+#endif
+#ifdef HES_IDLE_REFRESH
+    resumeScanout();
+#endif
+#ifdef HES_DFPS
+    DfpsBus link{};
+    dfps.stop(link,dfpsRecord);
+    timingOwnsPage=dfps.ownsPage();
+#endif
+    daily.stop();
+}
+#endif
+#ifdef HES_HD224_120
+extern "C" unsigned hes_hd224_rate(){return __atomic_load_n(&panelHz,__ATOMIC_ACQUIRE);}
+#endif
+#ifdef HES_DFPS
+extern "C" unsigned hes_dfps_rate(){return hes_hd224_rate();}
+extern "C" unsigned hes_dfps_busy(){return dfps.busy()?1u:0u;}
+extern "C" unsigned hes_dfps_changes(){return dfps.changes;}
+#endif
 extern "C" void hes_dpu_start(uint64_t pa,unsigned w,unsigned h,unsigned stride){
     unsigned enabled=0;
     if(gDpu.tried || pa!=Panel || w!=W || h!=H || stride!=Stride ||
@@ -452,16 +1111,95 @@ extern "C" void hes_dpu_start(uint64_t pa,unsigned w,unsigned h,unsigned stride)
     gDpu.tried=true;
     allowHalf=enabled==3;
     const bool valid=probe();
-    if(valid && (enabled==2 || enabled==3))gDpu.live=setup();
+    if(valid && (enabled==2 || enabled==3))__atomic_store_n(&gDpu.live,setup(),__ATOMIC_RELEASE);
+#ifdef HES_HD224_120
+    if(gDpu.live && te && counter && owns(Panel)){
+        HdBus bus{};
+#ifdef HES_HD224_165
+        HdRefresh initial{};
+        const bool highReady=enabled==3 && te==Dsi[0]+0x214 && initial.owned() &&
+                             initial.config()==refresh::inherited;
+        unsigned selected=highReady?hd224::selectHigh(bus):hd224::select(bus);
+#else
+        const unsigned selected=hd224::select(bus);
+#endif
+#ifdef HES_INTF_120
+        if(timing::active(selected) && te==Dsi[0]+0x214 && enabled==3){
+            HdRefresh intf{};
+            auto result=refresh::probe(intf,selected);
+#ifdef HES_HD224_165
+            if(selected==165 && result!=refresh::Confirmed){
+                // Never publish the high mode without both advancing pipes.
+                // On ambiguous ownership fall back to the guarded presenter
+                // without sending more commands to a possibly foreign host.
+                const bool restore=refresh::matches(intf,refresh::inherited) && bus.owned();
+                log3("HIGHBACK",result,restore,selected);
+                selected=restore?hd224::backTo120(bus):60;
+                result=selected==120?refresh::probe(intf,120):refresh::Skipped;
+            }
+#endif
+            if(timing::active(selected))cadenceHz=selected;
+#ifdef HES_EDGE_PRESENT
+            overlap.verified=result==refresh::Confirmed;
+#ifdef HES_IDLE_REFRESH
+            idleRefresh.hz=cadenceHz;
+            idleRefresh.enabled=overlap.verified;
+#endif
+#endif
+            log3("AUTORESULT",result,intf.owned()?intf.config():~0u,selected);
+        }
+#endif
+        __atomic_store_n(&panelHz,selected,__ATOMIC_RELEASE);
+#ifdef HES_DFPS
+        dfps.enable(selected);
+#endif
+        if(bus.host.map)bus.host.map->release();
+        log3("RATE",selected,0,0);
+    }
+#endif
+    unsigned diag=0;
+    if(gDpu.live && PE_parse_boot_argn("hes-heart",&diag,sizeof diag) && diag==1){
+        thread_t worker=nullptr;
+        if(kernel_thread_start(progressWorker,nullptr,&worker)==KERN_SUCCESS){
+            thread_deallocate(worker);
+            monitor=true;
+#ifdef HES_PANEL
+            thread_t rank=nullptr;
+            if(kernel_thread_start(rankWorker,nullptr,&rank)==KERN_SUCCESS)thread_deallocate(rank);
+#endif
+        }
+        log3("HEART",monitor,0,0);
+    }
     log3("HALF",allowHalf && gDpu.live,HalfFormat,HalfUnpack);
     log3("START",enabled,valid,gDpu.live);
 }
+// Called only as the legacy client timer transitions from stopped to
+// armed on the display workloop. Leave non-165 and fallback paths alone.
+extern "C" void hes_dpu_arm_sync(uint64_t now,uint64_t interval){
+#if defined(HES_PANEL_CADENCE) && defined(HES_HD224_165)
+    if(!interval || cadenceHz!=165 || !gDpu.live || monitor || edge.disabled ||
+#ifdef HES_DFPS
+       hes_hd224_rate()!=165 ||
+#endif
+       te!=Dsi[0]+0x214 || !counter || !edge.cold(now,interval))return;
+    edge.prime(rd(gDpu.mdss.va,te),now,interval);
+#else
+    (void)now;(void)interval;
+#endif
+}
 // 0 = software timer, 1 = poll again, 2 = send one notification.
 extern "C" unsigned hes_dpu_sync(uint64_t now,uint64_t interval){
-    if((!counter && !te) || edge.disabled)return 0;
+    countDpu(SyncCalls);
+#ifdef HES_DFPS
+    // Stock DFPS switched the physical panel below the startup cadence:
+    // the hardware TE-edge prediction is no longer valid until restored.
+    if(dfps.busy() || hes_hd224_rate()!=cadenceHz){countDpu(Software);return 0;}
+#endif
+    if((!counter && !te) || edge.disabled){countDpu(Software);return 0;}
     const unsigned current=te?rd(gDpu.mdss.va,te):frame();
     if(!edge.poll(current,now,interval,te!=0))return 1;
     if(edge.disabled){
+        countDpu(Software);
         if(te && counter){
             log3("TE_FAIL",te,counter,current);
             te=0;edge={};
@@ -472,9 +1210,128 @@ extern "C" unsigned hes_dpu_sync(uint64_t now,uint64_t interval){
     }
     static unsigned n;
     if(++n<=2 || !(n&1023))log3("VSYNC",n,te?1:2,current);
+    countDpu(Edges);
     return 2;
 }
+#ifdef HES_FAST_PRESENT
+// One outstanding transfer per serialized presenter. Only pixels in our own
+// pinned CPU buffers may cross a timer boundary. The previous front and the
+// in-flight slot stay unwritable until the same completion checks as switchTo.
+extern "C" bool hes_dpu_submit(uint32_t *pixels){
+#ifdef HES_EDGE_PRESENT
+    if(overlap.held)return false;
+#endif
+    if(!gDpu.live || queued.next || monitor || wide || flips<2 ||
+       (front!=addr(0) && front!=addr(1)) || attempt>1 || !pixels ||
+       pixels!=slots[attempt].cpu || !slots[attempt].prepared || front==addr(attempt))
+        return false;
+    cleanRange(reinterpret_cast<uintptr_t>(pixels),Bytes);
+    if(!readyToFlip())return false;
+    queued.begin(addr(attempt),false);
+#ifdef HES_EDGE_PRESENT
+    overlap.arm();
+#endif
+    return true;
+}
+// 0 = pending, 1 = confirmed, -1 = no pending transfer or failed.
+// Cancellation and timer failure synchronously settle the same operation.
+#ifdef HES_GUARDED_SCANOUT
+extern "C" unsigned hes_dpu_poll_us(){
+    if(!queued.next || !overlap.verified || !overlap.armed || edge.disabled ||
+       monitor || !gDpu.live || !te || !counter)return 1000;
+    auto &latch=queued.latch;
+    const auto now=displayNowNs();
+    if(now<queued.issued || now-queued.issued>=2*timing::period(cadenceHz)-166666ull)return 1000;
+    // A recent TE with a lagging frame counter must not add a long sleep.
+    const bool waiting=(latch.first==~0u || latch.first==overlap.start.ac) &&
+                       hesPace.stamp==overlap.start.stamp;
+    // TE can precede CTL deassertion or one of the two INTF counters.
+    // A new stamp makes the predicted age small again. Do not interpret
+    // that as permission to sleep for a millisecond on this same flip.
+    // Share the six short callbacks with the pre-TE bracket. Only the
+    // regular poll may confirm, rotate or release the old front.
+    const unsigned credits=latch.fastPolls<6?6-latch.fastPolls:0;
+    unsigned us;
+    if(credits && latch.edgeRetries<2 &&
+       hesPace.justAdvanced(overlap.start.stamp,queued.issued,now,cadenceHz)){
+        ++latch.edgeRetries;
+        us=180;
+    }else us=hesPace.delay(now,waiting,credits,cadenceHz);
+    if(cadenceHz==165)
+        us=hesSlip.arm(now,us,waiting && credits && hesPace.hi);
+    if(us<1000){++latch.fastPolls;++paceShort;}
+    else if(us>1000)++paceLong;
+    else ++paceDefault;
+    return us;
+}
+#endif
+extern "C" int hes_dpu_poll(bool drain){
+    if(!queued.next)return -1;
+#ifdef HES_EDGE_PRESENT
+    bool paired=false;
+#endif
+#ifdef HES_GUARDED_SCANOUT
+    if(drain)hesSlip.expected=0;
+    else if(hesSlip.expected)hesSlip.observe(displayNowNs());
+#endif
+    int status=queued.latch.poll();
+    if(!status){
+        const auto now=displayNowNs();
+        if(now<queued.issued || now-queued.issued>=50000000ull)status=-1;
+        else if(!drain){
+#ifdef HES_EDGE_PRESENT
+            // Never use a bare TE, timer expiry or a register write as a
+            // completion. finish() still checks CTL, SMMU and both pipes.
+            if(now-queued.issued<2*timing::period(cadenceHz)+1 && overlap.matched(queued.latch.first,queued.protectedSlot)){
+                paired=true;
+                overlap.held=front;
+                overlap.after=queued.latch.first;
+                ++overlap.accepted;
+                status=1;
+            }
+#endif
+            if(!status)return 0;
+        }
+        else status=queued.latch.wait()?1:-1;
+    }
+    const bool ok=queued.finish(status>0);
+#ifdef HES_EDGE_PRESENT
+#ifdef HES_GUARDED_SCANOUT
+    if(ok && queued.protectedSlot){
+        if(queued.next>=addr(2) && queued.next<addr(kBorrowEnd))++overlap.directRotations;
+        else ++overlap.privateRotations;
+        if(!paired)++overlap.fullRotations;
+    }
+#endif
+    // A full post-flush latch also covers the earlier edge. On failure
+    // finish() alone can release the hold, after a confirmed rollback.
+    if(ok && !paired && queued.protectedSlot && overlap.held==queued.protectedSlot){
+        overlap.held=0;
+#ifdef HES_GUARDED_SCANOUT
+        releaseUnscanned();
+#endif
+    }
+    if(!ok && (paired || queued.protectedSlot)){
+        if(paired)--overlap.accepted;
+        ++overlap.failed;
+        overlap.verified=false;
+    }
+#endif
+    queued={};
+#ifdef HES_DAILY
+    // A deferred brightness command is independent of GPU wake votes.
+    if(ok && !drain && daily.retry)daily.afterLatch(displayNowNs()/1000000ull);
+#endif
+    return ok?1:-1;
+}
+#endif
 extern "C" void hes_dpu_boot(){
+#ifdef HES_FAST_PRESENT
+    if(queued.next)hes_dpu_poll(true);
+#endif
+#ifdef HES_EDGE_PRESENT
+    if(!releasePrevious())return;
+#endif
     if(gDpu.live && front!=Panel)switchTo(Panel);
 }
 // Called by the same serialized presenter just after a successful latch.
@@ -482,7 +1339,15 @@ extern "C" unsigned hes_dpu_front(){
     if(!gDpu.live || front==Panel)return kSlots;
     return (front-kSlotBase)/kSlotBytes;
 }
+#ifdef HES_GUARDED_SCANOUT
+#include "HesGuardedDpu.inc"
+#endif
 static bool directSurface(OSObject *surface,IOMemoryDescriptor *memory,bool half){
+#ifdef HES_CPU_SCANOUT
+    // Same alternating CPU slots as the panel build, without a painter.
+    return false;
+#endif
+    if(monitor)return false; // keep the scanout on CPU-owned slots
     if(half && !allowHalf)return false;
     if(!gDpu.live || !surface || !memory || !gpuDone())return false;
     for(unsigned i=2;i<4;i++)if(slots[i].memory==memory){
@@ -520,26 +1385,53 @@ extern "C" uint32_t *hes_dpu_target(){
     // unrelated ring must not force a flip back to the stale boot image.
     // The caller waits for source writes separately before reading pixels.
     if(!gDpu.live)return nullptr;
+#ifdef HES_FAST_PRESENT
+    if(queued.next)return nullptr;
+#endif
+#ifdef HES_EDGE_PRESENT
+    if(!releasePrevious())return nullptr;
+#endif
     attempt=front==addr(0)?1:0;
     Slot &s=slots[attempt];
+    if(s.memory && !s.cpu)return nullptr; // Never expose a GPU-private slot.
     if(!s.cpu){
         auto buffer=IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,kIODirectionInOut,Bytes,4096);
         s.memory=buffer;
         if(!buffer || !(s.cpu=static_cast<uint32_t *>(buffer->getBytesNoCopy())) || !bind(attempt)){
             log3("MAP_FAIL",attempt,0,0);
-            unbind(attempt);hes_dpu_boot();gDpu.live=false;return nullptr;
+            unbind(attempt);hes_dpu_boot();disableDpu();return nullptr;
         }
     }
+    if(monitor && __atomic_load_n(&painting,__ATOMIC_SEQ_CST)==uintptr_t(s.cpu))return nullptr;
     return s.cpu;
 }
 extern "C" bool hes_dpu_commit(uint32_t *pixels){
+#ifdef HES_EDGE_PRESENT
+    if(overlap.held)return false;
+#endif
     if(!pixels || pixels!=slots[attempt].cpu || front==addr(attempt))return false;
+#ifdef HES_FAST_PRESENT
+    if(queued.next)return false;
+#endif
     const bool leavingHalf=wide;
+#ifdef HES_GUARDED_SCANOUT
+    // switchTo releases the previous slot on success. Remember whether it
+    // had an exclusive producer lease while that information is still live.
+    const unsigned previous=hes_dpu_front();
+    const bool borrowed=leavingHalf && previous>=2 && previous<kSlots && slots[previous].leased;
+#endif
+    if(monitor)drawProgress(pixels);
     cleanRange(reinterpret_cast<uintptr_t>(pixels),Bytes);
     if(!switchTo(addr(attempt)))return false;
     // Repeatedly changing the split pipes' pitch and unpack mode on adjacent
     // flips can expose partial frames. Keep native BGRA flips available.
     if(leavingHalf && allowHalf){
+#ifdef HES_GUARDED_SCANOUT
+        if(borrowed && !repeatedHalf){
+            guardCounters.returned(flips);
+            return true;
+        }
+#endif
         static bool seen;
         static unsigned last;
         if(repeatedHalf || (seen && unsigned(flips-last)<=8)){
@@ -551,3 +1443,7 @@ extern "C" bool hes_dpu_commit(uint32_t *pixels){
     }
     return true;
 }
+
+#ifdef HES_DP
+#include "../dp/HesScanout.inc"
+#endif

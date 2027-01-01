@@ -1,0 +1,25 @@
+--- a/osfmk/vm/vm_pageout.c
++++ b/osfmk/vm/vm_pageout.c
+@@ -4430,6 +4430,22 @@ vm_page_free_reserve(
+ 
+ 	vm_page_throttle_limit = vm_page_free_target - (vm_page_free_target / 2);
++#if XNU_TARGET_OS_OSX && defined(HES_HIGH_RAM)
++	/*
++	 * On the 4K tablet, app startup has consumed the 62.5 MiB free
++	 * target in less than one VM sample. Let pageout start earlier
++	 * using the desktop 1% / 1.25% curves, capped at 128 / 160 MiB.
++	 * Only change the two soft watermarks. Preserve the original
++	 * fault throttle threshold above and the privileged reserve.
++	 */
++	const int pages_per_mib = (1 << 20) >> PAGE_SHIFT;
++	if (PAGE_SHIFT == 12 && free_after_reserve >= 8192 * pages_per_mib) {
++		const unsigned int start = vm_page_free_reserved + VM_PAGE_FREE_MIN(free_after_reserve);
++		const unsigned int goal = vm_page_free_reserved + VM_PAGE_FREE_TARGET(free_after_reserve);
++		vm_page_free_min = MAX(vm_page_free_min, MIN(start, 128u * pages_per_mib));
++		vm_page_free_target = MAX(vm_page_free_target, MIN(goal, 160u * pages_per_mib));
++	}
++#endif
+ }
+ 
+ /*
+  *	vm_pageout is the high level pageout daemon.

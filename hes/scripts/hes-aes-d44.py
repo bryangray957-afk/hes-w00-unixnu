@@ -1,5 +1,5 @@
 from pathlib import Path
-import json,subprocess
+import json,os,subprocess
 root=Path(__file__).resolve().parents[2]
 tree=next((root/'upstream/out/hes').glob('*/*/tree'))
 work=root/'private/d44-work'
@@ -31,7 +31,13 @@ obj=work/'NativeAES.o'
 names=[n for n in subprocess.check_output(['nm','-u',obj],text=True).split() if n.startswith('__ZN16IOAESAccelerator')]
 assert len(names)==11 and all(n in exports for n in names)
 data=obj.read_bytes()
-asm=[]
+# A larger native kernel may need split read-only data. Put the link
+# placeholders in a distinct code section to retain branch relocations. Keep __TEXT_EXEC
+# executable and relocate only constants. The resolver verifies all 11 imports.
+code_section='.section __TEXT_EXEC,__hes_aes,regular,pure_instructions' if os.getenv('HES_DAILY')=='1' else '.section __TEXT,__hes_aes,regular,pure_instructions'
+# A section-end reference can equal the address of the following section.
+# Keep every placeholder disjoint from that one-past symbol.
+asm=[code_section,'.p2align 2','brk #0'] if os.getenv('HES_DAILY')=='1' else []
 for n in names:
  alias=n.replace('IOAES','HSAES')
  assert data.count(n.encode()+b'\0')==1
@@ -39,7 +45,7 @@ for n in names:
  if 'gMetaClass' in n:
   asm+=['.data','.p2align 14',f'.space {exports[n]%16384}',f'.globl {alias}',alias+':','.quad 0']
  else:
-  asm+=['.section __TEXT,__hes_aes,regular,pure_instructions','.p2align 2',f'.globl {alias}',alias+':','brk #0']
+  asm+=[code_section,'.p2align 2',f'.globl {alias}',alias+':','brk #0']
 (work/'imports.S').write_text('\n'.join(asm)+'\n')
 (work/'hes-aes.o').write_bytes(data)
 subprocess.run([cmd[0],next(a for a in cmd if a.startswith('--target=')),'-c',work/'imports.S','-o',work/'imports.o'],check=True)

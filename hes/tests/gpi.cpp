@@ -2,6 +2,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 using namespace hes;
 using S=GpiSpi;
 static void context(){
@@ -219,6 +220,17 @@ struct Sim {
     static bool wait(unsigned n){return n<4;}
 };
 int main(){
+    static_assert(!S::wireUs(40,10000000) && !S::wireUs(1599,9600000));
+    static_assert(!S::wireUs(3318,0) && !S::wireUs(3318,10000001));
+    static_assert(!S::wireUs(S::maxBytes+1,10000000));
+    static_assert(S::wireUs(0xcee + 8,10000000)==2654);
+    static_assert(S::wireUs(4508,10000000)==3606 && S::wireUs(4508,9600000)==3756);
+    for(unsigned rate:{5000000u,9600000u,10000000u})
+        for(unsigned len=1600;len<=S::maxBytes;++len){
+            const auto t=S::wireUs(len,rate);
+            assert(uint64_t(t)*rate<=uint64_t(len)*8000000);
+            assert(uint64_t(t+1)*rate>uint64_t(len)*8000000);
+        }
     context();
     routes();selection();
     S engine;

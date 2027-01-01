@@ -1,0 +1,373 @@
+HES A840 adaptation of UniXNU-baldur R164 / R169 for NativeMetal.
+
+Copyright (c) 2026, UniXNU contributors. All rights reserved.
+
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+Subject to the terms and conditions of this license, each copyright holder
+and contributor hereby grants to those receiving rights under this license
+a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+(except for failure to satisfy the conditions of this license) patent
+license to make, have made, use, offer to sell, sell, import, and otherwise
+transfer this software, where such license applies only to those patent
+claims, already acquired or hereafter acquired, licensable by such copyright
+holder or contributor that are necessarily infringed by:
+
+(a) their Contribution(s) (the licensed copyrights of copyright holders and
+    non-copyrightable additions of contributors, in source or binary form)
+    alone; or
+
+(b) combination of their Contribution(s) with the work of authorship to
+    which such Contribution(s) was added by such copyright holder or
+    contributor, if, at the time the Contribution is added, such addition
+    causes such combination to be necessarily infringed. The patent license
+    shall not apply to any other combinations which include the
+    Contribution.
+
+Except as expressly stated above, no rights or licenses from any copyright
+holder or contributor is granted under this license, whether expressly, by
+implication, estoppel or otherwise.
+
+DISCLAIMER
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -3273,6 +3273,7 @@
+     __weak id _deviceWrapper;
+     NmV2Device *_dev;
+     NmV2DeviceInfo _devInfo;
++    std::atomic<uint64_t> _hesLastGLFence; // published by GL queues only
+     uint64_t _registryID;
+     dispatch_queue_t _completionQueue;
+     // Runs the `_completionQueue` work instead when nm_v2_use_realtime_executors() (WindowServer).
+@@ -9517,6 +9518,21 @@
+ - (int)signalSharedEvent:(id)sharedEvent value:(uint64_t)value operation:(uint64_t)operation {
+     (void)operation;
+     if (sharedEvent && [sharedEvent respondsToSelector:@selector(setSignaledValue:)]) {
++        // R169. An event cannot announce a drawable before its GL work
++        // completes. Never wait with the drawable lock held or in WindowServer.
++        if (_st && _st->_dev && _st->_devInfo.chip_id == NM_ADRENO840_CHIP_ID &&
++            !nm_v2_is_window_server_proc()) {
++            static const bool sync = [] {
++                const char *v = getenv("NM_A840_GL_EVENT_SYNC");
++                return !v || v[0] != '0';
++            }();
++            const uint64_t fence = _st->_hesLastGLFence.load(std::memory_order_acquire);
++            if (sync && fence) {
++                const int32_t rc = nm_v2_wait_fence(_st->_dev, fence, 50000000ULL);
++                if (rc != NM_V2_OK)
++                    return rc == NM_V2_ERR_TIMEOUT ? (int)kIOReturnNotReady : (int)kIOReturnError;
++            }
++        }
+         [(id<MTLSharedEvent>)sharedEvent setSignaledValue:value];
+     }
+     return 0;
+@@ -11767,6 +11783,10 @@
+     pid_t _responsiblePid;
+     int _backgroundTrackingPID;
+     BOOL _isOpenGLQueue;
++    // The submit worker owns this ring. The global device fence is
++    // published separately because multiple GL queues may submit.
++    uint64_t _hesGLFences[2];
++    unsigned _hesGLNext;
+     BOOL _openGLModeEnabled;
+     BOOL _profilingEnabled;
+     BOOL _statEnabled;
+@@ -25869,6 +25889,42 @@
+         return (now < sharedWaitDeadlineNs) ? (sharedWaitDeadlineNs - now) : 1ULL;
+     };
+ 
++    // R169. Pace only A840 application GL, before acquiring any shadow
++    // reservations or direct leases. A late fence is a pacing miss, not a
++    // device fault. The two-entry ring is shared by segment and tail commits.
++    NMV2CommandQueue *glQueue = _queue;
++    const bool gl = glQueue && (glQueue->_isOpenGLQueue || glQueue->_openGLModeEnabled) &&
++        st && st->_dev && st->_devInfo.chip_id == NM_ADRENO840_CHIP_ID &&
++        !nm_v2_is_window_server_proc();
++    auto admitGL = [&]() -> bool {
++        if (!gl) return true;
++        static const bool pace = [] {
++            const char *v = getenv("NM_A840_GL_DEPTH2");
++            return !v || v[0] != '0';
++        }();
++        const uint64_t old = glQueue->_hesGLFences[glQueue->_hesGLNext];
++        if (!pace || !old) return true;
++        const int32_t rc = nm_v2_wait_fence(st->_dev, old,
++            std::min<uint64_t>(remainingWaitNs(), 16000000ULL));
++        if (rc == NM_V2_OK || rc == NM_V2_ERR_TIMEOUT) return true;
++        glQueue->_hesGLFences[0] = glQueue->_hesGLFences[1] = 0;
++        commitRc = rc;
++        hasExistingError = YES;
++        NMV2_LOCK(self) {
++            if (!_error) _error = nm_make_error(rc, @"GL pacing fence failed");
++        }
++        return false;
++    };
++    auto noteGL = [&](uint64_t fence) {
++        if (!gl || !fence) return;
++        glQueue->_hesGLFences[glQueue->_hesGLNext] = fence;
++        glQueue->_hesGLNext ^= 1u;
++        auto& latest = st->_hesLastGLFence;
++        uint64_t prev = latest.load(std::memory_order_relaxed);
++        while (prev < fence && !latest.compare_exchange_weak(prev, fence,
++            std::memory_order_release, std::memory_order_relaxed)) {}
++    };
++
+     // D2-P0.3 / D2-P0.4 / #510: Execute any earlier ordered segments (split GPU batches, mid-CB
+     // event waits, and deferred CPU blit fallbacks) strictly in program order BEFORE committing tail.
+     if (!hasExistingError && segs.count > 0) {
+@@ -25882,6 +25938,7 @@
+             for (NSUInteger segIdx = 0; segIdx < segs.count; ++segIdx) {
+                 NMV2CmdSegment *seg = segs[segIdx];
+                 if (seg->_kind == kNMV2SegGpuBatch && seg->_batch) {
++                    if (!admitGL()) break;
+                     NSArray<NMV2ShadowSyncEntry *> *mergedSegSyncs = nil;
+                     uint64_t segLeaseId = 0ULL;
+                     BOOL segResHeld = NO;
+@@ -25938,6 +25995,7 @@
+                                                                   batch:seg->_batch
+                                                                outFence:&segFence
+                                                              outFaulted:&segPreFault];
++                    if (!segPreFault && crc == NM_V2_OK) noteGL(segFence);
+                     if (segPreFault) {
+                         if (segLeaseId != 0ULL) [st _endInFlightDirectLease:segLeaseId fenceRetired:YES];
+                         if (segResHeld) [st _releaseShadowReservationsForEntries:mergedSegSyncs];
+@@ -26125,6 +26183,7 @@
+         }
+     }
+ 
++    if (!hasExistingError && _batch) (void)admitGL();
+     if (!hasExistingError && st && st->_dev && _batch &&
+         (tailExplicitShadowSyncs.count > 0 || !tailDirectAccesses.empty())) {
+         BOOL faulted = NO;
+@@ -26255,6 +26314,7 @@
+                                              batch:_batch
+                                           outFence:&submittedFence
+                                         outFaulted:&tailPreFault];
++        if (!tailPreFault && commitRc == NM_V2_OK) noteGL(submittedFence);
+         if (tailPreFault) {
+             if (tailDirectLeaseId != 0ULL) {
+                 [st _endInFlightDirectLease:tailDirectLeaseId fenceRetired:YES];
+diff --git a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+--- a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
++++ b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+@@ -2143,6 +2143,77 @@
+ // unaligned deferred CPU path, including a sub-rect texture copy) move whole blocks. Regions whose size is
+ // not whole blocks (Photos' aspect-fit sprites) cover the blocks they touch, as on an Apple GPU
+ // (scripts/nm-ca-harness/bc_partial_region.js in the workspace repo).
++static void get_ivar_bytes(id, const char *, void *, size_t);
++extern "C" int32_t nm_v2_host_test_copy_last_frozen_batch(NmV2Device *, uint8_t *, size_t, size_t *, uint64_t *);
++
++// Host-mock submits NOP IBs. Execute the frozen BC7 copy records against
++// the four fixture mappings. Accept neither external addresses nor other
++// opcodes. The existing pixel comparisons also validate the offsets.
++static void hes_replay_bc7(id src, id t0, id t1, id dst) {
++    Ivar iv = class_getInstanceVariable(object_getClass(t0), "_backendBox");
++    assert(iv);
++    NmV2Device *raw = nullptr;
++    get_ivar_bytes(object_getIvar(t0, iv), "_dev", &raw, sizeof(raw));
++    std::vector<uint8_t> data(262144);
++    size_t len = 0;
++    uint64_t gen = 0;
++    assert(raw && nm_v2_host_test_copy_last_frozen_batch(raw, data.data(), data.size(), &len, &gen) == NM_V2_OK);
++    assert(len >= sizeof(NmCommandBatchHeader) && len <= data.size());
++    const auto *hdr = reinterpret_cast<const NmCommandBatchHeader *>(data.data());
++    assert(hdr->commands_offset <= len &&
++           hdr->command_count <= (len - hdr->commands_offset) / sizeof(NmCommandRecord));
++    const auto *cmd = reinterpret_cast<const NmCommandRecord *>(data.data() + hdr->commands_offset);
++    NmV2ResourceInfo res[4]{};
++    size_t ix = 0;
++    for (id obj in @[src, t0, t1, dst]) {
++        get_ivar_bytes(obj, "_res", &res[ix], sizeof(res[0]));
++        assert(res[ix].cpu_ptr && res[ix].gpu_va && res[ix].size_bytes);
++        ++ix;
++    }
++    auto resolve = [&](uint64_t va, size_t n, bool write) -> uint8_t * {
++        assert(va && n && n <= 512);
++        for (size_t i = 0; i < 4; ++i) {
++            const auto& r = res[i];
++            if (va < r.gpu_va || va - r.gpu_va >= r.size_bytes) continue;
++            const uint64_t offset = va - r.gpu_va;
++            assert(offset <= r.size_bytes && n <= r.size_bytes - offset);
++            assert(write ? i > 0 : i < 3);
++            return reinterpret_cast<uint8_t *>(r.cpu_ptr) + offset;
++        }
++        assert(false);
++        return nullptr;
++    };
++    unsigned copied = 0;
++    for (uint32_t i = 0; i < hdr->command_count; ++i) {
++        const auto& c = cmd[i];
++        if (c.opcode == NM_CMD_BARRIER) continue;
++        if (c.opcode == NM_CMD_BLIT_COPY_BUFFER) {
++            const size_t n = c.inline_args[2];
++            memcpy(resolve(c.inline_args[1], n, true), resolve(c.inline_args[0], n, false), n);
++        } else {
++            const bool upload = c.opcode == NM_CMD_BLIT_COPY_BUFFER_TO_TEXTURE;
++            assert(upload || c.opcode == NM_CMD_BLIT_COPY_TEXTURE_TO_BUFFER);
++            NmBufferTextureCopyPayload cp{};
++            const size_t pos = size_t(hdr->payload_offset) + c.payload_offset;
++            assert(c.payload_bytes >= sizeof(cp) && pos <= len && sizeof(cp) <= len - pos);
++            memcpy(&cp, data.data() + pos, sizeof(cp));
++            assert(cp.pixel_format == NM_FMT_BC7_RGBA_UNORM && cp.tex_layout == NM_LAYOUT_LINEAR);
++            assert(!(cp.origin_x & 3) && !(cp.origin_y & 3));
++            assert(cp.copy_width > 0 && cp.copy_width <= 32 && cp.copy_height > 0 && cp.copy_height <= 16);
++            const uint32_t row = ((cp.copy_width + 3) / 4) * 16;
++            for (uint32_t y = 0; y < (cp.copy_height + 3) / 4; ++y) {
++                auto *buf = resolve(cp.buf_va + y * cp.buf_bytes_per_row, row, !upload);
++                auto *tex = resolve(cp.tex_va + (cp.origin_y / 4 + y) * cp.tex_bytes_per_row +
++                                    (cp.origin_x / 4) * 16, row, upload);
++                memcpy(upload ? tex : buf, upload ? buf : tex, row);
++            }
++        }
++        ++copied;
++    }
++    assert(copied >= 3);
++}
++
++
+ static void test_bc1_to_bc7_textures_uploads_and_blits(id<MTLDevice> dev) {
+     assert([dev supportsBCTextureCompression]);
+     const MTLPixelFormat allBc[14] = {
+@@ -2250,7 +2321,7 @@
+         assert(cb.status == MTLCommandBufferStatusCompleted && cb.error == nil);
+     }
+     {
+-        // Offset 1: deferred CPU copies in block rows, plus a block-aligned sub-rect texture copy.
++        // Offset 1 exercises unaligned GPU block rows and a block-aligned sub-rectangle.
+         id<MTLBuffer> up = [dev newBufferWithLength:1 + 512 options:MTLResourceStorageModeShared];
+         id<MTLBuffer> down = [dev newBufferWithLength:1 + 512 options:MTLResourceStorageModeShared];
+         uint8_t *upPtr = (uint8_t *)up.contents + 1;
+@@ -2271,6 +2342,7 @@
+         [cb commit];
+         [cb waitUntilCompleted];
+         assert(cb.status == MTLCommandBufferStatusCompleted && cb.error == nil);
++        hes_replay_bc7(up, tA, tB, down);
+         assert(memcmp((uint8_t *)down.contents + 1, upPtr, 512) == 0);
+         // tB blocks at (2,1)..(5,2) hold tA blocks (1,1)..(4,2).
+         uint8_t sub[64 * 2] = {};
+@@ -2280,9 +2352,7 @@
+     }
+ 
+     // Blits whose size is not whole blocks: 10x6 at (8, 4) covers blocks (2,1)..(4,2), 3x2 blocks of 16 B.
+-    // Offset 0 with 64-byte rows takes the GPU path: host runs encode but do not execute PM4, so only its
+-    // acceptance is checked here (it used to fail the command buffer); its data is checked on the tablet.
+-    // Offset 1 takes the deferred CPU path, whose data is checked here.
++    // Replay the aligned and byte-offset commands issued to the mock GPU.
+     for (NSUInteger off : {(NSUInteger)0u, (NSUInteger)1u}) {
+         id<MTLTexture> tC = [dev newTextureWithDescriptor:bt];
+         id<MTLTexture> tD = [dev newTextureWithDescriptor:bt];
+@@ -2309,7 +2379,7 @@
+         [cb commit];
+         [cb waitUntilCompleted];
+         assert(cb.status == MTLCommandBufferStatusCompleted && cb.error == nil);
+-        if (off == 0) continue;
++        hes_replay_bc7(up, tC, tD, down);
+         const uint8_t *downPtr = (const uint8_t *)down.contents + off;
+         assert(memcmp(downPtr, upPtr, 48) == 0 && memcmp(downPtr + 64, upPtr + 64, 48) == 0);
+         uint8_t inC[48 * 2] = {}, inD[48 * 2] = {};
+@@ -2611,9 +2681,11 @@
+     assert(!((BOOL (*)(id, SEL))objc_msgSend)(dev, sel_registerName("supportsTexture2DMultisampleArray")));
+     assert(!((BOOL (*)(id, SEL))objc_msgSend)(dev, sel_registerName("supportsCustomBorderColor")));
+ 
+-    // 2. Working set cap is bounded <= 5.5 GiB (PR #69 ceiling).
++    // Working set cap follows the high-memory macOS policy only at 24 GiB or more.
+     const uint64_t ws = [dev recommendedMaxWorkingSetSize];
+-    assert(ws > 0ULL && ws <= 5632ULL * 1024ULL * 1024ULL);
++    const uint64_t ram = NSProcessInfo.processInfo.physicalMemory;
++    const uint64_t cap = ram >= (24ull << 30) ? 12288ull : 5632ull;
++    assert(ws && ws <= (cap << 20) && ws <= ram / 2);
+ 
+     // 3. In-process MSL compiler argument formatting (macOS Metal 2.4 + Metal 3.1 + sorted macros).
+     MTLCompileOptions *opt24 = [[MTLCompileOptions alloc] init];
+@@ -5958,7 +6030,8 @@
+     //    (preventing UBWC flag-plane corruption across makeAliasable MPS blur intermediates),
+     //    while RT heap textures keep UBWC_4 and NATIVE_METAL_DISABLE_HEAP_CS_ONLY_UBWC=0 opts back in.
+     MTLHeapDescriptor *hd = [[MTLHeapDescriptor alloc] init];
+-    hd.size = 4u * 1024u * 1024u;
++    // Keep three live 512x512 RGBA16F textures (6 MiB plus metadata).
++    hd.size = 8u * 1024u * 1024u;
+     hd.storageMode = MTLStorageModePrivate;
+     hd.type = MTLHeapTypeAutomatic;
+     id<MTLHeap> heap = [dev newHeapWithDescriptor:hd];
+@@ -6106,6 +6179,49 @@
+     assert(hes_test_inline_drain(dev));
+ }
+ 
++
++static void test_hes_gl_submission(id<MTLDevice> dev) {
++    const auto saved = nm_v2_host_test_set_chip_id(dev, NM_AIR_CHIP_ADRENO_840);
++    id<MTLBuffer> buffer = [dev newBufferWithLength:4096 options:MTLResourceStorageModeShared];
++    id drawable = ((id (*)(id, SEL))objc_msgSend)(dev, sel_registerName("newGLDrawable"));
++    id<MTLSharedEvent> event = [dev newSharedEvent];
++    assert(buffer && drawable && event);
++    for (unsigned kind = 0; kind < 3; ++kind) {
++        id<MTLCommandQueue> q = [dev newCommandQueue];
++        assert(q);
++        if (kind) {
++            BOOL yes = YES;
++            set_ivar_bytes(q, kind == 1 ? "_isOpenGLQueue" : "_openGLModeEnabled", &yes, sizeof(yes));
++        }
++        uint64_t prev = 0;
++        for (unsigned i = 0; i < 6; ++i) {
++            id<MTLCommandBuffer> cb = [q commandBuffer];
++            id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
++            [bl fillBuffer:buffer range:NSMakeRange(0, 4096) value:i+1];
++            [bl endEncoding];
++            [cb commit];
++            [cb waitUntilCompleted];
++            assert(cb.status == MTLCommandBufferStatusCompleted && cb.error == nil);
++            unsigned next = 0;
++            uint64_t slots[2]{};
++            get_ivar_bytes(q, "_hesGLNext", &next, sizeof(next));
++            get_ivar_bytes(q, "_hesGLFences", slots, sizeof(slots));
++            if (!kind) {
++                assert(!slots[0] && !slots[1] && !next);
++            } else {
++                assert(next == ((i + 1) & 1) && slots[i & 1] > prev && slots[next] == prev);
++                prev = slots[i & 1];
++                const uint64_t v = 10 * kind + i;
++                assert(((int (*)(id, SEL, id, uint64_t, uint64_t))objc_msgSend)(
++                    drawable, sel_registerName("signalSharedEvent:value:operation:"), event, v, 0) == 0);
++                assert(event.signaledValue == v);
++            }
++        }
++    }
++    nm_v2_host_test_set_chip_id(dev, saved);
++}
++
++
+ int main() {
+     // Enable opt-in volatile backing purge for host purgeable-state tests unless caller overrides.
+     setenv("NATIVE_METAL_ENABLE_VOLATILE_PURGE", "1", 0);
+@@ -6118,6 +6234,7 @@
+         NMV2_RUN_TEST(test_baldur_descriptor_snapshot, dev);
+         NMV2_RUN_TEST(test_hes_bgra_layout, dev);
+         NMV2_RUN_TEST(test_hes_inline_drain, dev);
++        NMV2_RUN_TEST(test_hes_gl_submission, dev);
+         NMV2_RUN_TEST(test_base_limits_table, dev);
+         NMV2_RUN_TEST(test_framebuffer_read_capability_reported, dev);
+         NMV2_RUN_TEST(test_dynamic_attribute_stride_advertised, dev);

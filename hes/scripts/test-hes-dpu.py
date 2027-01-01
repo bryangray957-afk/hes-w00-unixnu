@@ -15,7 +15,14 @@ using namespace hesdpu;
 using IOOptionBits=unsigned;
 using IOByteCount=size_t;
 constexpr int kernel_task=0,kIOMemoryPhysicallyContiguous=1,kIODirectionInOut=2,kIOReturnSuccess=0,kIOMemoryMapperNone=0;
-struct IOMemoryMap{};
+struct IOMemoryMap{
+    unsigned refs=0,creates=0;
+    size_t length=HalfBytes;
+    size_t getLength(){return length;}
+    uintptr_t getVirtualAddress(){return 4096;}
+    IOMemoryMap *map(){if(!refs)++creates;++refs;return this;}
+    void release(){assert(refs);--refs;}
+};
 struct OSObject{
     int refs=1;
     void retain(){++refs;}
@@ -23,6 +30,7 @@ struct OSObject{
 };
 static uint64_t pool=0x100000000ull;
 struct IOMemoryDescriptor:OSObject{
+    IOMemoryMap *map(int){static IOMemoryMap view;view.length=length;return view.map();}
     int pins=0;
     unsigned queries=0,run=0;
     uint64_t pa=(pool+=0x2000000);
@@ -63,12 +71,54 @@ void IOSleep(unsigned){
 }
 void IODelay(unsigned){}
 void IOLog(const char*,...){}
+#ifdef HES_PANEL_CADENCE
+static unsigned cadenceRecords,configRecords;
+static std::string costRecord;
+static uint64_t nowNs=1000000000;
+uint64_t mach_absolute_time(){return nowNs+=100000;}
+void absolutetime_to_nanoseconds(uint64_t t,uint64_t *n){*n=t;}
+extern "C" void hes_record(const char *line){
+    if(!strncmp(line,"MARK DPU COST ",14)){
+        assert(costRecord.empty() && strlen(line)<95);
+        costRecord=line;
+    }
+    if(!strncmp(line,"MARK DPU CAD ",13)){
+        unsigned a,b,c,d,e,f,g,h,i;
+        assert(strlen(line)<95 && sscanf(line,"MARK DPU CAD %x %x %x %x %x %x %x %x %x",
+                &a,&b,&c,&d,&e,&f,&g,&h,&i)==9);
+        assert(a && b==regs[F] && c && i==regs[M+Dsi[0]+0xa4]);
+        ++cadenceRecords;
+    }
+    if(!strncmp(line,"MARK DPU INTF ",14))++configRecords;
+}
+#else
 extern "C" void hes_record(const char*){}
+#endif
 extern "C" { uintptr_t hes_panic_bgra; }
 extern "C" bool native_adreno_both_rings_fences(unsigned*a,unsigned*b,unsigned*c,unsigned*d){
     *a=2;*b=busy?1:2;*c=*d=1;return true;
 }
-bool PE_parse_boot_argn(const char*,unsigned*v,size_t){*v=mode;return true;}
+using wait_result_t=int;
+using thread_t=void*;
+constexpr int KERN_SUCCESS=0;
+static bool heart;
+#ifdef HES_PANEL
+uint64_t mach_absolute_time(){static uint64_t t=0;return t+=1000000000;}
+void absolutetime_to_nanoseconds(uint64_t t,uint64_t *n){*n=t;}
+extern "C" {
+unsigned hes_preempt_slow,hes_ws_activity[7];
+unsigned hes_usb_state(){return ~0u;}
+unsigned hes_rank_scan(void *){return 0;}
+void hes_prime_stats(unsigned *v){v[0]=v[1]=0;}
+void hes_panel_cpu(unsigned *p){memset(p,0,11*sizeof(unsigned));}
+void hes_wait_stats(unsigned *p){p[0]=p[1]=0;}
+unsigned hes_panel_gpu(){return 0;}
+}
+#endif
+extern "C" { volatile unsigned hes_ws_submit_ok,hes_ws_submit_fail; unsigned hes_diag_contacts,hes_diag_touch[5]; }
+int kernel_thread_start(void(*)(void*,int),void*,thread_t*){return 0;}
+void thread_deallocate(thread_t){}
+bool PE_parse_boot_argn(const char*key,unsigned*v,size_t){*v=!strcmp(key,"hes-heart")?heart:mode;return true;}
 '''
 mock=r'''
 bool mapMmio(MapWin &w,uint64_t pa,uint64_t){w.va=pa;return true;}
@@ -89,9 +139,50 @@ void wr(uintptr_t b,unsigned o,unsigned v){
 void cleanRange(uintptr_t,size_t){}
 '''
 tests=r'''
+#ifdef HES_EDGE_PRESENT
+#include "HesFrameCost.h"
+static void testFrameCost(){
+    auto record=[](unsigned ms,unsigned path,unsigned width=1440,unsigned stride=11520){
+        nowNs=uint64_t(ms)*1000000;
+        HesFrameCost c{};
+        c.reused=ms!=1000;
+        for(unsigned i=0;i<7;++i)c.point(i);
+        c.record(path,width,2304,stride);
+    };
+    for(unsigned i=0;i<=8;++i)record(1000+500*i,5);
+    assert(costRecord=="MARK DPU COST 3e8 1388 5 5a0 900 2d00 9 64 64 64 64 64 64 64");
+    costRecord.clear();
+    for(unsigned i=0;i<=8;++i)record(1000+500*i,13);
+    assert(costRecord=="MARK DPU COST 3e8 1388 d 5a0 900 2d00 9 64 64 64 64 64 64 64 v8");
+    costRecord.clear();
+    for(unsigned i=0;i<8;++i)record(5500+500*i,5);
+    record(9500,1);
+    record(10000,1,720);
+    record(10500,1,720,5760);
+    // A gap, a change of shape, or a backwards clock must start a new sample.
+    for(unsigned i=0;i<8;++i)record(11100+500*i,1,720,5760);
+    assert(costRecord.empty());
+    for(unsigned i=0;i<8;++i)record(1000+500*i,1,720,5760);
+    assert(costRecord.empty());
+    record(5000,1,720,5760);
+    assert(costRecord=="MARK DPU COST 3e8 1388 1 2d0 900 1680 9 64 64 64 64 64 64 64");
+}
+#endif
+#ifdef HES_FAST_PRESENT
+#ifdef HES_GUARDED_SCANOUT
+#include "scanout-guard.inc"
+#endif
+#include "fast-present.inc"
+#ifdef HES_GUARDED_SCANOUT
+#include "scanout-display.inc"
+#endif
+#endif
 int main(int argc,char **argv){
     assert(argc==2);
     std::string arg(argv[1]);
+#ifdef HES_EDGE_PRESENT
+    if(arg=="cost"){testFrameCost();return 0;}
+#endif
     assert(ready(~0u,0) && !ready(1,~0u) && advances(~1u,1));
     assert(!validPage(Panel) && !validPage(1ull<<40) && !validPage(1));
     Pipe pipes[4]={};
@@ -110,6 +201,19 @@ int main(int argc,char **argv){
         }
         assert(sent>=40 && sent<=65);
     }
+    Edge resumed;
+    resumed.prime(~0u,100,100);
+    assert(!resumed.primed && !resumed.disabled);
+    resumed.prime(100,100,100);
+    assert(resumed.primed && !resumed.poll(100,190,100,true));
+    resumed.prime(101,195,100);
+    assert(resumed.poll(101,200,100,true) && !resumed.poll(101,300,100,true));
+    resumed.prime(200,2000,100);
+    assert(!resumed.poll(200,2099,100,true) && resumed.poll(201,2100,100,true));
+    assert(!resumed.poll(201,2200,100,true));
+    assert(resumed.poll(201,2400,100,true) && resumed.disabled);
+    resumed.prime(299,9000,100);
+    assert(resumed.disabled && resumed.last==201);
     Edge e;
     assert(!e.poll(1,1,100) && !e.poll(2,40,100) && !e.poll(2,92,100));
     assert(e.poll(3,101,100) && !e.poll(6,5000,100) && e.poll(7,5100,100));
@@ -135,6 +239,7 @@ int main(int argc,char **argv){
     }
     regs[S+0x20]=2;regs[S+0x24]=8;regs[S+0x800]=0x80020800;
     regs[S+0xc00]=3;regs[S+4096+12]=1<<16;regs[S+4096+0x80c]=1;
+    heart=arg=="heart";
     if(arg=="probe")mode=1;
     if(arg=="legacy")mode=2;
     if(arg=="compressed")regs[M+Vig[1]+8]|=1;
@@ -162,12 +267,65 @@ int main(int argc,char **argv){
         return 0;
     }
     assert(gDpu.flushMask==0x20003 && te && counter);
+#ifdef HES_PANEL_CADENCE
+#ifdef HES_FAST_PRESENT
+#ifdef HES_GUARDED_SCANOUT
+    if(arg.find("guard-")==0){testBorrow(arg);return 0;}
+#endif
+    testQueued(arg);
+    return 0;
+#endif
+    if(arg=="cadence"){
+        regs[M+Dsi[0]+0xa4]=0x43210;
+        assert(hes_dpu_commit(hes_dpu_target()));
+        assert(hes_dpu_commit(hes_dpu_target()));
+        assert(cadenceRecords==1 && configRecords==1);
+        nowNs+=4000000000ULL;
+        assert(hes_dpu_commit(hes_dpu_target()));
+        assert(cadenceRecords==2 && configRecords==1);
+        auto saved=cadenceRecords;
+        stall=true;
+        nowNs+=4000000000ULL;
+        assert(!hes_dpu_commit(hes_dpu_target()) && cadenceRecords==saved);
+        Cadence trace{};
+        unsigned stamp=0xfffc0000u;
+        uint64_t t=1;
+        auto step=[&](unsigned us,unsigned delta,unsigned span=0){
+            t+=us*1000;
+            stamp+=delta;
+            trace.observe(stamp,t,t+uint64_t(span)*1000);
+        };
+        step(1,0);
+        for(unsigned i=0;i<7;i++){step(4000,0);step(4333,160000);}
+        assert(trace.shortTE==6 && !trace.longTE && !trace.otherTE);
+        step(16667,320000); // missed reads must not look like a 60 Hz interval
+        step(16667,320000);
+        assert(!trace.longTE);
+        for(unsigned i=0;i<4;i++){step(4000,0);step(4000,0);step(4000,0);step(4667,320000);}
+        assert(trace.longTE==3);
+        step(1000,12345);
+        assert(trace.otherTE==1);
+        step(1000,320000,6000);
+        step(7000,320000);
+        trace.observe(~0u,t,t);
+        step(1,320000);
+        step(1,320000);
+        assert(trace.longTE==3);
+        assert(trace.latch(1000,16666666) && !trace.slow);
+        assert(!trace.latch(4000000999ULL,16666667) && trace.slow==1);
+        assert(trace.latch(4000001000ULL,1) && trace.waiting==33333334);
+        return 0;
+    }
+#endif
     assert(ptTable(67)[Pages-1]==leafEntry(Panel+Bytes-4096));
     assert(hes_dpu_sync(10,100)==1);IOSleep(1);assert(hes_dpu_sync(110,100)==2);
+    assert(hes_dpu_counts[SyncCalls]==2 && hes_dpu_counts[Edges]==1 && hes_dpu_counts[Software]==0);
     for(int n=1;n<=3;n++)hes_dpu_sync(110+n*100,100);
     assert(!te && !edge.disabled);
     for(int n=1;n<=4;n++)hes_dpu_sync(410+n*100,100);
     assert(edge.disabled);
+    assert(hes_dpu_counts[SyncCalls]==9 && hes_dpu_counts[Software]>=2);
+    assert(!hes_dpu_counts[Programs] && !hes_dpu_counts[Latches] && !hes_dpu_counts[Lost]);
     OSObject obj[3];IOMemoryDescriptor fp[3];
     for(auto &buf:fp)buf.length=HalfBytes;
     busy=true;assert(!hes_dpu_rgba16(obj,fp) && !hes_dpu_bgra(obj,fp));busy=false;
@@ -213,6 +371,46 @@ int main(int argc,char **argv){
                 assert(hes_dpu_commit(hes_dpu_target()) && !wide && formatWrites==changes);
             }
         }
+        return 0;
+    }
+    if(arg=="cpuonly"){
+        assert(!monitor && !hes_dpu_rgba16(obj,fp) && !hes_dpu_bgra(obj,fp));
+        auto a=hes_dpu_target();assert(a && hes_dpu_commit(a));
+        auto b=hes_dpu_target();assert(b && b!=a && hes_dpu_commit(b));
+        assert(hes_dpu_target()==a && !wide && !fp->pins);
+        assert(hes_dpu_counts[Programs]==2 && hes_dpu_counts[Latches]==2 && !hes_dpu_counts[BootReturns]);
+        return 0;
+    }
+    if(arg=="heart"){
+        assert(monitor && !hes_dpu_rgba16(obj,fp) && !hes_dpu_bgra(obj,fp));
+        progressTick();
+        auto a=hes_dpu_target();assert(a && hes_dpu_commit(a));
+        auto b=hes_dpu_target();assert(b && b!=a);
+#ifdef HES_PANEL
+        hes_panel_usb_done();progressTick();
+        unsigned pos=(H-430+8)*W+788;
+        assert(a[pos]==0xffffffff && !b[pos] && hesPanel.count==1);
+        assert(!hesPanel.reader && hesPanel.usbBefore==1);
+        assert(!a[(H-430)*W-1] && !a[(H-99)*W]);
+#else
+        unsigned pos=(H-128)*W+336;
+        assert(a[pos]==0xff42efc0u && !b[pos]);
+        auto before=a[pos+96];
+        for(unsigned i=0;i<5;++i){
+            assert(a[pos+24*W+i*160+96]==0xffffffffu);
+            hes_diag_touch[i]=1;
+        }
+        hes_diag_contacts=1;hes_ws_submit_ok=1;hes_ws_submit_fail=1;
+        progressTick();
+        for(unsigned i=0;i<5;++i)assert(a[pos+24*W+i*160+96]==0xff101020u);
+        assert(beats==2 && latchedFrames==1 && before!=a[pos+96]);
+        for(unsigned i:{1u,2u,3u,4u})assert(a[pos+i*160+96]==0xff101020u);
+#endif
+        assert(hes_dpu_commit(b) && latchedFrames==2);
+        painting=uintptr_t(a);assert(!hes_dpu_target());painting=0;
+        assert(hes_dpu_target()==a);
+        hes_dpu_boot();assert(!hes_panic_bgra);progressTick();
+        assert(beats==3 && !painting);
         return 0;
     }
     if(arg=="busycopy"){
@@ -273,11 +471,15 @@ int main(int argc,char **argv){
     }
     if(arg=="lost"){
         regs[M+Vig[0]+0x4c]=123;auto before=writes;
-        assert(!hes_dpu_commit(a) && !gDpu.live && before==writes);return 0;
+        assert(!hes_dpu_commit(a) && !gDpu.live && before==writes);
+        assert(hes_dpu_counts[Lost]==1 && !hes_dpu_counts[Programs] && !hes_dpu_counts[Latches]);
+        return 0;
     }
     if(arg=="stall" || arg=="recover"){
         stall=arg=="stall";freeze=stall?0:50;
         assert(!hes_dpu_commit(a) && !gDpu.live && (regs[C]!=0)==stall);
+        assert(hes_dpu_counts[Programs]==1 && !hes_dpu_counts[Latches] && hes_dpu_counts[Lost]==1);
+        assert(hes_dpu_counts[BootReturns]==unsigned(!stall));
         assert(slots[0].memory->pins==1);return 0;
     }
     assert(arg=="flip" || arg=="onegap");
@@ -298,13 +500,60 @@ int main(int argc,char **argv){
     }
     assert(mem[0].pins==0 && surface[0].refs==1 && mem[1].pins==1 && flips==6);
     hes_dpu_boot();assert(front==Panel && regs[M+Vig[1]+0x4c]==Panel);
+    assert(hes_dpu_counts[Programs]==6 && hes_dpu_counts[Latches]==6);
+    assert(hes_dpu_counts[BootReturns]==1 && !hes_dpu_counts[Lost]);
 }
 '''
 code=pre+src[src.index('#include "HesDpuPolicy.h"'):src.index('bool mapMmio')]+mock+src[src.index('struct DpuState'):]+tests
-cases='busycopy half mutate short lastpage halfstall halfrecover legacy compressed weird unpack flip height probe stride unknown shared overlap secure stage1 va32 noedge fault range flush tlb lost stall recover'.split()
+cases='heart busycopy half mutate short lastpage halfstall halfrecover legacy compressed weird unpack flip height probe stride unknown shared overlap secure stage1 va32 noedge fault range flush tlb lost stall recover'.split()
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'sim'
     subprocess.run(['clang++','-std=c++17','-I',display,'-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)
     cases.extend(['onegap','onethenstuck','alternate','sparse','reuse','wrapper','runs','hole'])
     for case in cases:subprocess.run([exe,case],check=True)
+    subprocess.run(['clang++','-DHES_PANEL','-std=c++17','-I',display,'-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)
+    subprocess.run([exe,'heart'],check=True)
+    cases.append('panel')
+    subprocess.run(['clang++','-DHES_CPU_SCANOUT','-std=c++17','-I',display,'-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)
+    subprocess.run([exe,'cpuonly'],check=True)
+    cases.append('cpuonly')
+    subprocess.run(['clang++','-DHES_PANEL_CADENCE','-std=c++17','-I',display,'-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)
+    for scenario in ('cadence','lost','stall','recover','flip','noedge'):
+        subprocess.run([exe,scenario],check=True)
+        cases.append('cadence-'+scenario)
+    subprocess.run(['clang++','-DHES_CPU_SCANOUT','-DHES_PANEL_CADENCE','-DHES_FAST_PRESENT',
+                    '-std=c++17','-I',display,'-I',display.parent/'tests','-Wall','-Wextra','-Werror',
+                    '-fsanitize=address,undefined','-fno-sanitize-recover=all','-x','c++','-','-o',exe],
+                   input=code,text=True,check=True)
+    for scenario in ('queue','timerfail','cancel','stop','stuck','fsr','deadline','wrap','reflush',
+                     'shortboot','generation','invalidate','replace','lostpipe'):
+        subprocess.run([exe,scenario],check=True)
+        cases.append('timer-'+scenario)
+    subprocess.run(['clang++','-DHES_CPU_SCANOUT','-DHES_PANEL_CADENCE','-DHES_FAST_PRESENT',
+                    '-DHES_EDGE_PRESENT','-std=c++17','-I',display,'-I',display.parent/'tests',
+                    '-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                    '-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)
+    subprocess.run([exe,'cost'],check=True)
+    cases.append('frame-cost')
+    for scenario in ('ok','fast','tewrap','idle','slow','unverified','invalid','changed',
+                     'noac','noa4','note','longte','skipped','delayed','flush','fault',
+                     'owner','cancel','generation','boot','stall'):
+        subprocess.run([exe,'pipe-'+scenario],check=True)
+        cases.append('pipe-'+scenario)
+    subprocess.run(['clang++','-DHES_CPU_SCANOUT','-DHES_PANEL_CADENCE','-DHES_FAST_PRESENT',
+                    '-DHES_EDGE_PRESENT','-DHES_GUARDED_SCANOUT','-DHES_GPU_PRESENT','-DHES_QUEUED_SCANOUT','-std=c++17','-I',display,'-I',display.parent/'tests',
+                    '-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                    '-fno-sanitize-recover=all','-x','c++','-','-o',exe],input=code,text=True,check=True)
+    for scenario in ('a2d','a2d-bgra','a2d-timeout','a2d-rotate','a2d-rotate-bgra',
+                     'yield-rotate','yield-edge','yield-refuse','yield-stop','yield-limit',
+                     'a2d-rotate-refuse','a2d-rotate-fault','a2d-rotate-missed','a2d-retry',
+                     'a2d-mixed','a2d-mixed-bgra','a2d-mixed-fault','a2d-mixed-missed',
+                     'direct-rotate','direct-rotate-missed','direct-rotate-timeout',
+                     'proof','bgra','bgra-evict','flip','evict','stale','reset','pending','previous','late','timeout',
+                     'rollback','stop','reuse','cpu','fault','timer','nocopy','overlap','stress',
+                     'recheck','recheck-evict','triple','triple-evict','pace',
+                     'view','view-cancel','view-stop','view-stale','view-refuse','view-reenter',
+                     'source-repeat','source-fast','source-fault','source-gpu','source-reset','source-busy'):
+        subprocess.run([exe,'guard-'+scenario],check=True)
+        cases.append('guard-'+scenario)
 print('HES DPU simulation ASan/UBSan OK',len(cases),'scenarios')

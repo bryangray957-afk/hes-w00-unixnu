@@ -4,13 +4,18 @@ import tempfile,subprocess as sp,concurrent.futures as cf
 import os, hes_metal
 os.chdir(Path(__file__).resolve().parents[2])
 staged=tempfile.TemporaryDirectory()
-native=hes_metal.stage(Path(staged.name))
+version=os.getenv('HES_RENDER_VERSION')
+baldur=version in ('10','11','12','13','14','15','16','17')
+# This exercises the PM4 commands only. v15 through v17 use the same packet emitter as v14.
+native=hes_metal.stage(Path(staged.name),baldur=baldur,gmem=version in ('11','12','13','14','15','16','17'),desktop=version in ('13','14','15','16','17'),packets=version in ('14','15','16','17'))
 p=native/'cpp/pm4-a740'
 s=(p/'tests/pm4_a740_test.cpp').read_text()
 src=s[:s.index('void test_standalone_scanout()')]+''' }
 #include <string>
 #include "AdrenoPM4.h"
 #include "ib_summary.inc"
+#include "HesSurfaceHistory.h"
+#include "surface_draw.inc"
 #include "pm4_a740/pm4_chip_select.h"
 int main(){
 for(unsigned fmt:{NM_FMT_BGRA8_UNORM,NM_FMT_RGBA16_FLOAT})
@@ -134,6 +139,27 @@ for(unsigned fill:{0u,1u})for(unsigned fetch:{0u,1u})for(int pass_load:{0,1}){
   assert(a.target_info==(before_draw(0x8822)&0x16fff) && (a.target_info&255)==0x62);
   assert(a.target_pitch==11520 && a.target_pitch==(before_draw(0x8823)<<6));
   assert(a.window_tl==0 && a.window_br==0x08ff059f);
+  unsigned visits=0;
+  auto copy_words=[&](unsigned off,uint32_t *dst,unsigned n){
+    assert(off==visits*1024 && n<=1024 && off+n<=a.size);
+    ++visits;
+    memcpy(dst,result.words+off,n*4);
+    return 0;
+  };
+  auto rt=hesFirstPass(1,a.size,copy_words);
+  assert(rt.status==4 && rt.words==a.size && rt.draws==a.draw && rt.blits==a.blit);
+  assert(rt.info==a.target_info && rt.pitch==11520 && rt.tl==0 && rt.br==0x08ff059f);
+  assert((rt.mask&255)==(a.target_mask|(a.clip_mask<<4)) && ((rt.mask>>8)&15)==a.mix_mask);
+  assert(rt.screen==(a.screen_br&0x3fff3fff) && rt.viewport==(a.viewport_br&0x3fff3fff));
+  if(a.mix_mask&1)assert(rt.rb==(before_draw(0x8820)&0x783));
+  if(a.mix_mask&2)assert(rt.sp==(before_draw(0xaa04)&0x783));
+  if(a.mix_mask&4)assert(rt.factors==(before_draw(0x8821)&0x1fff1fff));
+  if(a.mix_mask&8)assert(rt.psWords==(before_draw(0xab05)&0xfffffff));
+  assert(visits==(a.size+1023)/1024);
+  visits=0;
+  assert(hesFirstPass(2,1,copy_words).status==1 && hesFirstPass(1,8193,copy_words).status==1);
+  assert(!visits && hesFirstPass(1,2,[](unsigned,uint32_t *,unsigned){return 1;}).status==2);
+  assert(hesFirstPass(1,1,[](unsigned,uint32_t *b,unsigned){*b=~0u;return 0;}).status==3);
   HesIbSummary split{};split.size=a.size;split.status=1;
   for(unsigned k=0;k<a.size;k++)split.feed(k,result.words+k,1);
   assert(split.target_mask==15 && split.target_info==a.target_info && split.target_pitch==a.target_pitch);
@@ -372,13 +398,23 @@ if strict:
 src=src.replace('int main(){','void test_hes_tier2();\nint main(){test_hes_tier2();')
 with staged, tempfile.TemporaryDirectory() as d:
  t=Path(d);(t/'test.cpp').write_text(src)
+ tier2=Path('hes/tests/gen8_tier2.cpp')
+ if baldur:
+  import hes_baldur
+  code=hes_baldur.additions(hes_baldur.donor('scissor'),644).split('    test_scissor_only_a840();')[0]
+  data=tier2.read_text()
+  anchor='void test_hes_tier2()'
+  data=hes_baldur.replace(data,anchor,'#include <algorithm>\n#include <cstring>\n'+code+anchor)
+  first=data.index('{',data.index(anchor))+1
+  tier2=t/'gen8_tier2.cpp'
+  tier2.write_text(data[:first]+'\n    test_scissor_only_a840();'+data[first:])
  flags=['c++','-std=c++20','-O1','-I'+str(native/'schema/include'),'-I'+str(p/'include'),'-I'+str(p/'third_party/mesa-registers/generated'),'-Iupstream/kits/AdrenoPM4','-Ihes/gpu']
  if strict:flags.append('-DNM_HES_A840_ONLY=1')
  def compile(f):
   o=t/(f.stem+'.o');sp.run(flags+['-c',f,'-o',o],check=True);return o
  sp.run(['clang','-c','upstream/kits/AdrenoPM4/AdrenoPM4.c','-o',t/'pm4.o'],check=True)
  with cf.ThreadPoolExecutor(6) as pool:
-  objs=list(pool.map(compile,[t/'test.cpp',Path('hes/tests/gen8_tier2.cpp')]+[p/f for f in (p/'sources.txt').read_text().splitlines() if f.endswith('.cpp') and not (strict and f.endswith('_g7.cpp'))]))
+  objs=list(pool.map(compile,[t/'test.cpp',tier2]+[p/f for f in (p/'sources.txt').read_text().splitlines() if f.endswith('.cpp') and not (strict and f.endswith('_g7.cpp'))]))
  sp.run(['c++',*objs,t/'pm4.o','-o',t/'test'],check=True)
  for v in ['0','1']:
   print('force A2D',v,flush=True)

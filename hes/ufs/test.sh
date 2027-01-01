@@ -8,6 +8,10 @@ for src in hes/ufs/test*.cpp; do
   "$out/test"
   echo "$src OK"
 done
+xcrun clang++ -std=c++17 -DHES_S1_DIAG=1 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  hes/ufs/test-canoe-s1.cpp -o "$out/s1-diag"
+"$out/s1-diag"
+echo "S1 diagnostic stage counts and fault paths OK"
 xcrun clang++ -target arm64e-apple-macos15 -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector -Os -Wall -Wextra -Werror -c hes/ufs/arm64e.cpp -o "$out/host.o"
 xcrun nm -u "$out/host.o" > "$out/undefined"
 if grep -vE '(^_IOMallocAligned$|^_IOFreeAligned$|^_ml_vtophys$|^_armcpu_spi_claim$|^_armcpu_spi_attach$|^_armcpu_spi_mask$|_memset$|_bzero$|_memcpy$)' "$out/undefined"; then exit 1; fi

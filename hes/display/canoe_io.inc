@@ -5,6 +5,11 @@ extern "C++" {
 #include "../ufs/canoe_mcq.h"
 #include "../ufs/canoe_idle.h"
 #include "../ufs/canoe_latency.h"
+#if defined(HES_CQ_WAIT) && HES_CQ_WAIT==3
+// XNU osfmk/kern/ast.h, sched_prim.c. No thread / processor offsets.
+extern "C" int hesCqCanSleep() __asm__("_preemption_enabled");
+extern "C" const uint32_t *hesCqAst() __asm__("_ast_pending");
+#endif
 extern "C" uint64_t hes_ufs_wfe_interval;
 #ifdef HES_UFS_PIN_ROUTES
 #include "../ufs/canoe_routes.h"
@@ -106,6 +111,15 @@ struct CanoeIO {
         *reinterpret_cast<volatile unsigned *>(p)=value;
         __asm__ volatile("dsb sy" ::: "memory");
     }
+#ifdef HES_PANEL
+    unsigned recent[256]{},repeatReads=0,readPages=0;
+    void observeRead(unsigned lba,unsigned pages){
+        unsigned key=lba+1;
+        if(__atomic_exchange_n(recent+((lba*2654435761u)>>24),key,__ATOMIC_RELAXED)==key)
+            __atomic_fetch_add(&repeatReads,1u,__ATOMIC_RELAXED);
+        __atomic_fetch_add(&readPages,pages,__ATOMIC_RELAXED);
+    }
+#endif
     unsigned submittedCommands=0;
     void wr(unsigned a,unsigned v){
         put(addr(a),v);
@@ -186,12 +200,37 @@ struct CanoeIO {
     bool split=false;
     unsigned queueIrqs[2]{},queueTimeouts[2]{};
     bool queueSleeping[2]{}; // one CQ owner per lane, protected by signal
-    void waitQueue(unsigned q,unsigned head,unsigned attempt,bool poll=false){
+    void cqPause(unsigned us,bool fast=false){
+#ifdef HES_CQ_WAIT
+        latency.pause(us,hesDeviceClock,[](unsigned n){IODelay(n);},fast);
+#else
+        (void)fast;
+        IODelay(us);
+#endif
+    }
+    struct CqPause { unsigned us; bool direct, sleep; };
+    static CqPause cqPlan(unsigned attempt,bool irq,unsigned busy,bool signalReady){
+        const unsigned us=hesufs::CanoeLatency::delayUs(attempt,irq,busy);
+#if defined(HES_CQ_WAIT) && HES_CQ_WAIT==3
+        // Baldur CompletionWait: stop the short checks when XNU needs
+        // this CPU. No WFE assumption on the HES counter event stream.
+        if(!hesCqCanSleep())return {us>4?4u:us,false,false};
+        if(irq && signalReady && us<hesufs::CanoeLatency::voteUs){
+            constexpr uint32_t preempt=0x01|0x02|0x04; // AST_PREEMPTION
+            if(attempt>=2 || (__atomic_load_n(hesCqAst(),__ATOMIC_RELAXED)&preempt))
+                return {hesufs::CanoeLatency::voteUs,false,true};
+            return {us,true,false};
+        }
+#endif
+        return {us,false,signalReady && us>=hesufs::CanoeLatency::voteUs};
+    }
+    void waitQueue(unsigned q,unsigned head,unsigned attempt,bool poll=false,unsigned busy=0){
         bool irq=interrupts && !poll;
-        unsigned us=latency.delayUs(attempt,irq);
-        if(us<latency.voteUs){
+        const auto plan=cqPlan(attempt,irq,busy,signal!=nullptr);
+        const unsigned us=plan.us;
+        if(!plan.sleep){
             latency.count(latency.shortChecks);
-            IODelay(us);
+            cqPause(us,plan.direct);
             return;
         }
         if(us==latency.voteUs)latency.count(latency.deadlines);
@@ -264,12 +303,13 @@ struct CanoeIO {
         wr(0x24,engine.event);
         return rd(0x24)==engine.event && !armcpu_spi_mask(297,false);
     }
-    void wait(unsigned attempt,bool poll=false){
+    void wait(unsigned attempt,bool poll=false,unsigned busy=0){
         bool irq=interrupts && !poll;
-        unsigned us=latency.delayUs(attempt,irq);
-        if(us<latency.voteUs || !signal){
+        const auto plan=cqPlan(attempt,irq,busy,signal!=nullptr);
+        const unsigned us=plan.us;
+        if(!plan.sleep){
             if(us==1000)diskIO.wait();
-            else {++diskIO.shorts;IODelay(us);}
+            else {++diskIO.shorts;cqPause(us,plan.direct);}
             latency.count(latency.shortChecks);
             return;
         }
@@ -332,6 +372,11 @@ struct CanoeIO {
     void start(){
         if(attempted || __atomic_load_n(&hes_store_check,__ATOMIC_ACQUIRE)==0xff)return;
         attempted=true;
+#ifdef HES_CQ_WAIT
+        uint64_t rate;
+        __asm__ volatile("mrs %0, cntfrq_el0":"=r"(rate));
+        __atomic_store_n(&latency.hz,unsigned(rate),__ATOMIC_RELEASE);
+#endif
         nanoseconds_to_absolutetime(latency.voteUs*1000,&latency.hint);
         base=diskBase;task=unsigned(hesLateHci.task);
         mem=reinterpret_cast<volatile unsigned *>(diskIO.buf);

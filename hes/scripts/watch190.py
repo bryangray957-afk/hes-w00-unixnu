@@ -7,7 +7,13 @@ import time
 import tempfile
 import zlib
 from pathlib import Path
+from typing import NamedTuple
 from read154 import PATTERN
+from hes_cable import HES, observe as observe_cable
+from hes_dpu_counts import DPU_COUNTS
+from hes_cq_wait import CQ_MODES, CQ_WAIT
+from hes_s1_diag import S1_DIAG, S1_REVOKES
+from hes_touch_stage import HID_QUEUE, TOUCH_LIVE, TOUCH_PATH, TOUCH_QUIET, TOUCH_STABILITY, queue_state, stage_name
 from xml.parsers.expat import ExpatError
 
 
@@ -40,6 +46,153 @@ def locate(rows, serial):
     return targets[0]
 
 
+class DirectHs(NamedTuple):
+    port: int
+
+
+def direct_companion(controllers, port):
+    """Apple silicon exposes HS and SS at separate direct-root locations.
+    Only accept a unique HS/SS pair on one physical port. No hub inference.
+    This never changes the pinned Fastboot location or pairing record.
+    """
+    candidates=[]
+    for root in controllers:
+        children=root.get("IORegistryEntryChildren", [])
+        ports=[n for n in children if n.get("locationID")==port]
+        if len(ports)!=1:
+            continue
+        kind=ports[0].get("IOObjectClass")
+        if kind not in ("AppleUSB20XHCIARMPort","AppleUSB30XHCIARMPort"):
+            continue
+        number=ports[0].get("PortNumber")
+        if type(number) is not int or number<=0:
+            continue
+        group=[n for n in children if n.get("PortNumber")==number]
+        reverse=kind=="AppleUSB30XHCIARMPort"
+        remote="AppleUSB20XHCIARMPort" if reverse else "AppleUSB30XHCIARMPort"
+        peer=[n for n in group if n.get("IOObjectClass")==remote]
+        if len(group)!=2 or len(peer)!=1:
+            continue
+        address=peer[0].get("locationID")
+        if type(address) is not int or address<=0 or address==port:
+            continue
+        if reverse and peer[0].get("IORegistryEntryChildren"):
+            continue
+        candidates.append(DirectHs(address) if reverse else address)
+    return candidates[0] if len(candidates)==1 else None
+
+
+class HubCompanion(NamedTuple):
+    port: int
+    hs_entry: int
+    ss_entry: int
+    reverse: bool = False
+
+
+def hub_companion(controllers, pinned):
+    """The paired Genesys dock exposes separate HS and SS hub devices.
+    Follow the two actual downstream port records on one root connector.
+    Reject other hub models, cascaded hubs and ambiguous port numbering.
+    """
+    def children(node, kind):
+        return [item for item in node.get('IORegistryEntryChildren', ())
+                if item.get('IOObjectClass') == kind]
+
+    def downstream(node, kind, product):
+        hubs = children(node, 'IOUSBHostDevice')
+        if len(hubs) != 1:
+            return None
+        hub = hubs[0]
+        if (hub.get('idVendor'), hub.get('idProduct'), hub.get('bDeviceClass')) != (0x05e3, product, 9):
+            return None
+        entry = hub.get('IORegistryEntryID')
+        drivers = children(hub, kind)
+        if type(entry) is not int or not entry or len(drivers) != 1:
+            return None
+        ports, occupied = {}, set()
+        for port in children(drivers[0], kind + 'Port'):
+            number = port.get('usb-port-number')
+            location = port.get('locationID')
+            if (not isinstance(number, bytes) or len(number) != 4 or
+                    not 1 <= int.from_bytes(number, 'little') <= 15 or number != port.get('port')
+                    or number in ports or type(location) is not int or location <= 0 or location in ports.values()):
+                return None
+            if children(port, 'IOUSBHostDevice'):
+                # The other half must be unoccupied before the reboot.
+                occupied.add(location)
+            ports[number] = location
+        return entry, ports, occupied
+
+    result = []
+    for controller in controllers:
+        for hs in children(controller, 'AppleUSB20XHCIARMPort'):
+            half = downstream(hs, 'AppleUSB20Hub', 0x0610)
+            if not half:
+                continue
+            location = direct_companion(controllers, hs.get('locationID'))
+            superspeed = [p for p in children(controller, 'AppleUSB30XHCIARMPort')
+                          if location and p.get('locationID') == location]
+            if len(superspeed) != 1:
+                continue
+            other = downstream(superspeed[0], 'AppleUSB30Hub', 0x0626)
+            if not other or half[0] == other[0] or half[1].keys() != other[1].keys():
+                continue
+            for number, addr in half[1].items():
+                if addr == pinned and other[1][number] not in other[2] and other[1][number] != pinned:
+                    result.append(HubCompanion(other[1][number], half[0], other[0]))
+                if other[1][number] == pinned and addr not in half[2] and addr != pinned:
+                    result.append(HubCompanion(addr, half[0], other[0], True))
+    return result[0] if len(result) == 1 else None
+
+
+def companion_snapshot(port):
+    try:
+        raw=subprocess.check_output(
+            ["ioreg","-a","-l","-r","-c","AppleUSBXHCI"],timeout=3)
+        controllers = plistlib.loads(raw)
+        return direct_companion(controllers,port) or hub_companion(controllers,port)
+    except (plistlib.InvalidFileException, ExpatError, subprocess.SubprocessError, OSError, ValueError):
+        return None
+
+
+def diagnostic_port(rows, pinned, companion):
+    # D9 only. Never send a request based solely on a VID/PID match,
+    # and do not move away from an occupied primary location.
+    if not rows or not companion or any(r.get("locationID")==pinned for r in rows):
+        return pinned
+    reverse = isinstance(companion, DirectHs)
+    if isinstance(companion, HubCompanion):
+        # A reconnected dock can reuse locationIDs. Never follow stale IDs,
+        # a pre-existing unrelated device, or an unapproved interface.
+        reverse = companion.reverse
+        parent, other = ((companion.hs_entry, companion.ss_entry) if reverse else
+                         (companion.ss_entry, companion.hs_entry))
+        parents = [d for d in rows if d.get('IORegistryEntryID') == parent]
+        if len(parents) != 1 or sum(d.get('IORegistryEntryID') == other for d in rows) != 1:
+            return pinned
+        targets = [d for d in rows if d.get('locationID') == companion.port]
+        if (len(targets) != 1 or [0, 255, 0, 0] not in interfaces(targets[0]) or
+                not any(d is targets[0] for d in devices(parents))):
+            return pinned
+        companion = companion.port
+    elif reverse:
+        companion = companion.port
+    pair=[r for r in rows if r.get("locationID")==companion]
+    if len(pair)==1:
+        dev=pair[0]
+        if (dev.get("idVendor"),dev.get("idProduct"))!=(0x1209,1):
+            return pinned
+        if reverse:
+            if (dev.get('bcdUSB') in (0x200,0x210) and dev.get('bMaxPacketSize0')==64 and
+                    dev.get('UsbLinkSpeed')==480000000 and [0,255,0,0] in interfaces(dev)):
+                return companion
+            return pinned
+        if (dev.get("bcdUSB") in (0x300,0x310) and dev.get("bMaxPacketSize0")==9 and
+            dev.get("UsbLinkSpeed") in (5000000000,10000000000)):
+            return companion
+    return pinned
+
+
 def identify(rows, port):
     return sorted((r.get("idVendor"), r.get("idProduct"), r.get("IORegistryEntryID"))
                   for r in rows if r.get("locationID") == port)
@@ -56,8 +209,19 @@ def interfaces(node):
 
 
 def details(rows, port):
-    return [dict(entry=r.get("IORegistryEntryID"), product=r.get("USB Product Name"),
-                 interfaces=list(interfaces(r))) for r in rows if r.get("locationID") == port]
+    result = []
+    for r in rows:
+        if r.get("locationID") != port:
+            continue
+        record = dict(entry=r.get("IORegistryEntryID"), product=r.get("USB Product Name"),
+                      interfaces=list(interfaces(r)))
+        # A device can be visible before macOS authorises the interface.
+        # Use the negotiated link, never infer it from bcdUSB or descriptors.
+        rate = r.get("UsbLinkSpeed")
+        if type(rate) is int and 0 < rate <= 80_000_000_000:
+            record["link_bps"] = rate
+        result.append(record)
+    return result
 
 
 def decode_e6(raw):
@@ -71,8 +235,41 @@ def decode_e6(raw):
 
 
 def decode_d9(raw):
-    if not PATTERN.fullmatch(raw) or not raw.startswith((b"HES243-D9000243", b"HES243-DA000243", b"HES243-DB000243", b"HES243-DD000243", b"HES243-DE000243", b"HES243-E2000243", b"HES243-E3000243", b"HES243-E4000243", b"HES243-E5000243", b"HES243-E7000243", b"HES243-E8000243", b"HES243-E9000243", b"HES243-EA000243", b"HES243-EB000243", b"HES243-EC000243", b"HES243-ED000243", b"HES243-EE000243", b"HES243-EF000243", b"HES243-F0000243", b"HES243-F1000243", b"HES243-F2000243", b"HES243-F3000243", b"HES243-F4000243", b"HES243-F5000243", b"HES243-F6000243", b"HES243-F7000243", b"HES243-F8000243")) or zlib.crc32(raw[:88])!=int(raw[88:],16):
+    if not PATTERN.fullmatch(raw) or not raw.startswith((b"HES243-D3000243", b"HES243-D4000243", b"HES243-D5000243", b"HES243-D6000243", b"HES243-D7000243", b"HES243-D8000243", b"HES243-D9000243", b"HES243-DA000243", b"HES243-DB000243", b"HES243-DC000243", b"HES243-DD000243", b"HES243-DE000243", b"HES243-DF000243", b"HES243-E0000243", b"HES243-E1000243", b"HES243-E2000243", b"HES243-E3000243", b"HES243-E4000243", b"HES243-E5000243", b"HES243-E7000243", b"HES243-E8000243", b"HES243-E9000243", b"HES243-EA000243", b"HES243-EB000243", b"HES243-EC000243", b"HES243-ED000243", b"HES243-EE000243", b"HES243-EF000243", b"HES243-F0000243", b"HES243-F1000243", b"HES243-F2000243", b"HES243-F3000243", b"HES243-F4000243", b"HES243-F5000243", b"HES243-F6000243", b"HES243-F7000243", b"HES243-F8000243", b"HES243-F9000243", b"HES243-FA000243", b"HES243-FB000243", b"HES243-FC000243", b"HES243-FD000243", b"HES243-FE000243", b"HES243-FF000243")) or zlib.crc32(raw[:88])!=int(raw[88:],16):
         raise ValueError("bad D9 record or CRC")
+    if raw.startswith(b"HES243-D3"):
+        from hes_app_health import decode
+        return decode(int(raw[i:i+8],16) for i in range(15,87,8))
+    if raw.startswith(b"HES243-D4"):
+        seq,tick,spawns,failed,exec_failed,ms,packed,app_ms,procs=(
+            int(raw[i:i+8],16) for i in range(15,87,8))
+        app,kind,err=packed>>24,(packed>>16)&255,packed&65535
+        if (seq&127!=119 or app>6 or kind>3 or bool(kind)!=bool(err) or
+                (not kind and ms) or (not app and app_ms)):
+            raise ValueError("invalid D4 launch sample")
+        return dict(seq=seq,tick=tick,spawn_returns=spawns,spawn_failures=failed,
+                    exec_failures=exec_failed,fail_ms=ms,fail_kind=kind,fail_errno=err,
+                    app_id=app,app_ms=app_ms,procs=procs>>16,proc_limit=procs&65535)
+    if raw.startswith(b"HES243-E1"):
+        keys=('seq','tick')+CQ_WAIT
+        result=dict(zip(keys,(int(raw[i:i+8],16) for i in range(15,87,8))))
+        if result['seq']&127!=117 or result['cq_mode'] not in CQ_MODES or not result['cq_hz']:
+            raise ValueError("invalid E1 CQ timing")
+        return result
+    for magic,slot,fields in ((b"HES243-E0",0,S1_DIAG), (b"HES243-D8",3,S1_REVOKES),
+                              (b"HES243-DF",37,TOUCH_PATH),
+                              (b"HES243-DC",38,TOUCH_LIVE),
+                              (b"HES243-D5",41,TOUCH_QUIET),
+                              (b"HES243-D6",39,TOUCH_STABILITY),
+                              (b"HES243-D7",43,HID_QUEUE)):
+        if raw.startswith(magic):
+            keys=('seq','tick')+fields
+            result=dict(zip(keys,(int(raw[i:i+8],16) for i in range(15,87,8))))
+            if result['seq']&127!=slot:
+                raise ValueError(f"invalid {magic[-2:].decode()} slot")
+            if fields == HID_QUEUE and queue_state(result) is None:
+                raise ValueError("invalid D7 HID queue state")
+            return result
     if raw.startswith(b"HES243-E5"):
         keys=('seq','tick','persona_set','persona_read','reads','execs','abort6','nil_assert','dropped')
         result=dict(zip(keys,(int(raw[i:i+8],16) for i in range(15,87,8))))
@@ -87,6 +284,40 @@ def decode_d9(raw):
                     gpu_submissions=clients,gpu_busy_pct=busy)
     if raw.startswith(b"HES243-F2"):
         keys=('seq','tick')+('wfe_windows', 'cq_short', 'cq_deadline', 'cq_backoff', 'cq_irq_sleep', 'cq_missed', 'wfe_us')
+        return dict(zip(keys,(int(raw[i:i+8],16) for i in range(15,87,8))))
+    if raw.startswith(b"HES243-FF"):
+        seq,tick,hz,rh,rl,ah,al,ms,wall=(int(raw[i:i+8],16) for i in range(15,87,8))
+        if not hz or seq&127!=15:
+            raise ValueError("invalid FF clock sample")
+        return dict(seq=seq,tick=tick,clock_hz=hz,raw_ticks=(rh<<32)|rl,
+                    mach_ticks=(ah<<32)|al,mach_ms=ms,calendar_ms=wall)
+    if raw.startswith(b"HES243-FE"):
+        keys=('seq','tick')+DPU_COUNTS
+        return dict(zip(keys,(int(raw[i:i+8],16) for i in range(15,87,8))))
+    if raw.startswith(b"HES243-FD"):
+        keys=('seq','tick','ws_pid','ws_pid_changes','ws_bsd_returns','ws_last_bsd',
+              'ws_exits','watchdog_3e9','watchdog_other')
+        return dict(zip(keys,(int(raw[i:i+8],16) for i in range(15,87,8))))
+    if raw.startswith(b"HES243-FC"):
+        keys=('seq','tick')+('present_attempts', 'deferred', 'lock_busy', 'writer_pending', 'copy_changed', 'head_retries', 'last_reason')
+        return dict(zip(keys,(int(raw[i:i+8],16) for i in range(15,87,8))))
+    if raw.startswith(b"HES243-FB"):
+        keys=('seq','tick')+('touch_events', 'contact_frames', 'active_contacts', 'hid_paired', 'hid_down', 'hid_up', 'hid_errors')
+        result=dict(zip(keys,(int(raw[i:i+8],16) for i in range(15,87,8))))
+        flags=result['touch_events']
+        if flags>>24==0xa1:
+            stage=(flags>>16)&255
+            if stage_name(stage) is None:
+                raise ValueError('invalid FB v1 Goodix stage')
+            result['touch_events']=flags&0xffff
+            result['goodix_stage']=stage
+        return result
+    if raw.startswith(b"HES243-FA"):
+        keys=('seq','tick')+('prime_attr', 'selected_khz', 'cap_khz', 'last_set_code', 'get_code', 'get_khz', 'prime_reads')
+        return dict(zip(keys,(int(raw[i:i+8],16) for i in range(15,87,8))))
+    if raw.startswith(b"HES243-F9"):
+        keys=('seq','tick','ws_enter','ws_locked','ws_leave','ws_wait','ws_wait_done',
+              'ws_handoff','ws_handoff_done')
         return dict(zip(keys,(int(raw[i:i+8],16) for i in range(15,87,8))))
     if raw.startswith(b"HES243-F8"):
         keys=('seq','tick','preempt_count','preempt_net','preempt_gross','preempt_bt0',
@@ -210,19 +441,24 @@ def decode_d9(raw):
     return result
 
 
-def build_reader(folder,boot=False):
+def build_reader(folder,boot=False,drain_events=False):
+    if drain_events and not boot:
+        raise ValueError("event draining requires D9")
     exe=Path(folder)/"ep0"
-    subprocess.run(["xcrun","clang",*(["-DHES_BOOT_LOG"] if boot else []),str(Path(__file__).with_name("ep0-read243.c")),
+    subprocess.run(["xcrun","clang",*(["-DHES_BOOT_LOG"] if boot else []),
+                    *(["-DHES_DRAIN_EVENTS"] if drain_events else []),str(Path(__file__).with_name("ep0-read243.c")),
                     "-framework","IOKit","-framework","CoreFoundation","-o",str(exe)],check=True)
     return str(exe)
 
 
 def read_e6(exe,entry,port,decoder=decode_e6,progress=None,quiet=False):
     boot=decoder is decode_d9
+    started=time.monotonic_ns()
     try:
         run=subprocess.run([exe,str(entry),str(port)]+(["quiet"] if boot and quiet else []),capture_output=True,timeout=12 if boot else 5)
     except subprocess.TimeoutExpired as exc:
         run=subprocess.CompletedProcess(exc.cmd,124,exc.stdout or b"",b"EP0 timeout")
+    finished=time.monotonic_ns()
     if run.returncode==2:
         return False
     samples=[]
@@ -239,6 +475,7 @@ def read_e6(exe,entry,port,decoder=decode_e6,progress=None,quiet=False):
     if progress is not None and sequential and not run.returncode:
         progress.extend(samples)
     print(json.dumps(dict(unix_ns=time.time_ns(),entry=entry,ep0=samples,invalid=errors,
+                          read_start_ns=started,read_end_ns=finished,
                           continuous=sequential and run.returncode==0,rc=run.returncode,
                           error=run.stderr.decode(errors="replace"))),flush=True)
     return True
@@ -289,10 +526,18 @@ def main():
     parser.add_argument("--seconds", type=int, default=100)
     parser.add_argument("--resume-port", type=int)
     parser.add_argument("--e6",action="store_true",help="read five HES E6 snapshots on the pinned port")
-    parser.add_argument("--d9",action="store_true",help="poll D9 through F7 system boot progress on the pinned USB port")
+    parser.add_argument("--d9",action="store_true",help="poll D6 through FF system boot progress on the pinned USB port")
+    parser.add_argument('--follow-ss',action='store_true',
+                        help='follow HES D9 between USB 2 and USB 3 on the same physical port')
+    parser.add_argument('--drain-events',action='store_true',
+                        help='read queued D9 log fragments faster within a bounded batch')
     parser.add_argument('--adaptive-usb',action='store_true',
                         help='space D9 batches under heavy UFS reads, may miss queued messages')
     args = parser.parse_args()
+    if args.follow_ss and (not args.d9 or args.e6):
+        parser.error('--follow-ss requires --d9 without --e6')
+    if args.drain_events and (not args.d9 or args.e6):
+        parser.error('--drain-events requires --d9 without --e6')
     pressure=ReadPressure()
     next_read=0
     previous_entry=None
@@ -300,18 +545,29 @@ def main():
     failures=0
     if args.e6 or args.d9:
         temp=tempfile.TemporaryDirectory()
-        exe=build_reader(temp.name,args.d9)
+        exe=build_reader(temp.name,args.d9,args.drain_events)
         attempted=set()
     rows = snapshot()
-    port = locate(rows, args.serial) if args.resume_port is None else args.resume_port
+    pinned = locate(rows, args.serial) if args.resume_port is None else args.resume_port
+    companion = companion_snapshot(pinned) if args.follow_ss else None
     start = time.monotonic()
     previous = None
     while True:
+        poll_delay=0.2
         now = round(time.monotonic()-start, 3)
+        port = diagnostic_port(rows,pinned,companion)
         current = identify(rows, port) if rows is not None else "sample_error"
         info = details(rows, port) if rows is not None else None
         if previous != (current, info):
-            print(json.dumps(dict(seconds=now, unix_ns=time.time_ns(), location=port, devices=current, details=info)), flush=True)
+            # Query a marker only on an enumeration transition. Do not add
+            # ioreg calls to steady D9 polling or use the marker for pairing.
+            published = info
+            if (args.d9 and info and len(info) == len(current) == 1 and
+                    current[0][:2] == HES and current[0][2] and info[0]["interfaces"]):
+                rate, marker = observe_cable(current[0][2])
+                if marker and rate and rate == info[0].get("link_bps"):
+                    published = [dict(info[0], cable_port=marker[0], cable_code=marker[1])]
+            print(json.dumps(dict(seconds=now, unix_ns=time.time_ns(), location=port, devices=current, details=published)), flush=True)
             previous = (current, info)
         # A new enumeration must not inherit the old device's backoff. A failed
         # ioreg snapshot, however, is not evidence of a disconnect.
@@ -336,12 +592,14 @@ def main():
                     if quiet: delay=max(delay,0.85)
                     if args.adaptive_usb:
                         delay=max(delay,pressure.delay(batch,time.monotonic()))
+                    if args.drain_events and delay<=0.05 and sum("part" in x for x in batch)>=16:
+                        poll_delay=0.06
                     next_read=time.monotonic()-start+delay
                 elif read_e6(exe,entry,port):
                     attempted.add(entry)
         if now >= args.seconds:
             break
-        time.sleep(0.2)
+        time.sleep(poll_delay)
         rows = poll()
 
 

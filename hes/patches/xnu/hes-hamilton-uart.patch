@@ -1,0 +1,36 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7234,12 +7234,30 @@
+ 		if (exec_env_state == 0) {
+ 			exec_env_state = PE_parse_boot_arg_str("exec-env", exec_env, sizeof(exec_env)) ? 2 : 1;
+ 		}
+-		const char *colon = exec_env_state == 2 ? strchr(exec_env, ':') : NULL;
+ 		const char *path = imgp->ip_strings + strlen(EXECUTABLE_KEY);
++		const char *rule = exec_env_state == 2 ? exec_env : NULL;
++#if defined(HES_M6_SYSTEM_BT) && HES_M6_SYSTEM_BT
++		/* HES Hamilton already has firmware and speaks H4 on cu.BLTH.
++		 * Explicitly select the system UART pair, so the no-dongle
++		 * fallback does not also select a Broadcom controller. Keep
++		 * the UART pre-stop callback, the launch job and all overrides.
++		 * DarwinBoot has no spare space for another boot argument. */
++		if (rule == NULL && strcmp(path, "/usr/sbin/bluetoothd") == 0) {
++			const char *key = "BT_HCI_TRANSPORT=";
++			const char *cur = imgp->ip_endargv;
++			while (cur < imgp->ip_strendp && strncmp(cur, key, strlen(key)) != 0) {
++				cur += strlen(cur) + 1;
++			}
++			if (cur == imgp->ip_strendp) {
++				rule = "bluetoothd:BT_HCI_TRANSPORT=H4BC:POSIX";
++			}
++		}
++#endif
++		const char *colon = rule ? strchr(rule, ':') : NULL;
+ 		const char *base = strrchr(path, '/');
+ 		base = base ? base + 1 : path;
+-		if (colon && strlen(base) == (size_t)(colon - exec_env) &&
+-		    strncmp(base, exec_env, colon - exec_env) == 0) {
++		if (colon && strlen(base) == (size_t)(colon - rule) &&
++		    strncmp(base, rule, colon - rule) == 0) {
+ 			for (const char *item = colon + 1; *item != '\0';) {
+ 				const char *end = strchr(item, ',');
+ 				size_t len = end ? (size_t)(end - item) : strlen(item);

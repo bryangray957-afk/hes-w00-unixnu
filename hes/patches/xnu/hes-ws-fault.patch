@@ -1,0 +1,94 @@
+--- a/bsd/kern/kdebug_triage.c
++++ b/bsd/kern/kdebug_triage.c
+@@ -122,6 +122,35 @@
+ 	return;
+ }
+ 
++/*
++ * Keep only recent VM triage numbers. Reading the kernel's full triage
++ * buffer would allocate memory and consume records wanted by CrashReporter.
++ * One atomic word per event; no path, address, payload or pointer retained.
++ */
++static uint64_t hes_vm_events[128];
++static uint32_t hes_vm_index;
++
++unsigned hes_recent_vm_codes(uint64_t tid);
++unsigned
++hes_recent_vm_codes(uint64_t tid)
++{
++	if (!tid || tid > UINT32_MAX) {
++		return 0;
++	}
++	const uint32_t end = __atomic_load_n(&hes_vm_index, __ATOMIC_RELAXED);
++	const uint32_t now = (uint32_t)(mach_continuous_time() >> 20);
++	unsigned packed = 0, shift = 0;
++	for (unsigned i = 1; i <= 128 && shift < 24; ++i) {
++		uint64_t v = __atomic_load_n(&hes_vm_events[(end - i) & 127], __ATOMIC_RELAXED);
++		if ((v >> 32) != tid || ((now - (uint32_t)(v >> 8)) & 0xffffff) > 32) {
++			continue;
++		}
++		packed |= (unsigned)(v & 0xff) << shift;
++		shift += 8;
++	}
++	return packed;
++}
++
+ static void
+ _write_triage_record_nopreempt(uintptr_t debugid, uintptr_t arg, uintptr_t thread_id)
+ {
+@@ -167,6 +196,14 @@
+ 			kd->arg4 = debugid;
+ 			kd->arg5 = thread_id;
+ 			kd->timestamp = now;
++
++			if (KDBG_TRIAGE_EXTRACT_CLASS(debugid) == KDBG_TRIAGE_SUBSYS_VM &&
++			    thread_id && thread_id <= UINT32_MAX && KDBG_TRIAGE_EXTRACT_CODE(debugid) <= 255) {
++				uint32_t n = __atomic_fetch_add(&hes_vm_index, 1u, __ATOMIC_RELAXED);
++				uint64_t v = ((uint64_t)thread_id << 32) | (((now >> 20) & 0xffffff) << 8) |
++				    KDBG_TRIAGE_EXTRACT_CODE(debugid);
++				__atomic_store_n(&hes_vm_events[n & 127], v, __ATOMIC_RELAXED);
++			}
+ 
+ 			os_atomic_inc(&kdsp_actual->kds_bufcnt, release);
+ 			break;
+--- a/bsd/uxkern/ux_exception.c
++++ b/bsd/uxkern/ux_exception.c
+@@ -175,8 +175,11 @@
+ 	if (exception == EXC_BAD_ACCESS && !strcmp(p->p_comm, "WindowServer")) {
+ 		extern void hes_record(const char *);
+ 		char line[96];
+-		snprintf(line, sizeof(line), "MARK WSFAULT pid=%d code=%llx sig=%d",
+-		    proc_getpid(p), (unsigned long long)code, ux_signal);
++		extern unsigned hes_recent_vm_codes(uint64_t);
++		unsigned vm = hes_recent_vm_codes(thread_tid(thread));
++		snprintf(line, sizeof(line), "MARK WSFAULT pid=%d code=%llx sig=%d vm=%u/%u/%u",
++		    proc_getpid(p), (unsigned long long)code, ux_signal, vm & 255,
++		    (vm >> 8) & 255, (vm >> 16) & 255);
+ 		hes_record(line);
+ 	}
+ 
+--- a/bsd/vm/vnode_pager.c
++++ b/bsd/vm/vnode_pager.c
+@@ -580,7 +580,22 @@
+ ktriage_encode_v_tag_and_error(vnode_t vp, int error)
+ {
+ 	uint64_t tag = vp->v_tag;
+ 	uint32_t ktriage_error = (uint32_t)error;
++	/* Only failed VNOP_PAGEIN calls pass a nonzero error here. Keep
++	 * the filesystem class and errno before PAGER_ERROR replaces it. */
++	if (error && !strcmp(proc_best_name(current_proc()), "WindowServer")) {
++		static unsigned failures;
++		unsigned n = __atomic_add_fetch(&failures, 1u, __ATOMIC_RELAXED);
++		if (n <= 4 || !(n & (n - 1))) {
++			extern void hes_record(const char *);
++			mount_t mp = vnode_mount(vp);
++			uint64_t flags = mp ? vfs_flags(mp) : 0;
++			char line[96];
++			snprintf(line, sizeof(line), "MARK WSPAGE pid=%d err=%d fs=%u ro=%u root=%u n=%u",
++			    proc_selfpid(), error, (unsigned)tag, !!(flags & MNT_RDONLY), !!(flags & MNT_ROOTFS), n);
++			hes_record(line);
++		}
++	}
+ 	return tag << 32 | ktriage_error;
+ }
+ 

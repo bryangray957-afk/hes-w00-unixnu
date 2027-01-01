@@ -2,6 +2,12 @@
 #include "canoe_iova.h"
 #include "canoe_its.h"
 #include "tlb.h"
+#ifdef HES_UFS_DATA
+#include "canoe_data_map.h"
+#elif defined(HES_ROOT_STAGE)
+#include "canoe_root.h"
+#include "canoe_fixed_map.h"
+#endif
 namespace hesufs {
 // Dedicated address space on the bank already routed solely to SID 0x60.
 // Keep SMR/S2CR, GR1, USB's CB3 and global invalidation registers untouched.
@@ -14,9 +20,27 @@ struct CanoeS1 {
     static constexpr uint64_t msiEntry=uint64_t(CanoeIts::translator&~4095u)|(3ull<<53)|0xe4b;
     static_assert(client+CanoeIova::wideBytes<=msiPage,"MSI overlaps client IOVAs");
     static constexpr unsigned original=0x0a9f00e0,request=0x1027;
-    static constexpr unsigned tableCount=9;
+    static constexpr unsigned baseTables=9;
+#ifdef HES_UFS_DATA
+    static constexpr unsigned tableCount=hesstore::DataMap::total;
+    static_assert(hesstore::DataMap::leaf==baseTables && msiPage+4096==hesstore::DataCommand::bus);
+#elif defined(HES_ROOT_STAGE)
+    static constexpr unsigned tableCount=FixedMap<RootRead>::total;
+    static_assert(FixedMap<RootRead>::leaf==baseTables && msiPage+4096==RootRead::bus);
+#else
+    static constexpr unsigned tableCount=baseTables;
+#endif
     enum Phase:unsigned { Off, Prepared, Switching, Live, Restored, Isolated };
     unsigned stats[7]{},ctl=0,pool=0;
+    // This is a bound on one group of completed reads, independent of MCQ
+    // depth. A command can own two separate 28-page PRDs.
+    static constexpr unsigned maxCommands=4;
+#ifdef HES_S1_FOUR_READS
+    static constexpr unsigned maxJoined=2*maxCommands;
+    static_assert(maxJoined*CanoePool::width<=512,"stay within leaf invalidate budget");
+#else
+    static constexpr unsigned maxJoined=maxCommands;
+#endif
     uint64_t tableBase=0,used=0;
     volatile uint64_t *msiLeaf=nullptr;
     Tables tables{};
@@ -60,16 +84,24 @@ struct CanoeS1 {
         }
         for(unsigned i=0;i<bytes;i+=4096)
             if(!tables.mapCoherentRW(extra+i,extension+i))return false;
-        msiLeaf=va+tableCount*512-1;
+        msiLeaf=va+baseTables*512-1;
         pool=base;tableBase=pa;stage(Prepared);return true;
     }
     enum Check { Full, BeforeInstall, Owned };
     template<class IO> bool current(IO &io, Check check=Full){
         if(phase()!=Live)return false;
-        unsigned fsr=io.faultStatus();
-        if((fsr&~0x600u) || io.contextRead(0)!=ctl ||
-           (check!=BeforeInstall && (io.readContext64(0x20)!=tableBase || io.contextRead(0x30)!=0x803518)) ||
-           (check==Full && (io.readGr1(0)!=0x1f000 || io.readGr1(0x800)!=1))){
+        uint32_t control=0,tcr=0,fsr=0;
+        uint64_t ttbr0=0;
+        const bool tables=check!=BeforeInstall;
+        io.readContextState(control,fsr,tables?&tcr:nullptr,tables?&ttbr0:nullptr);
+        bool ok=(fsr&~0x600u)==0 && control==ctl &&
+                (!tables || (ttbr0==tableBase && tcr==0x803518));
+        if(ok && check==Full){
+            uint32_t first=0,at800=0;
+            io.readGr1Pair(first,at800);
+            ok=first==0x1f000 && at800==1;
+        }
+        if(!ok){
             __atomic_store_n(stats+6,fsr,__ATOMIC_RELAXED);
             return isolate(14);
         }
@@ -133,29 +165,93 @@ struct CanoeS1 {
            io.faultStatus()!=0x400 || !io.quiet() || !io.contextOwned(0))return isolate(11);
         reason(12);stage(Restored);return true;
     }
+    // Keep the four measured stages disjoint. ASID synchronization includes
+    // its own ownership reads. All other context checks count as validation.
+    enum Part { TablesWork, Publish, Sync, Validate };
+    template<class IO,class Fn> static inline bool measure(IO &io,Part part,Fn fn){
+#ifdef HES_S1_DIAG
+        auto start=io.diagClock();
+        bool ok=fn();
+        io.diagCharge(part,start,io.diagClock());
+        return ok;
+#else
+        (void)io;(void)part;
+        return fn();
+#endif
+    }
     template<class IO> struct Ops {
         CanoeS1 &d; IO &io;
         bool defer=false;
+        unsigned pendingCount=0;
+        // The last range joins the deferred ones in place. Avoid a second
+        // array on the kernel stack while all leases are still reserved.
+        TlbRange pending[CanoeS1::maxJoined]{};
+#ifdef HES_ROOT_STAGE
+        bool stagingRoots=false;
+#endif
         bool mapClientPages(uint64_t bus,const CanoePool::Scatter &s){
             for(unsigned i=0;i<s.count;i++){
                 auto pa=s.pa[i];
                 if(!CanoePool::validClient(pa,1,d.pool) ||
                     (pa>=d.tableBase && pa<d.tableBase+tableCount*4096))return false;
             }
-            return d.tables.mapCoherentPages(bus,s.pa,s.count);
+            return measure(io,TablesWork,[&]{return d.tables.mapCoherentPages(bus,s.pa,s.count);});
         }
+#ifdef HES_ROOT_STAGE
+        bool mapRootPages(uint64_t bus,const uint64_t *pa,unsigned count,uint16_t *index){
+            for(unsigned i=0;i<count;++i){
+                if(!CanoePool::validClient(pa[i],1,d.pool) ||
+                   (pa[i]>=d.tableBase && pa[i]<d.tableBase+tableCount*4096))return false;
+            }
+            return measure(io,TablesWork,[&]{return d.tables.mapCoherentPages(bus,pa,count,index);});
+        }
+#endif
         bool update(uint64_t bus,size_t n,bool remove){
-            return d.tables.update(bus,n,remove,[&](uint64_t,size_t){
-                // Every client leaf starts invalid. A lease is returned to the
-                // allocator only after a completed invalidate on removal.
-                // Publish fresh translations with the coherent table barrier,
-                // retaining the context ownership check before submission.
-                if(defer)return true;
-                if(!io.publishTables(d.tableBase))return false;
-                // Both paths just validated GR1 via contextOwned(). Still
-                // check faults, control, TTBR and TCR before returning.
-                return (remove?syncAsid(io,0):io.contextOwned(0)) && d.current(io,Owned);
+#ifdef HES_S1_DIAG
+            auto start=io.diagClock();
+            bool reached=false;
+#endif
+            bool ok=d.tables.update(bus,n,remove,[&](uint64_t a,size_t len){
+#ifdef HES_S1_DIAG
+                // Stop the table timer before the callback publishes anything.
+                reached=true;
+                io.diagCharge(TablesWork,start,io.diagClock());
+#endif
+#ifdef HES_ROOT_STAGE
+                // The lock owner publishes all staged installs together.
+                // Never add a fresh install to the revoke range list.
+                if(!remove && stagingRoots)return true;
+#endif
+                // A paired mapping or removal has one publication. Never
+                // recycle an IOVA before a completed invalidate on removal.
+                if(defer){
+                    if(pendingCount>=CanoeS1::maxJoined-1)return false;
+                    pending[pendingCount++]={a,len};
+                    return true;
+                }
+                if(!measure(io,Publish,[&]{return io.publishTables(d.tableBase);}))return false;
+                bool ready;
+                if(remove){
+                    // One leaf-range invalidate covers every slice of a joined
+                    // removal (earlier slices deferred their sync above).
+                    pending[pendingCount]={a,len};
+                    ready=measure(io,Sync,[&]{
+#ifdef HES_ROOT_STAGE
+                        // Dedicated UFS CB0/ASID 0. Keep small reads local.
+                        // Cap a 1 MiB revoke at one invalidate instead of 256.
+                        return syncAsidPages(io,0,pending,pendingCount+1,16);
+#else
+                        return syncAsidPages(io,0,pending,pendingCount+1);
+#endif
+                    });
+                    pendingCount=0;
+                }else ready=measure(io,Validate,[&]{return io.contextOwned(0);});
+                return ready && measure(io,Validate,[&]{return d.current(io,Owned);});
             });
+#ifdef HES_S1_DIAG
+            if(!reached)io.diagCharge(TablesWork,start,io.diagClock());
+#endif
+            return ok;
         }
         bool commit(uint64_t bus,size_t n){return update(bus,n,false);}
         bool unmapAndDrain(uint64_t bus,size_t n){return update(bus,n,true);}
@@ -167,7 +263,7 @@ struct CanoeS1 {
     template<class IO> CanoeIova::Result map(IO &io,const CanoePool::Scatter &sg,Mapping &m,
                         const CanoePool::Scatter *second=nullptr,Mapping *next=nullptr){
         if((second==nullptr)!=(next==nullptr) || &m==next)return CanoeIova::Unavailable;
-        if(!current(io,BeforeInstall))return CanoeIova::Quarantined;
+        if(!measure(io,Validate,[&]{return current(io,BeforeInstall);}))return CanoeIova::Quarantined;
         static_assert(CanoePool::slots==64,"one bit per client lease");
         const uint64_t spare=~used;
         if(!spare || (second && !(spare & (spare-1))))return CanoeIova::Unavailable;
@@ -196,19 +292,102 @@ struct CanoeS1 {
         }else if(result==CanoeIova::Quarantined)isolate(15);
         return result;
     }
-    template<class IO> bool release(IO &io,const Mapping &m,bool completed,const Mapping *next=nullptr){
-        // One ASID invalidate covers both ranges. If a command did not
-        // complete, keep both leases pinned. Never return a partial pair.
-        Ops<IO> ops{*this,io,next!=nullptr};
-        if(!current(io) || !clients.release(ops,m.index,m.lease,completed))return isolate(16);
-        if(next){
-            ops.defer=false;
-            if(!clients.release(ops,next->index,next->lease,true))return isolate(16);
-            used&=~(1ull<<next->index);
+#ifdef HES_ROOT_STAGE
+    // Scratch belongs to a wired, synchronous request. Only the lock
+    // owner touches it from admission to the final context readback.
+    struct RootInstall {
+        const uint64_t *pa=nullptr;
+        unsigned n=0;
+        uint16_t *index=nullptr;
+        Mapping mapping{};
+        CanoeIova::Result result=CanoeIova::Unavailable;
+    };
+    struct RootGroup {
+        RootInstall *item[maxCommands]{};
+        unsigned count=0,installed=0;
+    };
+    template<class IO> bool stageRoots(Ops<IO> &ops,RootGroup &g){
+        static_assert(RootRead::clientBase==client && RootRead::slots==CanoePool::slots &&
+                      RootRead::unit==CanoePool::width && client+CanoeIova::wideBytes<=msiPage);
+        if(!g.count || g.count>maxCommands || g.installed)return false;
+        ops.stagingRoots=true;
+        for(unsigned k=0;k<g.count;k++){
+            if(!g.item[k])return false;
+            auto &in=*g.item[k];
+            in.result=CanoeIova::Unavailable;
+            in.mapping={};
+            if(!in.pa || !in.n || in.n>RootRead::maxPages || !in.index)continue;
+            const unsigned run=RootRead::units(in.n);
+            const uint64_t free=~used;
+            uint64_t heads=free;
+            for(unsigned i=1;i<run;i++)heads&=free>>i;
+            if(!heads)continue;
+            unsigned tag=__builtin_ctzll(heads);
+            in.result=clients.mapRoot(ops,tag,in.pa,in.n,in.index,in.mapping.lease);
+            if(in.result==CanoeIova::Quarantined)return false;
+            if(in.result!=CanoeIova::Mapped)continue;
+            in.mapping.index=tag;
+            used|=((1ull<<run)-1)<<tag;
+            ++g.installed;
+            __atomic_add_fetch(stats+3,in.n,__ATOMIC_RELAXED);
         }
-        used&=~(1ull<<m.index);
-        __atomic_add_fetch(stats+4,next?2u:1u,__ATOMIC_RELAXED);
+        ops.stagingRoots=false;
         return true;
+    }
+    // One guard, one publication and one owner/readback check. No request
+    // may use its mapping before true is returned. On failure the entire
+    // domain is isolated and the caller quarantines all offered requests.
+    template<class IO> bool mapRoots(IO &io,RootGroup &g){
+        Ops<IO> ops{*this,io};
+        if(!measure(io,Validate,[&]{return current(io,BeforeInstall);}))return false;
+        if(!stageRoots(ops,g))return isolate(15);
+        if(!g.installed)return true;
+        if(!measure(io,Publish,[&]{return io.publishTables(tableBase);}) ||
+           !measure(io,Validate,[&]{return io.contextOwned(0);}) ||
+           !measure(io,Validate,[&]{return current(io,Owned);}))return isolate(15);
+        return true;
+    }
+    template<class IO> CanoeIova::Result mapRoot(IO &io,const uint64_t *pa,unsigned n,
+                                                uint16_t *index,Mapping &m){
+        RootInstall request{pa,n,index};
+        RootGroup g{{&request},1};
+        bool ok=mapRoots(io,g);
+        m=ok?request.mapping:Mapping{};
+        return ok?request.result:CanoeIova::Quarantined;
+    }
+#endif
+    template<class IO> bool releaseMany(IO &io,const Mapping &m,bool completed,
+                                       const Mapping *const *peers,unsigned count
+#ifdef HES_ROOT_STAGE
+                                       ,RootGroup *incoming=nullptr
+#endif
+                                       ){
+        // One invalidate covers all ranges. If a command did not complete,
+        // keep every lease pinned. Never return a partial group.
+        if((!peers && count) || count > CanoeS1::maxJoined-1)return isolate(16);
+        Ops<IO> ops{*this,io,count!=0};
+        uint64_t retired=0;
+        if(!completed || !measure(io,Validate,[&]{return current(io);}))return isolate(16);
+#ifdef HES_ROOT_STAGE
+        // Reserve fresh, disjoint IOVAs while every old owner is still
+        // live. The final removal publishes both sets, validates ownership,
+        // drains revoked addresses and checks the domain before any reply.
+        if(incoming && !stageRoots(ops,*incoming))return isolate(16);
+#endif
+        if(!clients.release(ops,m.index,m.lease,completed,&retired))return isolate(16);
+        for(unsigned i=0;i<count;i++){
+            ops.defer=(i + 1u < count);
+            const Mapping &peer=*peers[i];
+            if(!clients.release(ops,peer.index,peer.lease,true,&retired))return isolate(16);
+        }
+        // Keep the entire group reserved if any later slice fails.
+        used&=~retired;
+        __atomic_add_fetch(stats+4,count+1u,__ATOMIC_RELAXED);
+        return true;
+    }
+    template<class IO> bool release(IO &io,const Mapping &m,bool completed,const Mapping *next=nullptr){
+        const Mapping *one=next;
+        return releaseMany(io,m,completed,next?&one:nullptr,next?1u:0u);
     }
 };
 }

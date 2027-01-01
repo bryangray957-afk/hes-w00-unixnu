@@ -56,7 +56,7 @@ struct Mock {
     }
     bool arm(unsigned n){arms=n;return bad!=9;}
     bool disarm(unsigned n){return n==arms;}
-    void wait(unsigned,bool=false){
+    void wait(unsigned,bool=false,unsigned=0){
         assert(pending);
         if(bad==2)return;
         unsigned q=(pending&2)?1:0,b=CanoeMcq::op(q);
@@ -162,7 +162,9 @@ struct StreamMock:Mock {
         reg[(b+192)/4]=1;reg[8]|=CanoeMcq::event;
         inflight&=~(1u<<id);
     }
-    void wait(unsigned,bool=false){
+    unsigned maxBusy=0;
+    void wait(unsigned,bool=false,unsigned busy=0){
+        if(busy>maxBusy)maxBusy=busy;
         assert(inflight);
         if(bad==2)return;
         do{complete();}while(bad==8 && inflight);
@@ -223,7 +225,7 @@ int main(){
         CanoeMcq ctl;ctl.macDepth=16;ctl.extraBus=sim.extension;ctl.extraMem=sim.extra;
         assert(ctl.start(sim));
         Feed feed{sim};
-        unsigned tag=feed.pool.submit(57510656+456,28,sim.client,nullptr,sim.client+28*4096);
+        unsigned tag=feed.pool.submit(57510656+456,56,sim.client,nullptr,sim.client+28*4096);
         assert(tag==15);
         auto &j=feed.pool.job[tag];
         switch(fault){
@@ -302,6 +304,7 @@ int main(){
         for(unsigned i=0;i<16;i++)feed.add();
         while(feed.pool.n)assert(ctl.stream(sim,feed));
         assert(ctl.peak==depth && ctl.completed==48);
+        assert(sim.maxBusy==(depth<16?depth:16));
         if(depth>1 && depth<16)assert(ctl.refills);
     }
     puts("Sixteen tags, reversed and coalesced CQEs, live refill, faults and wrap OK");

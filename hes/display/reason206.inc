@@ -192,7 +192,7 @@ struct HesPinned206 {
                     for(unsigned i=0;i<6;i++)if(config[i]!=after[i])mismatch|=1u<<(8+i);
                     if(mismatch)return false;
                     sample=2;
-
+    
                     bool ok=event.runPinned([&](){
                         sync();
                         sample=3;
@@ -415,7 +415,7 @@ struct HesPinned206 {
                                                 if(dwc[448]!=old)trial206=3;
                                                 else if(!idle() || ctrl!=saved)trial206=4;
                                             }else trial206=4;
-
+                                            
                                         }
                                     }
                                 }

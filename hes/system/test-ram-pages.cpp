@@ -7,20 +7,19 @@
 
 static std::unordered_set<void *> chunks;
 static unsigned requests;
-static bool failBatch;
-static void *IOMalloc(size_t n) {
-    assert(n > 32 * 1024 && n <= 256 * 1024);
-    if (failBatch) return nullptr;
-    void *p = malloc(n);
+static unsigned failAt = ~0u;
+extern "C" uint8_t *hes_ram_page_take() {
+    if (requests == failAt) return nullptr;
+    void *p = malloc(4096);
     assert(p && chunks.insert(p).second);
     ++requests;
-    return memset(p, 0xa5, n);
+    return static_cast<uint8_t *>(memset(p, 0xa5, 4096));
 }
-static void IOFree(void *p, size_t n) {
-    assert(n > 32 * 1024 && n <= 256 * 1024);
+extern "C" void hes_ram_page_give(uint8_t *p) {
     assert(chunks.erase(p) == 1);
     free(p);
 }
+#define HES_RAM_VM_BYTES 4096
 #include "ram_pages.h"
 
 struct IOBlockStorageDeviceExtent { uint64_t blockStart, blockCount; };
@@ -76,9 +75,21 @@ int main(int argc, char **argv) {
     seed.index = static_cast<uint64_t *>(ops.zero(seed.capacity*8));
     pool.enabled = true;
     assert(seedImportSparse(seed,blob.data(),blob.size(),pool));
-    pool.indexSeed(seed);
     auto count = seed.count;
-    assert(requests == (count+62)/63);
+    assert(requests == count && chunks.size() == count);
+    // Abort a second import before the index is transferred to sparse.
+    SeedDisk partialSeed = seed;
+    partialSeed.page = static_cast<uint8_t **>(ops.zero(seed.capacity*8));
+    partialSeed.index = static_cast<uint64_t *>(ops.zero(seed.capacity*8));
+    partialSeed.count = partialSeed.resident = 0;
+    failAt = requests + 1;
+    assert(!seedImportSparse(partialSeed,blob.data(),blob.size(),pool));
+    assert(partialSeed.count == 1);
+    pool.clear(partialSeed,disk);
+    assert(!partialSeed.count && chunks.size() == count);
+    free(partialSeed.page);
+    free(partialSeed.index);
+    failAt = ~0u;
     disk.bytes = seed.bytes;
     ops.fail = true;
     assert(!hesVolatileData(seed,disk,ops) && seed.count == count);
@@ -98,8 +109,8 @@ int main(int argc, char **argv) {
     dev.report();
     assert(mark.find("MARK RAM4K n="+std::to_string(count)+" ") == 0);
     assert(mark.find("upl=91/89 vm=2") != std::string::npos);
-    printf("Seed: %llu nonzero pages in %u batches. All seed extents match.\n",
-           (unsigned long long)count, requests);
+    printf("Seed: %llu nonzero pages, %u live mappings. All seed extents match.\n",
+           (unsigned long long)count, unsigned(chunks.size()));
     IOBlockStorageDeviceExtent whole{0,disk.bytes/512};
     dev.direct = true;
     assert(dev.doUnmap(&whole,1,0) == kIOReturnUnsupported);
@@ -118,7 +129,7 @@ int main(int argc, char **argv) {
     assert(!dev.locked && disk.resident==count*4096);
     assert(dev.doUnmap(&whole,1,1)==0 && chunks.empty());
     assert(pool.trims == count && !disk.resident && !native_ram_block_resident_bytes);
-    // An all-zero transfer to holes must not allocate one batch per page.
+    // An all-zero transfer to holes must reuse one mapping for the request.
     ZeroInput zero;
     const unsigned before = requests;
     assert(pool.write(disk,0,4u<<20,zero,oom)==(4u<<20) && !oom);
@@ -126,13 +137,13 @@ int main(int argc, char **argv) {
 
     // Force failures at the first allocation and after one page of a split write.
     memset(ops.buf,0x37,sizeof(ops.buf));
-    failBatch = true;
+    failAt = requests;
     assert(!pool.write(disk,0,512,ops,oom) && oom);
-    failBatch = false;
+    failAt = ~0u;
     for (unsigned i=0;i<62;++i) assert(pool.write(disk,i*4096,4096,ops,oom)==4096 && !oom);
-    failBatch = true;
+    failAt = requests + 1;
     assert(pool.write(disk,62*4096,8192,ops,oom)==4096 && oom && !disk.pages[63]);
-    failBatch = false;
+    failAt = ~0u;
     Short shortIO;
     memset(shortIO.buf,0x7f,4096);
     assert(!pool.write(disk,63*4096,4096,shortIO,oom) && !oom && !disk.pages[63]);
@@ -140,7 +151,7 @@ int main(int argc, char **argv) {
     assert(pool.write(disk,63*4096,4096,shortIO,oom)==100);
     for(unsigned j=0;j<4096;j++) assert(disk.pages[63][j]==(j<100 ? 0x7f : 0));
     IOBlockStorageDeviceExtent partial{63*8,1};
-    assert(dev.doUnmap(&partial,1,0)==0 && !disk.pages[63] && chunks.size()==1);
+    assert(dev.doUnmap(&partial,1,0)==0 && !disk.pages[63] && chunks.size()==63);
     partial = {62*8+6,3};
     assert(dev.doUnmap(&partial,1,0)==0 && disk.pages[62] && !disk.pages[63]);
     for(unsigned j=0;j<4096;j++) assert(disk.pages[62][j]==(j<3072 ? 0x37 : 0));
@@ -148,8 +159,8 @@ int main(int argc, char **argv) {
     assert(!pool.write(disk,disk.bytes-512,1024,ops,oom));
     assert(dev.doUnmap(&whole,1,0)==0 && !disk.resident && chunks.empty());
 
-    // The last 257 pages exercise high reverse indexes, partial sectors,
-    // duplicate trims, random compaction, batch boundaries and zero holes.
+    // The last 257 pages exercise high indexes, partial sectors,
+    // duplicate trims, random discard, page boundaries and zero holes.
     std::mt19937 random(2401);
     constexpr unsigned span = 257*4096;
     const uint64_t base = disk.bytes-span;
@@ -167,7 +178,7 @@ int main(int argc, char **argv) {
             memcpy(ref.data()+start,ops.buf,n);
         }
         assert(ramSparseIO(disk,false,base+start,n,ops,oom)==n && !memcmp(ref.data()+start,ops.buf,n));
-        assert(chunks.size()==(disk.resident/4096+62)/63);
+        assert(chunks.size()==disk.resident/4096);
         if (k%101==0 || k==19999) {
             for(unsigned pos=0;pos<span;pos+=4096) {
                 assert(ramSparseIO(disk,false,base+pos,4096,ops,oom)==4096);
@@ -180,10 +191,13 @@ int main(int argc, char **argv) {
     requests=0;
     memset(ops.buf,0x7b,sizeof(ops.buf));
     for(unsigned i=0;i<63953;++i) assert(pool.write(disk,i*4096ull,4096,ops,oom)==4096);
-    assert(requests==1016 && disk.resident==63953ull*4096);
+    assert(requests==63953 && disk.resident==63953ull*4096);
     assert(pool.sample(disk.resident) && !pool.sample(disk.resident));
-    printf("Synthetic 63953 distinct pages: %u large allocations. OOM, short I/O, 20000 mixed operations OK.\n",requests);
-    pool.clear();
-    assert(chunks.empty());
+    auto *last = disk.pages[63952];
+    IOBlockStorageDeviceExtent firstPage{0,8};
+    assert(dev.doUnmap(&firstPage,1,0)==0 && disk.pages[63952]==last && chunks.size()==63952);
+    printf("Synthetic 63953 distinct pages: %u owned pages, no batch moves. OOM, short I/O, 20000 mixed operations OK.\n",requests);
+    pool.clear(seed,disk);
+    assert(chunks.empty() && !disk.resident);
     free(disk.pages);
 }

@@ -1,0 +1,229 @@
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -841,6 +841,113 @@
+ 	thread_unlock(thread);
+ }
+ 
++/* Only numeric timings for main threads, never task pointers. Thread IDs
++ * are unique for a boot. The slow-wake path does no task lookups, tracing,
++ * allocations or additional clock reads, and acquires no locks. */
++uint64_t hes_click_tid[6];
++uint64_t hes_click_at;
++static uint64_t hes_click_kinds[6];
++static uint64_t hes_click_unit;
++static uint64_t hes_click_wake[6], hes_click_run[6], hes_click_bins[6];
++void hes_click_save_kind(uint64_t, uint64_t, unsigned);
++void hes_click_arm(uint64_t, uint64_t);
++bool hes_click_read(uint64_t, char *);
++
++void
++hes_click_arm(uint64_t up, uint64_t step)
++{
++	__atomic_store_n(&hes_click_at, 0, __ATOMIC_RELEASE);
++	if (!up || !step || step > 1000000) return;
++	for (unsigned i = 0; i < 6; ++i) {
++		__atomic_store_n(&hes_click_kinds[i], 0, __ATOMIC_RELAXED);
++		__atomic_store_n(&hes_click_bins[i], 0, __ATOMIC_RELAXED);
++		__atomic_store_n(&hes_click_wake[i], 0, __ATOMIC_RELAXED);
++		__atomic_store_n(&hes_click_run[i], 0, __ATOMIC_RELAXED);
++	}
++	__atomic_store_n(&hes_click_unit, step, __ATOMIC_RELAXED);
++	__atomic_store_n(&hes_click_at, up, __ATOMIC_RELEASE);
++}
++
++/* waitq detachment clears block_hint before thread_unblock runs. Preserve
++ * the numeric kind only for a monitored thread. The same thread lock
++ * protects last_run_time, which identifies this particular sleep. */
++void
++hes_click_save_kind(uint64_t tid, uint64_t from, unsigned hint)
++{
++	if (!tid || !from || !hint) return;
++	for (unsigned i = 0; i < 6; ++i) {
++		if (__atomic_load_n(&hes_click_tid[i], __ATOMIC_RELAXED) == tid) {
++			__atomic_store_n(&hes_click_kinds[i], (from << 6) | (hint & 63), __ATOMIC_RELAXED);
++			return;
++		}
++	}
++}
++
++/* Thread lock serializes wake and dispatch. Version each sample so an
++ * event arriving while a tap changes cannot be attributed to its successor.
++ * Times are relative to finger-up, at 250 us resolution, limited to 250 ms. */
++static __attribute__((noinline)) void
++hes_click_observe(uint64_t tid, uint64_t up, uint64_t from, uint64_t now,
++    unsigned hint, unsigned result, bool runnable)
++{
++	uint64_t step = __atomic_load_n(&hes_click_unit, __ATOMIC_RELAXED);
++	if (!step || !from || now <= up || now - up > 1000 * step) return;
++	uint64_t run_key = from << 6;
++	bool clipped = from < up;
++	if (clipped) from = up;
++	if (from >= now || now - from < step * 8) return;
++	for (unsigned i = 0; i < 6; ++i) {
++		if (__atomic_load_n(&hes_click_tid[i], __ATOMIC_RELAXED) != tid || !tid) continue;
++		uint64_t *slot = runnable ? &hes_click_run[i] : &hes_click_wake[i];
++		uint64_t id = (up << 24) & 0xffffffff00000000ULL;
++		/* Which 8 ms intervals saw a completed wait of at least
++		 * 2 ms? Keep the first 128 ms, including shorter sleeps
++		 * hidden by the longest wait. No extra clock reads. */
++		if (!runnable && now - up < step * 512) {
++			uint64_t bit = 1ULL << ((now - up) / (step * 32));
++			uint64_t bins = __atomic_load_n(&hes_click_bins[i], __ATOMIC_RELAXED);
++			if ((bins >> 32) != (id >> 32)) bins = id;
++			if (!(bins & bit) && __atomic_load_n(&hes_click_at, __ATOMIC_RELAXED) == up)
++				__atomic_store_n(&hes_click_bins[i], bins | bit, __ATOMIC_RELAXED);
++		}
++		uint64_t old = __atomic_load_n(slot, __ATOMIC_RELAXED);
++		uint64_t length = (now - from) / step;
++		if ((old >> 32) == (id >> 32) && (old & 1023) >= length) return;
++		uint64_t packed = id | length;
++		if (!runnable) {
++			uint64_t kind = __atomic_load_n(&hes_click_kinds[i], __ATOMIC_RELAXED);
++			if (!hint && (kind & ~63ULL) == run_key) hint = (unsigned)(kind & 63);
++			packed |= (((now - up) / step) << 10) | ((uint64_t)(hint & 63) << 20) |
++			    ((uint64_t)(result & 7) << 26) | ((uint64_t)clipped << 29);
++		}
++		if (__atomic_load_n(&hes_click_at, __ATOMIC_RELAXED) == up)
++			__atomic_store_n(slot, packed, __ATOMIC_RELAXED);
++		return;
++	}
++}
++
++bool
++hes_click_read(uint64_t up, char *out)
++{
++	if (!up || __atomic_load_n(&hes_click_at, __ATOMIC_ACQUIRE) != up) return false;
++	uint32_t key = (uint32_t)(up >> 8);
++	bool any = false;
++	for (unsigned i = 0; i < 6; ++i) {
++		uint64_t wake = __atomic_load_n(&hes_click_wake[i], __ATOMIC_RELAXED);
++		uint64_t run = __atomic_load_n(&hes_click_run[i], __ATOMIC_RELAXED);
++		uint64_t bins = __atomic_load_n(&hes_click_bins[i], __ATOMIC_RELAXED);
++		uint64_t value = (wake >> 32) == key ? (uint32_t)wake : 0;
++		if ((run >> 32) == key) value |= (run & 1023) << 30;
++		any |= value != 0;
++		if ((bins >> 32) == key) value |= (bins & 65535) << 40;
++		if (__atomic_load_n(&hes_click_tid[i], __ATOMIC_RELAXED)) value |= 1ULL << 56;
++		static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
++		for (unsigned j = 0; j < 10; ++j) out[i * 10 + j] = alphabet[(value >> (6 * j)) & 63];
++	}
++	out[60] = 0;
++	return any && __atomic_load_n(&hes_click_at, __ATOMIC_ACQUIRE) == up;
++}
++
+ /*
+  *	thread_unblock:
+  *
+@@ -894,6 +1001,17 @@
+ 		check_monotonic_time(ctime);
+ 
+ 		thread->last_made_runnable_time = thread->last_basepri_change_time = ctime;
++		uint64_t hes_up = __atomic_load_n(&hes_click_at, __ATOMIC_RELAXED);
++		if (__improbable(hes_up != 0 && ctime > hes_up)) {
++			uint64_t step = __atomic_load_n(&hes_click_unit, __ATOMIC_RELAXED);
++			if (ctime - hes_up > 1000 * step) {
++				(void)__atomic_compare_exchange_n(&hes_click_at, &hes_up, 0, false,
++				    __ATOMIC_RELAXED, __ATOMIC_RELAXED);
++			} else if (ctime > thread->last_run_time && ctime - thread->last_run_time >= 8 * step) {
++				hes_click_observe(thread->thread_id, hes_up, thread->last_run_time,
++				    ctime, thread->block_hint, (unsigned)wresult, false);
++			}
++		}
+ 		timer_start(&thread->runnable_timer, ctime);
+ 
+ 		ready_for_runq = TRUE;
+@@ -3783,6 +3901,13 @@
+ 		assert(self->last_made_runnable_time <= self->last_basepri_change_time);
+ 
+ 		latency = processor->last_dispatch - self->last_made_runnable_time;
++		uint64_t hes_up = __atomic_load_n(&hes_click_at, __ATOMIC_RELAXED);
++		if (__improbable(hes_up != 0 && processor->last_dispatch > hes_up &&
++		    latency >= 8 * __atomic_load_n(&hes_click_unit, __ATOMIC_RELAXED) &&
++		    processor->last_dispatch - hes_up <= 1000 * __atomic_load_n(&hes_click_unit, __ATOMIC_RELAXED))) {
++			hes_click_observe(self->thread_id, hes_up, self->last_made_runnable_time,
++			    processor->last_dispatch, 0, 0, true);
++		}
+ 		assert(latency >= self->same_pri_latency);
+ 
+ 		urgency = thread_get_urgency(self, &arg1, &arg2);
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -459,9 +459,30 @@
+ }
+ 
+ static void
+-hes_desktop_exec(const char *name, int pid)
++hes_desktop_exec(const char *name, int pid, thread_t initial)
+ {
+ 	unsigned image = hes_health_image(name);
++	if (initial) {
++		extern uint64_t hes_click_tid[6];
++		static const char * const roles[] = {
++			"WindowServer", "Dock", "Spotlight", "WindowManager", "Finder", "System Settings"
++		};
++		for (unsigned i = 0; i < 6; ++i) {
++			if (name[0] == roles[i][0] && !strcmp(name, roles[i])) {
++				__atomic_store_n(&hes_click_tid[i], thread_tid(initial), __ATOMIC_RELEASE);
++				break;
++			}
++		}
++	}
+ 	if (image && image <= 12) hes_health_event(5, image, 0, (unsigned)pid);
+ 	uint64_t tick = mach_absolute_time();
++	if (!strcmp(name, "Apps") || !strcmp(name, "Spotlight")) {
++		extern void hes_record(const char *);
++		uint64_t launch_ns;
++		char launch_line[96];
++		absolutetime_to_nanoseconds(tick, &launch_ns);
++		snprintf(launch_line, sizeof(launch_line), "MARK GUI exec ms=%u pid=%d %.32s",
++		    (unsigned)(launch_ns / 1000000), pid, name);
++		hes_record(launch_line);
++	}
+ 	/* Reuse the exact basename match. Skip Finder, which also starts
+@@ -5808,7 +5829,7 @@
+ 			extern void hes_early_line(unsigned, const char *);
+ 			const char *image_name = proc_best_name(p);
+ 			extern void hes_record(const char *);
+-			hes_desktop_exec(image_name, proc_getpid(p));
++			hes_desktop_exec(image_name, proc_getpid(p), imgp ? imgp->ip_new_thread : THREAD_NULL);
+ 			if (proc_getpid(p) < 256) {
+ 				char event[96];
+ 				snprintf(event, sizeof(event), "EXEC %d %s", proc_getpid(p), image_name);
+@@ -6472,7 +6493,7 @@
+ 			extern void hes_early_line(unsigned, const char *);
+ 			const char *image_name = proc_best_name(p);
+ 			extern void hes_record(const char *);
+-			hes_desktop_exec(image_name, proc_getpid(p));
++			hes_desktop_exec(image_name, proc_getpid(p), imgp ? imgp->ip_new_thread : THREAD_NULL);
+ 			if (proc_getpid(p) < 256) {
+ 				char event[96];
+ 				snprintf(event, sizeof(event), "EXEC %d %s", proc_getpid(p), image_name);
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -151,7 +151,10 @@
+ 	bool frame = critical && !strncmp(s, "MARK DPU ", 9) &&
+ 	    (!strncmp(s + 9, "CA ", 3) || !strncmp(s + 9, "CLICK ", 6) ||
+ 	    !strncmp(s + 9, "PATH ", 5) || !strncmp(s + 9, "TASK ", 5) ||
+-	    !strncmp(s + 9, "DRAG ", 5));
++	    !strncmp(s + 9, "DRAG ", 5) || !strncmp(s + 9, "WAITS ", 6) ||
++	    !strncmp(s + 9, "WK31 ", 5));
++	if (critical && (!strncmp(s, "MARK GMU CHAIN ", 15) || !strncmp(s, "MARK GMU STEP ", 14) ||
++	    !strncmp(s, "MARK GMU ROOM ws=1 ", 19) || !strncmp(s, "MARK GUI exec ", 14))) frame = true;
+ 	/* Preserve the numbered read-meter burst under boot log pressure.
+ 	 * Reuse the bounded frame ring and its existing 3:1 fairness. */
+ 	if (critical && (!strncmp(s, "MARK METER2 ", 12) || !strncmp(s, "MARK ROOT ", 10) || !strncmp(s, "MARK DAILY POWER ", 17))) frame = true;
+--- a/osfmk/kern/waitq.c
++++ b/osfmk/kern/waitq.c
+@@ -593,6 +593,12 @@
+ 	thread->waitq.wq_q = NULL;
+ 	thread->wait_event = NO_EVENT64;
+ 	thread->at_safe_point = FALSE;
++	extern uint64_t hes_click_at;
++	extern void hes_click_save_kind(uint64_t, uint64_t, unsigned);
++	if (__improbable(thread->block_hint && !(thread->state & TH_RUN) &&
++	    __atomic_load_n(&hes_click_at, __ATOMIC_RELAXED))) {
++		hes_click_save_kind(thread->thread_id, thread->last_run_time, thread->block_hint);
++	}
+ 	thread->block_hint = kThreadWaitNone;
+ 	thread->state |= TH_WAKING;
+ }

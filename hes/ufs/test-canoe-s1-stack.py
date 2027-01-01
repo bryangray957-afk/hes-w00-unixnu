@@ -58,8 +58,9 @@ struct Device:StreamMock {
             for(unsigned part=0;part<prds;part++){
                 auto p=cmd+24+part*4;
                 uint64_t dest=uint64_t(p[1])<<32|p[0];
-                assert(dest==d.s1.client+part*len && dest!=bus && !p[2] && p[3]+1==len);
-                for(unsigned i=0;i<len;i+=4096)assert(d.walk(dest+i)==clientPage(part*len+i));
+                const auto size=part?clientBytes()-len:len;
+                assert(size && dest==d.s1.client+part*len && dest!=bus && !p[2] && p[3]+1==size);
+                for(unsigned i=0;i<size;i+=4096)assert(d.walk(dest+i)==clientPage(part*len+i));
             }
             assert(!d.walk(d.s1.client+clientBytes()) && !d.walk(bus));
         }
@@ -71,7 +72,7 @@ unsigned hesQueueRead(unsigned lba,unsigned n,bool,unsigned *peer,uint64_t a,con
     assert(a==CanoeS1::client+uint64_t(lba-57510656)*4096 && !sg);
     if(fault==6 || fault==21)return CanoePool::slots;
     canoeIO.client=a;
-    assert(!peer && b==(fault>=12?a+n*4096:0));
+    assert(!peer && b==(fault>=12?a+28*4096:0));
     return canoeIO.pool.submit(lba,n,a,sg,b);
 }
 bool hesWaitSlot(unsigned id,bool direct){
@@ -127,6 +128,45 @@ int main(int argc,char **){
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
+    tails=code.split('    for(unsigned n:{0u,6u')[0]+r"""
+    for(fault=12;fault<=14;++fault){
+        for(testRange=29;testRange<=56;++testRange){
+            held=flushes=released=queries=0;
+            IOMemoryDescriptor md;
+            unsigned char *ptrs[56]={};
+            IOMemoryMap *m=nullptr;
+            const auto before=e.completed;
+            assert(!hesWideClient(&md,0,57510656+513-testRange,testRange,ptrs,&m));
+            assert(!hesWideClient(&md,0,57510656,57,ptrs,&m));
+            assert(!views && !held && !d.s1.used && before==e.completed);
+            assert(hesWideClient(&md,0,57510656,testRange,ptrs,&m)==2);
+            assert(held==1 && released==1 && flushes==2 && !m && !views && !d.s1.used);
+            assert(e.completed==before+1);
+            for(unsigned j=0;j<56;j++){
+                assert(!d.walk(d.s1.client+j*4096));
+                assert(uintptr_t(ptrs[j])==(j<testRange?hesClientAlias(clientPage(j*4096)):0));
+            }
+            assert(!md.complete(kIODirectionIn) && !held);
+        }
+    }
+    puts("HES MCQ: 84 dual PRD tails, S1 walks, exact mapped ends, group fences and revoke OK");
+}
+"""
+    subprocess.run(['xcrun','clang++','-std=c++17','-fsanitize=address,undefined','-I',str(here),
+                    '-x','c++','-','-o',tmp+'/tails'],input=tails,text=True,check=True)
+    subprocess.run([tmp+'/tails'],check=True,timeout=20)
+    small=code.split('    for(unsigned n:{0u,6u')[0]+r"""
+    for(unsigned n:{2u,4u}){
+        fault=n==2?0:12;
+        IOMemoryDescriptor md;unsigned char *ptrs[4]={};IOMemoryMap *m=nullptr;
+        assert(!hesWideClient(&md,0,57510656,n,ptrs,&m));
+        assert(!held && !queries && !m && !views && !d.s1.used && !e.completed);
+    }
+}
+"""
+    subprocess.run(['xcrun','clang++','-std=c++17','-DHES_STAGE_SMALL','-I',str(here),
+                    '-x','c++','-','-o',tmp+'/small'],input=small,text=True,check=True)
+    subprocess.run([tmp+'/small'],check=True)
     subprocess.run(['xcrun','clang++','-std=c++17','-fsanitize=address,undefined','-I',str(here),
                     '-x','c++','-','-o',tmp+'/t'],input=code,text=True,check=True)
     subprocess.run([tmp+'/t'],check=True,timeout=10)

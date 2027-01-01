@@ -1,0 +1,51 @@
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -8822,6 +8822,48 @@
+ 	return kr;
+ }
+ 
++#if defined(__arm64__)
++/*
++ * HES temporary Data only. The block device owns these exclusive, busy
++ * pages until discard. Use the existing ARM normal-memory mapping, never
++ * a kalloc_large mapping in the pointer range shared with kernel stacks.
++ * pmap's compressor helpers also handle non-default cache attributes.
++ * No address from a user or from disk is ever used as a page handle.
++ */
++uint8_t *hes_ram_page_take(void);
++void hes_ram_page_give(uint8_t *bytes);
++
++uint8_t *
++hes_ram_page_take(void)
++{
++	vm_page_t page = VM_PAGE_NULL;
++	if ((PAGE_SIZE != 4096 && PAGE_SIZE != 16384) || vm_page_free_count <= vm_page_free_reserved ||
++	    vm_page_alloc_list(1, KMA_NOPAGEWAIT, &page) != KERN_SUCCESS) {
++		return NULL;
++	}
++	vm_page_lock_queues();
++	vm_page_wire(page, VM_KERN_MEMORY_IOKIT, FALSE);
++	vm_page_unlock_queues();
++	return pmap_map_compressor_page(VM_PAGE_GET_PHYS_PAGE(page));
++}
++
++void
++hes_ram_page_give(uint8_t *bytes)
++{
++	ppnum_t pn = pmap_find_phys(kernel_pmap, (vm_map_offset_t)bytes);
++	if (!pn || (vm_offset_t)bytes != phystokv(ptoa(pn))) {
++		panic("HES invalid temporary Data mapping");
++	}
++	vm_page_t page = vm_page_find_canonical(pn);
++	if (!page || VM_PAGE_OBJECT(page) || !page->vmp_busy ||
++	    !VM_PAGE_WIRED(page) || page->vmp_wire_count != 1) {
++		panic("HES invalid temporary Data page ownership");
++	}
++	pmap_unmap_compressor_page(pn, bytes);
++	vm_page_free_unlocked(page);
++}
++#endif
++
+ void
+ vm_page_set_offset(vm_page_t page, vm_object_offset_t offset)
+ {

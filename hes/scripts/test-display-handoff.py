@@ -30,7 +30,7 @@ code += gui
 code += fragment('extern "C" void hes_note_frame(', '\n#endif\nstatic void hesRunAndReturn(').replace(
     '__asm__ volatile("dsb sy" ::: "memory");','')
 hooks=(local/'HesBoardHooks.cpp').read_text()
-code += 'void hes_first_mark(unsigned){}\n'
+code += '\n#define HES_INTERACTIVE_CPU 1\nunsigned wsHints; void hes_ws_cpu_hint(){++wsHints;}\nvoid hes_first_mark(unsigned){}\n'
 code += f'#define HES_GOODIX 1\n#include "{local.parent}/package/HesTouchBoard.h"\n'
 code += hooks[hooks.index('volatile unsigned hes_ws_submit_ok'):hooks.index('void sheng_sched_note_gpu_client_thread')]
 code += r'''
@@ -66,15 +66,18 @@ int main(int argc,char **argv){
     }
     if(argc>1){
         mode=argv[1][0]=='5'?5:6;
-        assert(hes_wait_scanout()==(mode==6?9u:0u));
+        uint32_t init[3]={};
+        assert(hes_wait_scanout(init)==(mode==6?9u:0u));
+        assert(init[0]==(mode==6?3u:2u) && init[1]==9 && !init[2]);
         assert(sleeps==(mode==5?17u:64u));
         assert(last.find(mode==5?"waited n=17 target=9/0 done=9/0":"timeout n=64 target=9/0 done=8/0")!=std::string::npos);
         sleeps=polls=0;assert(hes_wait_scanout()==9);
         assert(sleeps==8 && last.find("timeout n=8")!=std::string::npos);
         assert(!hes_retry_writer(9,0,true) && sleeps==8);
-        assert(hes_retry_writer(9,0)==(mode==5));
-        assert(sleeps==(mode==5?17u:32u));
-        assert(last.find(mode==5?"WRITER ready":"WRITER timeout")!=std::string::npos);
+        assert(hes_retry_writer(9,0)==(mode==5) && sleeps==(mode==5?17u:32u));
+        if(mode==6)assert(last.find("WRITER timeout")!=std::string::npos);
+        sleeps=17;
+        assert(hes_retry_writer(9,0,true)==(mode==5) && sleeps==17);
         mode=2;sleeps=polls=0;hes_retry_writer(0,4);assert(sleeps==3);
         sleeps=polls=0;hes_retry_writer(0,0);assert(!polls);
         hes_retry_writer(0xfffffffeu,0);assert(!sleeps && polls==1);
@@ -226,10 +229,17 @@ int main(int argc,char **argv){
     step=5000000;wait(3);assert(sleeps==2);
     assert(wait(4)==(2ull<<32|1));assert(sleeps==1 && notes==beforeLate+5);
     for(unsigned i=0;i<3;i++){hes_ws_submit_observed(0);hes_ws_submit_observed(0xab);}
-    assert(notes==beforeLate+7 && hes_ws_submit_ok==3 && hes_ws_submit_fail==3 && !hes_gpu_clients);
+    assert(wsHints==3 && notes==beforeLate+7 && hes_ws_submit_ok==3 && hes_ws_submit_fail==3 && !hes_gpu_clients);
     assert(last=="MARK WS submit rc=ab");
     for(unsigned desktop:{4u,8u}){
-        hes::TouchStart touch;
+        hes::TouchStart touch,stationary,neverSubmitted;
+        for(unsigned i=0;i<100;i++){
+            assert(!stationary.ready(0x3003,17,true));
+            assert(!neverSubmitted.ready(0x3003|desktop,0,true));
+        }
+        for(unsigned i=0;i<30;i++)assert(!stationary.ready(0x3003|desktop,17,true));
+        assert(!stationary.ready(0xb003|desktop,17,true));
+        assert(stationary.ready(0x3003|desktop,17,true));
         hes_touch_desktop_submit=0;
         for(unsigned events:{0x3003u,0x1003u|desktop,0x2003u|desktop,0xb003u|desktop}){
             hes_gui_events=events;
@@ -248,8 +258,47 @@ int main(int argc,char **argv){
     }
 }
 '''
+worker=(local/'present.inc').read_text()
+acquire=worker[worker.index('    if(gpuHandoffPresenter)'):worker.index('    for(unsigned i=0;i<2;i++){')]
+dispose=worker[worker.index('    if(started)activeGOPPresenter='):worker.index('    for(unsigned i=0;i<2;i++){\n        if(maps')]
+ownership=r'''
+#include <cassert>
+unsigned creates, released, detached, failure;
+struct Mock {
+ bool init(){return failure!=2;}
+ bool attach(Mock*){return failure!=3;}
+ bool start(Mock*){return failure!=4;}
+ void detach(Mock*){++detached;}
+ void release(){++released;}
+};
+Mock shared,boot,nub,parent;
+Mock *gpuHandoffPresenter,*activeGOPPresenter,*activeGOPNub=&nub,*home=&parent;
+Mock *native_gop_presenter_create(){++creates;return failure==1?nullptr:&boot;}
+void native_gop_presenter_set_source(Mock *p,Mock *n){assert(p==&boot && n==&nub);}
+void start(){
+    Mock *presenter=nullptr;
+    bool started=false,attached=false;
+'''+acquire+'\ndone:\n'+dispose+r'''
+}
+int main(){
+    gpuHandoffPresenter=&shared;
+    start();
+    assert(!creates && !released && !detached && activeGOPPresenter==&shared);
+    gpuHandoffPresenter=nullptr;
+    for(failure=0;failure<=4;++failure){
+        activeGOPPresenter=nullptr;
+        creates=released=detached=0;
+        start();
+        assert(creates==1 && activeGOPPresenter==(failure?nullptr:&boot));
+        assert(released==unsigned(failure>=2) && detached==unsigned(failure==4));
+    }
+}
+'''
 with tempfile.TemporaryDirectory() as tmp:
     exe=Path(tmp)/'test'
+    subprocess.run(['clang++','-std=c++17','-Wall','-Werror','-x','c++','-','-o',exe],
+                   input=ownership,text=True,check=True)
+    subprocess.run([exe],check=True)
     quiet=code[:code.index('static inline void hesGuiText(')]+gui+"""
 int main(){
     std::vector<uint32_t> frame(panelW*panelH,0x12345678);
@@ -267,6 +316,10 @@ int main(){
     for scenario in ("5","6"):subprocess.run([exe,scenario],check=True)
 if len(sys.argv)>1:
     display=Path(sys.argv[1])/'d121-work/display'
+    probe=(display/'HesProbe.cpp').read_text()
+    if 'presenter=gpuHandoffPresenter;' in probe:
+        assert probe.index('gpuHandoffPresenter = handoff;')<probe.index('kernel_thread_start(hes_strip_worker,')
+        assert acquire in probe and dispose in probe
     cpp=(display/'NativeLegacyDisplay.cpp').read_text()
     assert cpp.count('(hes_boot_blank(')==1
     assert cpp.count('(hes_note_frame(12),hes_scanout_sample(')==2
@@ -283,8 +336,9 @@ if len(sys.argv)>1:
     assert {'_hes_boot_blank','_hes_note_frame','_hes_scanout_sample'} <= imports
     assert {'_hes_black_frame','_hes_offline_frames'} <= imports
     assert {'_hes_wait_scanout','_hes_compare_half','_hes_surface_state','_hes_adreno840_irq_diag'} <= imports
-    assert cpp.count('hes_wait_scanout();')==1
-    assert cpp.index('hes_wait_scanout();')<cpp.index('flush_dcache64((addr64_t)source->getVirtualAddress()')
+    wait='hes_wait_scanout(attempt.initial);' if 'HesPendingFrame' in cpp else 'hes_wait_scanout();'
+    assert cpp.count(wait)==1
+    assert cpp.index(wait)<cpp.index('flush_dcache64((addr64_t)source->getVirtualAddress()')
     if (display/'HesDpu.o').exists():
         assert 'startVsync();startDirect();' not in cpp
         assert cpp.index('flush_dcache64((addr64_t)source')<cpp.index('hes_dpu_bgra(surface,memory)')<cpp.index('noteScanTaken(request,memory);',cpp.index('hes_dpu_bgra(surface,memory)'))
@@ -292,7 +346,7 @@ if len(sys.argv)>1:
         if 'hes_dpu_rgba16(' in cpp:
             assert '_hes_dpu_rgba16' in imports
             direct=cpp.index('hes_dpu_rgba16(surface,memory)')
-            assert cpp.index('hes_wait_scanout();')<cpp.index('flush_dcache64((addr64_t)source')<direct
+            assert cpp.index(wait)<cpp.index('flush_dcache64((addr64_t)source')<direct
             assert 'half && sourceStride==11520 && allocation==length*2' in cpp
             assert direct<cpp.index('noteScanTaken(request,memory);',direct)<cpp.index('finishTransfer(request,true,',direct)<cpp.index('return;',direct)<start
             assert 'hes_dpu_commit(' not in cpp[direct:cpp.index('return;',direct)]

@@ -1,0 +1,38 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1781,6 +1781,35 @@
+ 		unsigned slot = exit_reason->osr_code == 0x3e9ULL ? 0 : 1;
+ 		__atomic_fetch_add(&hes_watchdog_exits[slot], 1, __ATOMIC_RELAXED);
+ 	}
++	/* HES: preserve the cause of a guest service exit even if the normal
++	 * USB queue fills. Never log arguments, paths, payloads or URLs. */
++	{
++		const char *image = proc_best_name(p);
++		static const char * const tracked[] = {
++			"Safari", "com.apple.WebKit.WebContent", "com.apple.WebKit.Networking",
++			"com.apple.WebKit.GPU", "bluetoothd", "BlueTool", "airportd",
++			"locationd", "timed", "com.apple.WebKit", "WiFiAgent",
++			"SafariLaunchAgent", "SafariBookmarksSyncAgent", "SafariNotificationAgent",
++			"System Settings", "Network", "ControlCenter", "configd", "clocksyncd"
++		};
++		static unsigned events[sizeof(tracked) / sizeof(tracked[0])];
++		for (unsigned i = 0; i < sizeof(tracked) / sizeof(tracked[0]); ++i) {
++			if (strcmp(image, tracked[i]) && strcmp(p->p_comm, tracked[i])) continue;
++			unsigned n = __atomic_add_fetch(events + i, 1u, __ATOMIC_RELAXED);
++			if (i && n > 4 && (n & (n - 1))) break;
++			extern void hes_record(const char *);
++			uint64_t ns;
++			char event[96];
++			absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++			snprintf(event, sizeof(event), "MARK SERVICE %x %x %x %x %x %x %x %llx",
++			    (unsigned)(ns / 1000000), i, n, (unsigned)proc_getpid(p),
++			    (unsigned)(rv >> 8) & 255u, (unsigned)rv & 127u,
++			    exit_reason ? exit_reason->osr_namespace : 0u,
++			    exit_reason ? (unsigned long long)exit_reason->osr_code : 0ULL);
++			hes_record(event);
++			break;
++		}
++	}
+ 	if (!strncmp(p->p_comm, "Wallpaper", 9)) {
+ 		extern void hes_record(const char *);
+ 		uint64_t ns;

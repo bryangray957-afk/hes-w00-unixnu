@@ -75,8 +75,8 @@ def replay_detect():
             u.reg_write(x+8,state)
             u.reg_write(x+20,0x1058c)
             u.emu_start(0x2362c,0x236e0,count=40)
-            layout=struct.unpack('<II',u.mem_read(chip+0x9c,8))
-            assert layout==((0x10474,4096) if variant==2 else (0x1058c,8192)),layout
+            layout=struct.unpack('<III',u.mem_read(chip+0x9c,12))
+            assert layout==((0x10474,4096,0x10274) if variant==2 else (0x1058c,8192,0x10174)),layout
     for fill in (0,255):
         u.mem_write(chip+0x80,bytes([fill])*28)
         u.emu_start(0x21e74,0x21f74,count=56)
@@ -128,9 +128,9 @@ def replay_spi():
         u.reg_write(x+i,v)
     u.emu_start(0x2f50,0x2fa8,count=32)
     assert struct.unpack('<4I',u.mem_read(ring+0x20,16))==(0x03000004,0,2,0x220001)
-    for n in (*range(32,48),4104,4508,8200):
+    for n in (10,21,24,*range(32,48),4104,4508,8200):
         address={36:0x10014,4104:0x10474}.get(n,0x1058c)
-        if n!=36:
+        if n>=32 and n!=36:
             u.mem_write(chip+0x9c,struct.pack('<I',address))
             for i,v in enumerate((board,data+0x4000,n-8)):
                 u.reg_write(x+i,v)
@@ -163,10 +163,10 @@ def replay_spi():
         u.emu_start(0x381c,0x3b20,count=550)
         assert u.reg_read(UC_ARM64_REG_PC)==0x3b20
         body=n&~15
-        expected=struct.pack('<4I',0x40002000,0,body,0x100001 if body<n else 0x100200)
+        expected=struct.pack('<4I',0x40002000,0,body,0x100001 if body<n else 0x100200) if body else b""
         for i in range(body,n,8):
             expected+=struct.pack('<8sII',payload[i:i+8],min(n-i,8),0x110001 if i+8<n else 0x110200)
-        assert u.mem_read(ring+0x40,48)==expected.ljust(48,b'\0'),n
+        assert u.mem_read(ring+0x40,48)==expected.ljust(48,b'\0'),(n,u.mem_read(ring+0x40,48).hex())
     print('Stock thp.ko to spi-msm-geni.ko: CS, CONFIG0, duplex GO, RX, TX and all 16 tail sizes OK')
 
 
@@ -220,9 +220,7 @@ replay_spi()
 replay_events()
 
 
-def replay(kinds, width, stride):
-    # Model fw_info from the caplimit geometry in both possible axis orders.
-    # The parser is invoked directly. No module constructors or hardware calls.
+def hal_cpu():
     u = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     base = 0x1000000
     u.mem_map(base, 0xb0000)
@@ -233,6 +231,133 @@ def replay(kinds, width, stride):
         if p==1:
             assert va+mem<=0xb0000 and sz<=mem
             u.mem_write(base+va,hal[off:off+sz])
+    return u,base
+
+
+
+def replay_start(variant, v2):
+    # Feed synthetic, checksummed IC info through the stock descriptor parser.
+    # Capture the complete SPI messages just before the Android ioctl.
+    cmd, frame=(0x10274,0x10474) if variant==2 else (0x10174,0x1058c)
+    fields=bytearray(0x7a)
+    struct.pack_into('<IH',fields,0,cmd,16)
+    struct.pack_into('<IH',fields,24,frame,16)
+    if v2:
+        def block(kind,payload):
+            return struct.pack('<I',(kind<<20)|(len(payload)+4))+payload
+        info=bytearray(12)
+        info[3]=2
+        info+=block(0x14,bytes([cols,rows,0,0]))
+        info+=block(0x78,fields[:24]+bytes(4))
+        info+=block(0xa0,fields[24:48])
+    else:
+        info=bytearray(0x20)
+        info[3]=1
+        info[0x1c:0x1e]=bytes([cols,rows])
+        info+=bytes([2,1,0,2,0,1,3,0,0,0,1,4,0])+fields
+    struct.pack_into('<H',info,0,len(info)+2)
+    info+=struct.pack('<H',sum(info))
+    u,base=hal_cpu()
+    scratch=0x2000000
+    u.mem_map(scratch,0x10000)
+    u.reg_write(UC_ARM64_REG_TPIDR_EL0,scratch)
+    x=UC_ARM64_REG_X0
+    fw=base+0xa3216
+    u.mem_write(base+0x2e200,struct.pack('<Q',fw))
+    u.mem_write(base+0x2e210,struct.pack('<Q',base+0x95f1e))
+    writes,reads,waits=[],[],[]
+    reply=[]
+    invoke={
+        0x29c90:0x19a7c, 0x29cb0:0x19b9c, 0x29cc0:0x19cf4, 0x29cd0:0x1a270,
+        0x29c70:0x19510, 0x29d10:0x1c558, 0x29dc0:0x1baf4, 0x29c80:0x19878,
+    }
+    def plt(cpu,pc,size,arg):
+        addr=pc-base
+        if addr in invoke:
+            cpu.reg_write(UC_ARM64_REG_PC,base+invoke[addr])
+            return
+        a,b,c,d=(cpu.reg_read(x+i) for i in range(4))
+        result=0
+        if addr==0x29610:
+            tx,rx,n=struct.unpack('<QQI',cpu.mem_read(a,20))
+            wire=bytes(cpu.mem_read(tx,n))
+            address=int.from_bytes(wire[1:5],'big')
+            assert b==1
+            if wire[0]==0xf0:
+                assert not rx and n==21 and address==cmd
+                writes.append(wire)
+            else:
+                assert rx and wire[0]==0xf1 and wire[5:8]==b'\xff'*3
+                reads.append((address,n-8))
+                if address==0x10070:
+                    payload=info[:n-8]
+                else:
+                    assert address==cmd and n==24
+                    payload=bytearray(writes[-1][5:])
+                    status=reply.pop(0) if reply else 0x80
+                    payload[1]=status&255
+                    if status>255: payload[3]^=1
+                assert len(payload)==n-8
+                cpu.mem_write(rx,bytes(8)+bytes(payload))
+        elif addr==0x295f0:
+            waits.append(a)
+        elif addr in (0x29ca0,0x29d70):
+            assert c<4096 and (addr!=0x29d70 or c<=d)
+            if c:cpu.mem_write(a,bytes(cpu.mem_read(b,c)))
+            result=a
+        elif addr==0x29da0:
+            cpu.mem_write(a,bytes([b])*c)
+            result=a
+        elif addr not in (0x295a0,0x29600,0x29c00,0x29c50,0x29dd0,0x296a0):
+            raise AssertionError((hex(addr),hex(cpu.reg_read(UC_ARM64_REG_LR)-base)))
+        cpu.reg_write(x,result)
+        cpu.reg_write(UC_ARM64_REG_PC,cpu.reg_read(UC_ARM64_REG_LR))
+
+    u.hook_add(UC_HOOK_CODE,plt,begin=base+0x29570,end=base+0x2afff)
+    def call(pc,*args,until=0):
+        end=base+until if until else scratch+0x1000
+        u.reg_write(UC_ARM64_REG_SP,scratch+0xf000)
+        u.reg_write(UC_ARM64_REG_LR,end)
+        for i,v in enumerate(args):u.reg_write(x+i,v)
+        u.emu_start(base+pc,end,count=200000)
+        assert u.reg_read(UC_ARM64_REG_PC)==end
+        return u.reg_read(x)
+    for opcode,name in ((0xb5,b'CMD_FREQ_SCAN_MT'),(0xa5,b'CMD_SWITCH_INT_PIN'),(0x90,b'CMD_RAWDATA')):
+        p=call(0x19878,opcode)
+        assert bytes(u.mem_read(p,64)).split(b'\0')[0]==name
+    assert call(0x1c92c,fw)==0
+    assert reads==[(0x10070,2),(0x10070,len(info))]
+    assert struct.unpack('<IH',u.mem_read(fw+0x4b,6))==(cmd,16)
+    assert struct.unpack('<I',u.mem_read(fw+0x63,4))==(frame,)
+    # The project-open call after its successful identity check.
+    assert call(0x1d73c,until=0x1d748)==0
+    assert call(0x1dc54)==0
+    prefix=b'\xf0'+struct.pack('>I',cmd)
+    expected=[bytes((0,0,8,op,value,0,0,0,8+op+value))+bytes(7)
+              for op,value in ((0xb5,1),(0xa5,0),(0x90,1))]
+    assert writes==[prefix+packet for packet in expected]
+    assert reads[2:]==[(cmd,16)]*3 and waits==[1000,200000,1000,1000,10000]
+    for code in (0,2,3,1,0x180):
+        writes.clear();reads.clear();waits.clear()
+        reply.append(code)
+        assert call(0x1c558,0x90,1)==0 and not reply
+        assert len(writes)==(1 if code in (0,2) else 2)
+        assert reads==[(cmd,16)]*2 and waits==[{0:2000,2:10000,3:10000}.get(code,1000),1000]
+    writes.clear();reads.clear()
+    reply.extend([0]*25)
+    assert call(0x1c558,0x90,1)==0xffffffff
+    assert len(writes)==5 and len(reads)==25 and not reply
+
+for variant in (0,2):
+    for v2 in (False,True):
+        replay_start(variant, v2)
+print('Stock THESCI1500: both info formats, command addresses, SPI packets, ACK and retry limits OK')
+
+
+def replay(kinds, width, stride):
+    # Model fw_info from the caplimit geometry in both possible axis orders.
+    # The parser is invoked directly. No module constructors or hardware calls.
+    u,base=hal_cpu()
     # The GOT entries are fw_info, g_frame_len, checksum_cmp,
     # gdix_is_hpp3_0_stylus_enabled, and bionic __memcpy_chk.
     for slot,addr in ((0x2e200,0xa3216),(0x2e238,0x8ea10),(0x2e688,0x19cf4),
@@ -255,7 +380,13 @@ def replay(kinds, width, stride):
     frame=bytearray(16)
     frame[10]=len(kinds)
     matrices=[]
+    self_rows=[]
     for kind in kinds:
+        if kind in (20,21):
+            line=[kind*100+i for i in range(width+stride)]
+            self_rows.append(line)
+            frame+=struct.pack('<HH10x',14+2*len(line),kind)+struct.pack(f'<{len(line)}H',*line)
+            continue
         samples=[kind*2000+i for i in range(n)]
         matrices.append(samples)
         frame+=struct.pack('<HH8x',12+2*n,kind)+struct.pack(f'<{n}H',*samples)
@@ -268,6 +399,11 @@ def replay(kinds, width, stride):
 
     def copy(uc,pc,size,arg):
         dst,src,length,cap=(uc.reg_read(UC_ARM64_REG_X0+i) for i in range(4))
+        if dst==base+0x9bf48:
+            assert length==2*(width+stride) and length<=cap,(length,cap)
+            assert data<=src<=data+len(frame)-length
+            uc.mem_write(dst,bytes(uc.mem_read(src,length)))
+            return
         assert dst==base+0x9c046 and length==2*n and length<=cap
         assert src==base+0x9a074 or data<=src<=data+len(frame)-length
         uc.mem_write(dst,bytes(uc.mem_read(src,length)))
@@ -277,7 +413,12 @@ def replay(kinds, width, stride):
     u.emu_start(base+0x203a4,stop,count=200000)
     assert u.reg_read(UC_ARM64_REG_PC)==stop and u.reg_read(UC_ARM64_REG_X0)==1
     assert struct.unpack('<I',u.mem_read(base+0x8ea10,4))==(4500,)
-    assert len(copies)==2*len(kinds)
+    assert len(copies)==2*len(matrices)
+    self_ptr,=struct.unpack('<Q',u.mem_read(result+0x20,8))
+    if self_rows:
+        assert self_ptr==base+0x9bf48
+        assert struct.unpack(f'<{width+stride}H',u.mem_read(self_ptr,2*(width+stride)))==tuple(self_rows[-1])
+    else:assert self_ptr==0
     out, = struct.unpack('<Q',u.mem_read(result+0x18,8))
     assert out==base+0x9c046
     actual=struct.unpack(f'<{n}H',u.mem_read(out,n*2))
@@ -285,6 +426,6 @@ def replay(kinds, width, stride):
 
 
 for dimensions in ((cols,rows),(rows,cols)):
-    for ids in ((10,),(11,),(10,11),(11,10)):
+    for ids in ((10,),(11,),(10,11),(11,10),(10,20),(21,11),(10,20,21),(11,21,20)):
         replay(ids,*dimensions)
-print('Stock THESCI1500 ARM64 parser: both matrix orders, last block, transpose and next length OK')
+print('Stock THESCI1500 ARM64 parser: both matrix orders, last block, transpose, 20/21 self channels and next length OK')

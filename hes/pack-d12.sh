@@ -1,0 +1,74 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+umask 077
+export PATH="$PWD/private/bin:/opt/homebrew/opt/llvm/bin:$PATH"
+out=private/hes-d12
+mkdir -p "$out"
+fw=private/silicium/Build/hesPkg/DEBUG_CLANGPDB/FV
+work=upstream/out/hes/macos-27.3-26C5035r/hes_macos
+clang --target=aarch64-none-elf -c hes/scripts/hes-shim.S -o "$out/shim.o"
+ld.lld --image-base=0 -Ttext=0 --oformat=binary "$out/shim.o" -o "$out/shim.bin"
+python3.14 - <<'PY'
+from pathlib import Path
+d=Path('private/d12-work/packed').read_bytes()
+assert d.startswith(b'UNXNFAT1') and len(d)<=0x3000000
+Path('private/hes-d12/packed.pad').write_bytes(d.ljust(0x3000000,bytes(1)))
+PY
+cat "$out/shim.bin" "$fw/SILICIUM_UEFI.fd" "$out/packed.pad" > "$out/Image"
+python3.14 private/silicium/Resources/Scripts/mkbootimg.py --header_version 4 --kernel "$out/Image" --output "$out/candidate.tmp"
+python3.14 - "$out" "$fw" "$work" <<'PY'
+import sys,struct,subprocess,hashlib
+from pathlib import Path
+o,f,w=map(Path,sys.argv[1:])
+b=(o/'candidate.tmp').read_bytes()
+assert b[1580:1584]==(4096).to_bytes(4,"little") and b[-4096:]==bytes(4096)
+b=b[:1580]+bytes(4)+b[1584:-4096]
+(o/"candidate.tmp").write_bytes(b)
+assert b[:8]==b'ANDROID!' and len(b)==0x3302000 and len(b)<(Path('private/boot-input/boot_a.img').stat().st_size)
+assert struct.unpack_from('<4I',b,8)==(0x3301000,0,0,1584)
+assert struct.unpack_from('<I',b,40)==(4,) and b[4152:4156]==b'ARMd'
+assert b[4096:]==(o/'Image').read_bytes()
+assert b[8192:0x302000]==(f/'SILICIUM_UEFI.fd').read_bytes()
+assert b[0x302000:]==(o/'packed.pad').read_bytes()
+sys.path.insert(0,'upstream/scripts')
+from unixnu import ramdisk
+ramdisk.decode(o/'packed.pad',o/'decoded.img')
+fat=(o/'decoded.img').read_bytes()
+assert fat==(w/'payload/payload.img').read_bytes()
+bps,spc,reserved,copies=struct.unpack_from('<HBHB',fat,11)
+sectors,spf=struct.unpack_from('<II',fat,32)
+assert bps==512 and sectors*bps==len(fat) and spc and not spc&(spc-1)
+assert fat[510:512]==b'\x55\xaa' and fat[22:24]==bytes(2) and copies and spf
+clusters=(sectors-reserved-copies*spf)//spc
+assert clusters>=0xfff5 and (clusters+2)*4<=spf*bps,clusters
+print('FAT32 clusters',clusters)
+for guid in ['1B64AF87','75CA63AD','9B665204','29B950CF','DCFD1E6D','6B38F7B4']:
+ assert guid in (f/'FVMAIN.Fv.txt').read_text().upper(),guid
+def get(path):return subprocess.check_output(['mtype','-i',str(o/'decoded.img'),'::EFI/UniXNU/'+path])
+import hmac,json
+sys.path.insert(0,'upstream/kits/XnuPrelink')
+from kc_image import Image
+k=get('Payloads/kernel.macho')
+d=Path('private/d12-work')
+report=json.loads((d/'kernel.json').read_text())
+assert k==(d/'kernel.macho').read_bytes() and hashlib.sha256(k).hexdigest()==report['candidate_sha256']
+assert report['mapping_complete'] and not report['missing'] and not report['stubbed']
+root=Image(k)
+assert root.kind==12 and all(n in root.entries or n.startswith('com.apple.kpi.') for n in report['closure'])
+for n in ['com.apple.security.AppleImage4','com.apple.driver.AppleMobileFileIntegrity','com.apple.kext.CoreTrust']:assert n in root.entries
+for name in ['com.apple.kernel','com.apple.kec.corecrypto']:
+ s=Image(k,root.entries[name][1]).sections
+ def read(sec):
+  i=root.offset(sec['va'],sec['size'])
+  return k[i:i+sec['size']]
+ code,=[read(x) for x in s if x['segment']=='__TEXT_EXEC' and x['name']=='__text']
+ seal,=[read(x) for x in s if x['name']=='__fips_hmacs']
+ assert hmac.digest(bytes(1),code,'sha256')==seal,name
+ print(name,'HMAC OK')
+assert b'HONOR HES-W00 D12' in get('unixnu.toml')
+name='hes-w00-d12-debug-v4.img'
+(o/'candidate.tmp').replace(o/name)
+(o/'SHA256SUMS').write_text(hashlib.sha256(b).hexdigest()+'  '+name+'\n')
+print(len(b),hashlib.sha256(b).hexdigest())
+PY

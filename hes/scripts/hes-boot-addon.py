@@ -68,6 +68,84 @@ with tempfile.TemporaryDirectory(dir=w) as tmp:
             # No diagnostic subprocess or duplicate dlopen on the mount path.
             probe='    return 0;'
         source.write_text('#include <dlfcn.h>\n#include <errno.h>\n#include <unistd.h>\n#include <string.h>\n#include <spawn.h>\n'+original.replace('return 0;',probe))
+    daily=os.getenv('HES_DAILY')=='1'
+    if daily and os.getenv('HES_REUSE_M6')=='1':
+        from hes_large_seed import menu_header
+        assert os.getenv('HES_EXTERNAL_SEED')=='1'
+        text=source.read_text()
+        assert text.count('main(int argc, char **argv)\n{')==1
+        text=text.replace('main(int argc, char **argv)\n{','''main(int argc, char **argv)
+{
+    if(argc==2 && (!strcmp(argv[1],"1") || !strcmp(argv[1],"2")) && !geteuid()){
+        (void)hes_retire_controls("/System/Volumes/Data/Users/hes/Desktop",0);
+        (void)hes_menu_defaults("/System/Volumes/Data/Users/hes/Library/Preferences");
+        (void)hes_localtime("/System/Volumes/Data/private/etc",0);
+    }''')
+        includes='#include "retire-controls.h"\n#include "hes-localtime.h"\n'+menu_header()
+        if os.getenv('HES_IDLE_POWER')=='1':
+            import hes_user_idle
+            landscape=os.getenv('HES_LANDSCAPE')=='1'
+            power_reader=os.getenv('HES_ROOT_STAGE')=='1' and os.getenv('HES_UFS_DATA')!='1'
+            if power_reader:
+                payload=Path(__file__).with_name('guest-power.command').read_bytes()
+                assert payload.startswith(b'#!/bin/zsh -f\n') and b'\0' not in payload and len(payload)<8192
+                includes+=('#define HES_POWER_READER 1\nstatic const unsigned char hes_power_reader[]={'+
+                           ','.join(map(str,payload))+'};\n')
+                import hes_daily
+                if hes_daily.bulk_enabled():
+                    bt=Path(__file__).with_name('guest-bluetooth.command').read_bytes()
+                    assert bt.startswith(b'#!/bin/zsh -f\n') and b'\0' not in bt and len(bt)<8192
+                    includes+=('static const unsigned char hes_bluetooth[]={'+
+                               ','.join(map(str,bt))+'};\n')
+                    devices=Path(__file__).with_name('guest-devices.command').read_bytes()
+                    assert devices==b'#!/bin/zsh -f\nexec /private/var/ngpu/bin/hes-bluetooth\n'
+                    includes+=('static const unsigned char hes_devices[]={'+
+                               ','.join(map(str,devices))+'};\n')
+                    transfer=Path(__file__).with_name('guest-transfer.command').read_bytes()
+                    assert transfer==b'#!/bin/zsh -f\nexec /private/var/ngpu/bin/hes-usb --window\n'
+                    includes+=('static const unsigned char hes_transfer[]={'+
+                               ','.join(map(str,transfer))+'};\n')
+                    script=Path(__file__).with_name('guest-lighting.command').read_bytes()
+                    assert script==b'#!/bin/zsh -f\nexec /private/var/ngpu/bin/hes-rgb\n'
+                    includes+=('#define HES_LIGHTING 1\nstatic const unsigned char hes_lighting[]={'+
+                               ','.join(map(str,script))+'};\n')
+            includes+=hes_user_idle.header(landscape)
+            anchor='        (void)hes_localtime('
+            assert text.count(anchor)==1
+            policy=f'hes_user_idle("/System/Volumes/Data/{hes_user_idle.DIR}",0)'
+            extra='        (void)'+policy+';\n'
+            if landscape:
+                entry='main(int argc, char **argv)\n{'
+                assert text.count(entry)==1
+                text=text.replace(entry,entry+'''
+    if(argc==2 && !strcmp(argv[1],HES_LAND_ARG))return hes_land_login();''')
+                extra='        int idle='+policy+';\n'+'''
+        int placed=hes_install_once("/System/Volumes/Data/Library/LaunchAgents",0,
+            HES_LAND_PLIST,".hes-orientation.tmp",hes_land_plist,sizeof hes_land_plist,0);
+        hes_land_report("seed",placed,idle,0,0);
+'''
+            if power_reader:
+                extra+=('        (void)hes_install_once("/System/Volumes/Data/Users/hes/Desktop",501,\n'
+                        '            "电量与功率.command",".hes-power.tmp",hes_power_reader,sizeof hes_power_reader,0);\n')
+                if hes_daily.bulk_enabled():
+                    extra+=('        (void)hes_install_once("/System/Volumes/Data/Users/hes/Desktop",501,\n'
+                            '            "灯效控制.command",".hes-rgb.tmp",hes_lighting,sizeof hes_lighting,0);\n'
+                            '        (void)hes_install_once("/System/Volumes/Data/Users/hes/Desktop",501,\n'
+                            '            "蓝牙状态.command",".hes-bt.tmp",hes_bluetooth,sizeof hes_bluetooth,0);\n'
+                            '        (void)hes_install_once("/System/Volumes/Data/Users/hes/Desktop",501,\n'
+                            '            "蓝牙设备.command",".hes-devices.tmp",hes_devices,sizeof hes_devices,0);\n'
+                            '        (void)hes_install_once("/System/Volumes/Data/Users/hes/Desktop",501,\n'
+                            '            "USB 文件传输.command",".hes-transfer.tmp",hes_transfer,sizeof hes_transfer,0);\n')
+            import hes_location
+            if hes_location.enabled():
+                includes+=hes_location.header()
+                extra+=f'''        if(hes_location_jobs_restore("/System/Volumes/Data/{hes_location.DIR}",0)){{
+            const char applied[]="GPU PROBE HES WLANLOC restore";
+            (void)write(STDERR_FILENO,applied,sizeof applied-1);
+        }}
+'''
+            text=text.replace(anchor,extra+anchor)
+        source.write_text(includes+text)
     folder=tmp/'bootshim'
     folder.mkdir()
     exe=folder/'apfs_boot_util'
@@ -93,11 +171,37 @@ with tempfile.TemporaryDirectory(dir=w) as tmp:
         rt['script']('make-gpu-addon.py','--publish','--no-daemon','--prefix','GPUBundles',
                      '--allow-no-shader-cache',empty,env=dict(os.environ,ADRENO_PLUGIN_DIR=str(plugin)))
     addon=tmp/'boot-shims.bin'
-    rt['script']('addon-add-dir.py',empty,addon,'bootshim',folder)
+    extra=[]
+    audio_count=0
+    if daily:
+        # Match the macOS runtime builder. XNU already redirects only its
+        # existing unavailable-daemon list when this executable is present.
+        # Without it, callers can sit in launchd's retry queue indefinitely.
+        absent=tmp/'absent'
+        rt['script']('absent-service/build.py',absent,'macos27','--pagesize',str(rt['resolve_pagesize']()))
+        extra=['bin',absent/'bin']
+        import hes_daily
+        hes_daily.build_tools(absent/'bin')
+        if hes_daily.mic_enabled():
+            for sub,tools in hes_daily.audio_addons():
+                rel=tools['prefix']
+                dst=hes_daily.work()/sub
+                tools['build'](dst)
+                extra+=[str(rel),dst/rel.name]
+                audio_count+=1
+        assert audio_count==hes_daily.audio_count()
+    rt['script']('addon-add-dir.py',empty,addon,'bootshim',folder,*extra)
     if packed_seed:
         hes_air_pack.store_text(addon)
     hashes=rt['addon_hashes'](addon,tmp/'verify')
-    assert len(hashes)==1+int(metal) and (tmp/'verify/bootshim/apfs_boot_util').is_file()
+    assert len(hashes)==1+int(metal)+int(daily)+audio_count+(hes_daily.tools_count() if daily else 0) and (tmp/'verify/bootshim/apfs_boot_util').is_file()
+    if daily:
+        import hes_daily
+        assert (tmp/'verify/bin/unixnu-absentd').read_bytes()==(absent/'bin/unixnu-absentd').read_bytes()
+        hes_daily.verify_native_ui(tmp/'verify')
+        hes_daily.verify_audio(tmp/'verify',hashes)
+        hes_daily.verify_tools(tmp/'verify',hashes)
+        hashes=sorted(hashes+hes_daily.code_hashes())
     rt['script']('trust-append-module.py',base,w/'trust.bin',*hashes)
     addon.replace(w/'bootshim.bin')
     print('Boot addon CDHashes',hashes)

@@ -1,0 +1,282 @@
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -179,6 +179,62 @@
+  * cover BSD returns, not LaunchServices requests or window visibility.
+  * Never read arguments, pathnames or pointers supplied by a caller. */
+ static unsigned hes_spawn_total, hes_spawn_errors, hes_exec_errors;
++/* HES D3. One atomic word per event class. No arguments, paths or text
++ * from processes are retained. A frequent service retry cannot overwrite
++ * the last front-end failure, and USB can attach after the incident. */
++static uint64_t hes_health[27];
++unsigned hes_health_image(const char *);
++void hes_health_event(unsigned, unsigned, unsigned, unsigned);
++void hes_health_snapshot(unsigned *, unsigned);
++unsigned
++hes_health_image(const char *name)
++{
++	static const char * const images[] = {
++		"other", "System Settings", "Safari", "Notes",
++		"Calculator", "Preview", "TextEdit", "Finder",
++		"App Store", "Terminal", "Mail", "Photos",
++		"Maps", "com.apple.WebKit.WebContent", "com.apple.WebKit.GPU", "com.apple.WebKit.Networking",
++		"com.apple.WebKit", "NotificationCenter", "WidgetKit", "WidgetExtension",
++		"chronod", "widgetd", "WeatherWidget", "lsd",
++		"runningboardd", "launchservicesd", "syspolicyd", "iconservicesd",
++		"iconservicesagent", "IconServicesAgent", "Dock", "xpcproxy",
++		"launchd", "mobileactivationd", "cryptexd", "wifip2pd",
++		"unixnu-absentd", "Spotlight", "corespotlightd", "launchservices",
++		"PlugInKit", "pkd", "com.apple.appkit.xpc.openAndSavePanelService", "usernoted",
++	};
++	if (!name) return 0;
++	for (unsigned i = 1; i < sizeof(images)/sizeof(images[0]); ++i) {
++		if (name[0] == images[i][0] && !strcmp(name, images[i])) return i;
++	}
++	return 0;
++}
++void
++hes_health_event(unsigned slot, unsigned image, unsigned tag, unsigned value)
++{
++	if (slot >= 27) return;
++	uint64_t ns;
++	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++	uint64_t item = ((ns / 1000000) << 32) | ((image & 255u) << 24) |
++	    ((tag & 255u) << 16) | (value & 65535u);
++	/* Preserve the first desktop failure across a WindowServer restart loop. */
++	if (slot >= 12 && slot <= 15) {
++		uint64_t empty = 0;
++		(void)__atomic_compare_exchange_n(&hes_health[slot], &empty, item, false,
++		    __ATOMIC_RELEASE, __ATOMIC_RELAXED);
++	} else {
++		__atomic_store_n(&hes_health[slot], item, __ATOMIC_RELEASE);
++	}
++}
++void
++hes_health_snapshot(unsigned *out, unsigned bank)
++{
++	out[0] = bank % 9u;
++	for (unsigned i = 0; i < 3; ++i) {
++		uint64_t item = __atomic_load_n(&hes_health[3 * out[0] + i], __ATOMIC_ACQUIRE);
++		out[1 + 2 * i] = (unsigned)(item >> 32);
++		out[2 + 2 * i] = (unsigned)item;
++	}
++}
+ static uint64_t hes_launch_failure;
+ uint64_t hes_app_started;
+ void hes_launch_snapshot(unsigned *);
+@@ -198,12 +254,20 @@
+ 	out[6] = (procs < 65535 ? procs : 65535) << 16 | (limit < 65535 ? limit : 65535);
+ }
+ static void
+-hes_launch_return(int pid, unsigned code, int error)
++hes_launch_return(int pid, unsigned code, int error, const char *caller)
+ {
+ 	bool spawn = code == SYS_posix_spawn;
+ 	if (spawn) __atomic_fetch_add(&hes_spawn_total, 1u, __ATOMIC_RELAXED);
+ 	if (error <= 0) return; /* EJUSTRETURN and ERESTART are not errno. */
+ 	bool image = spawn || code == SYS_execve;
++	if (image) {
++		unsigned id = pid == 1 ? 32 : hes_health_image(caller);
++		hes_health_event(id == 31 || id == 32 ? 2 : 3, id, spawn ? 1 : 2, (unsigned)error);
++	}
++	if (error == ENOSPC || error == EDQUOT || error == EIO || error == ENFILE ||
++	    error == EMFILE || error == ENOMEM) {
++		hes_health_event(4, hes_health_image(caller), 0, (unsigned)error);
++	}
+ 	if (!image && error != ENOSPC && error != EDQUOT && error != ENFILE &&
+ 	    error != EMFILE && error != EROFS && error != EIO) return;
+ 	static unsigned resources[6];
+@@ -695,8 +759,8 @@
+ #endif /* CONFIG_MACF */
+ 	if (__improbable(code == SYS_posix_spawn || code == SYS_execve ||
+ 	    error == ENOSPC || error == EDQUOT || error == ENFILE || error == EMFILE ||
+-	    error == EROFS || error == EIO)) {
+-		hes_launch_return(pid, (unsigned)code, error);
++	    error == EROFS || error == EIO || error == ENOMEM)) {
++		hes_launch_return(pid, (unsigned)code, error, child_name);
+ 	}
+ 
+ 	unix_syscall_kprintf("code %d, error %d, results %x, %x (pid %d - %s, tid %lld)\n", code, error,
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -417,6 +417,8 @@
+ /* XNU uptime, independent of USB queue depth. No argv, document or file path. */
+ uint64_t hes_foreground_exec_tick;
+ static int hes_settings_pid, hes_safari_pid;
++extern unsigned hes_health_image(const char *);
++extern void hes_health_event(unsigned, unsigned, unsigned, unsigned);
+ extern thread_t get_firstthread(task_t);
+ void hes_desktop_stall(unsigned, unsigned, unsigned);
+ 
+@@ -459,10 +461,12 @@
+ static void
+ hes_desktop_exec(const char *name, int pid)
+ {
++	unsigned image = hes_health_image(name);
++	if (image && image <= 12) hes_health_event(5, image, 0, (unsigned)pid);
+ 	uint64_t tick = mach_absolute_time();
+-	bool app = !strcmp(name, "System Settings") || !strcmp(name, "Safari") ||
+-	    !strcmp(name, "Notes") || !strcmp(name, "Calculator") ||
+-	    !strcmp(name, "Preview") || !strcmp(name, "TextEdit");
++	/* Reuse the exact basename match. Skip Finder, which also starts
++	 * without user input, and all WebKit and background helpers. */
++	bool app = image && image <= 12 && image != 7;
+ 	if (!strcmp(name, "System Settings")) {
+ 		__atomic_store_n(&hes_settings_pid, pid, __ATOMIC_RELEASE);
+ 	} else if (!strcmp(name, "Safari")) {
+@@ -3111,6 +3115,7 @@
+ static int
+ exec_activate_image(struct image_params *imgp)
+ {
++	unsigned hes_image = 0, hes_step = 1;
+ 	struct nameidata *ndp = NULL;
+ 	const char *excpath;
+ 	int error;
+@@ -3150,6 +3155,10 @@
+ 		goto bad_notrans;
+ 	}
+ 
++	/* Classify only an already copied, NUL-terminated executable basename. */
++	const char *hes_base = excpath;
++	for (const char *s = excpath; *s; ++s) if (*s == '/') hes_base = s + 1;
++	hes_image = hes_health_image(hes_base);
+ 	/* Use excpath, which contains the copyin-ed exec path */
+ 	DTRACE_PROC1(exec, uintptr_t, excpath);
+ 
+@@ -3159,6 +3168,7 @@
+ 	    UIO_SYSSPACE, CAST_USER_ADDR_T(excpath), imgp->ip_vfs_context);
+ 
+ again:
++	hes_step = 2;
+ 	error = namei(ndp);
+ 	if ((imgp->ip_flags & IMGPF_SPAWN) && proc_getpid(current_proc()) == 1) {
+ 		extern void hes_spawn_row(unsigned, const char *);
+@@ -3200,12 +3210,14 @@
+ 		proc_unlock(p);
+ 		goto bad_notrans;
+ 	}
++	hes_step = 3;
+ 	error = proc_transstart(p, 1, 0);
+ 	proc_unlock(p);
+ 	if (error) {
+ 		goto bad_notrans;
+ 	}
+ 
++	hes_step = 4;
+ 	error = exec_check_permissions(imgp);
+ 	if (error) {
+ 		goto bad;
+@@ -3217,6 +3229,7 @@
+ 		*imgp->ip_origvattr = *imgp->ip_vattr;
+ 	}
+ 
++	hes_step = 5;
+ 	error = vn_rdwr(UIO_READ, imgp->ip_vp, imgp->ip_vdata, PAGE_SIZE, 0,
+ 	    UIO_SYSSPACE, IO_NODELOCKED,
+ 	    vfs_context_ucred(imgp->ip_vfs_context),
+@@ -3235,6 +3248,7 @@
+ 		error = EBADEXEC;
+ 		goto bad;
+ 	}
++	hes_step = 6;
+ 	error = -1;
+ 	for (i = 0; error == -1 && execsw[i].ex_imgact != NULL; i++) {
+ 		error = (*execsw[i].ex_imgact)(imgp);
+@@ -3314,6 +3328,12 @@
+ 	proc_transend(p, 0);
+ 
+ bad_notrans:
++	if (error > 0) {
++		const bool background = !hes_image || (hes_image >= 31 && hes_image <= 36);
++		hes_health_event(background ? 0 : 1, hes_image, hes_step, (unsigned)error);
++	} else if (stood_in) {
++		hes_health_event(11, hes_image, 0, 0);
++	}
+ 	if (imgp->ip_strings) {
+ 		execargs_free(imgp);
+ 	}
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1768,6 +1768,8 @@
+ 		extern unsigned hes_ws_state, hes_ws_count;
+ 		extern char hes_ws_line[96];
+ 		__atomic_add_fetch(&hes_ws_count, 1, __ATOMIC_RELAXED);
++		extern void hes_health_event(unsigned, unsigned, unsigned, unsigned);
++		hes_health_event(12, 0, exit_reason ? (unsigned)exit_reason->osr_namespace : 0, (unsigned)rv);
+ 		if (__sync_bool_compare_and_swap(&hes_ws_state, 0, 1)) {
+ 			snprintf(hes_ws_line, sizeof(hes_ws_line), "WS PID %d STATUS %d SIG %d NS %u CODE %llx",
+ 			    proc_getpid(p), (rv >> 8) & 255, rv & 127, exit_reason ? exit_reason->osr_namespace : 0u,
+@@ -1785,6 +1787,17 @@
+ 	 * USB queue fills. Never log arguments, paths, payloads or URLs. */
+ 	{
+ 		const char *image = proc_best_name(p);
++		extern unsigned hes_health_image(const char *);
++		extern void hes_health_event(unsigned, unsigned, unsigned, unsigned);
++		unsigned id = hes_health_image(image);
++		if (!id) id = hes_health_image(p->p_comm);
++		/* Keep abnormal exits separate from clean helper turnover. */
++		if (id && (rv || exit_reason)) {
++			unsigned slot = id <= 12 ? 6 : id <= 16 ? 7 : id <= 22 ? 8 :
++			    id <= 26 ? 9 : id <= 30 ? 10 : id >= 37 ? 9 : 12;
++			if (slot < 12) hes_health_event(slot, id,
++			    exit_reason ? (unsigned)exit_reason->osr_namespace : 0, (unsigned)rv);
++		}
+ 		static const char * const tracked[] = {
+ 			"Safari", "com.apple.WebKit.WebContent", "com.apple.WebKit.Networking",
+ 			"com.apple.WebKit.GPU", "bluetoothd", "BlueTool", "airportd",
+@@ -1792,7 +1805,10 @@
+ 			"SafariLaunchAgent", "SafariBookmarksSyncAgent", "SafariNotificationAgent",
+ 			"System Settings", "Network", "ControlCenter", "configd", "clocksyncd",
+ 			"lsd", "runningboardd", "xpcproxy", "launchservicesd", "syspolicyd",
+-			"Notes", "Calculator", "Preview", "TextEdit", "iconservicesd"
++			"Notes", "Calculator", "Preview", "TextEdit", "iconservicesd",
++			"NotificationCenter", "WidgetKit", "WidgetExtension", "chronod", "widgetd",
++			"WeatherWidget", "iconservicesagent", "IconServicesAgent", "Dock",
++			"Spotlight", "corespotlightd", "pkd", "unixnu-absentd"
+ 		};
+ 		static unsigned events[sizeof(tracked) / sizeof(tracked[0])];
+ 		for (unsigned i = 0; i < sizeof(tracked) / sizeof(tracked[0]); ++i) {
+--- a/bsd/uxkern/ux_exception.c
++++ b/bsd/uxkern/ux_exception.c
+@@ -178,6 +178,9 @@
+ 		char line[96];
+ 		extern unsigned hes_recent_vm_codes(uint64_t);
+ 		unsigned vm = hes_recent_vm_codes(thread_tid(thread));
++		extern void hes_health_event(unsigned, unsigned, unsigned, unsigned);
++		hes_health_event(13, 0, (unsigned)ux_signal, (unsigned)code);
++		hes_health_event(14, 0, vm >> 16, vm);
+ 		snprintf(line, sizeof(line), "MARK WSFAULT pid=%d code=%llx sig=%d vm=%u/%u/%u",
+ 		    proc_getpid(p), (unsigned long long)code, ux_signal, vm & 255,
+ 		    (vm >> 8) & 255, (vm >> 16) & 255);
+@@ -196,6 +199,9 @@
+ 		static unsigned counts[sizeof(names) / sizeof(names[0])];
+ 		for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+ 			if (strcmp(image, names[i])) continue;
++			extern void hes_health_event(unsigned, unsigned, unsigned, unsigned);
++			extern unsigned hes_health_image(const char *);
++			hes_health_event(19, hes_health_image(image), (unsigned)ux_signal, (unsigned)code);
+ 			unsigned n = __atomic_add_fetch(counts + i, 1u, __ATOMIC_RELAXED);
+ 			if (n > 8 && (n & (n - 1))) break;
+ 			extern void hes_record(const char *);
+--- a/bsd/vm/vnode_pager.c
++++ b/bsd/vm/vnode_pager.c
+@@ -614,6 +614,20 @@
+ 	uint32_t ktriage_error = (uint32_t)error;
+ 	/* Only failed VNOP_PAGEIN calls pass a nonzero error here. Keep
+ 	 * the filesystem class and errno before PAGER_ERROR replaces it. */
++	if (error) {
++		const char *image = proc_best_name(current_proc());
++		extern void hes_health_event(unsigned, unsigned, unsigned, unsigned);
++		extern unsigned hes_health_image(const char *);
++		bool ws = !strcmp(image, "WindowServer");
++		unsigned id = ws ? 0 : hes_health_image(image);
++		if (ws || id) {
++			mount_t mp = vnode_mount(vp);
++			uint64_t flags = mp ? vfs_flags(mp) : 0;
++			unsigned fs = ((unsigned)tag & 63u) | (flags & MNT_RDONLY ? 64u : 0) |
++			    (flags & MNT_ROOTFS ? 128u : 0);
++			hes_health_event(ws ? 15 : 20, id, fs, (unsigned)error);
++		}
++	}
+ 	if (error && !strcmp(proc_best_name(current_proc()), "WindowServer")) {
+ 		static unsigned failures;
+ 		unsigned n = __atomic_add_fetch(&failures, 1u, __ATOMIC_RELAXED);

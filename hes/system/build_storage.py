@@ -27,6 +27,7 @@ def pooled_ram_source(source):
 
     replace('#include "volatile_data.h"', '''#include "ram_pages.h"
 extern "C" void hes_record(const char *);
+extern "C" void hes_data_map_report(void);
 extern "C" uint32_t hesVmMode __asm__("_vm_compressor_mode");
 extern "C" unsigned int hes_upl_4k[2];''')
     # Share the read-only zero page across the digest, seed read and write paths.
@@ -35,14 +36,12 @@ extern "C" unsigned int hes_upl_4k[2];''')
                 'const uint8_t *zero=hesRamZero;' + following)
     decl = '  IOReturn doAsyncReadWrite(IOMemoryDescriptor *'
     replace(decl, '#include "ram_device.inc"\n' + decl)
-    # The HES 16 GiB seed is already sparse. Import straight into batches
-    # and record the reverse map while the sorted seed index still exists.
+    # The sparse seed transfers ownership to the single writable index.
     replace('if(!big.index||!big.page||!seedImportSparse(big,memory,bytes,ops))return false;',
             '''ramPages.enabled = (logical == (1ULL << 34));
       if (!big.index || !big.page) return false;
       if (ramPages.enabled) {
         if (!seedImportSparse(big, memory, bytes, ramPages)) return false;
-        ramPages.indexSeed(big);
       } else if (!seedImportSparse(big, memory, bytes, ops)) return false;''')
     anchor = '    isBig = false;'
     replace(anchor, anchor + '''
@@ -51,6 +50,7 @@ extern "C" unsigned int hes_upl_4k[2];''')
       if (features && features->setObject(kIOStorageFeatureUnmap, kOSBooleanTrue))
         setProperty(kIOStorageFeaturesKey, features);
       OSSafeReleaseNULL(features);
+      hes_data_map_report();
       reportPages(true);
     }''')
     # The persistent loader owns individual pages. Never let it mix those
@@ -63,9 +63,54 @@ extern "C" unsigned int hes_upl_4k[2];''')
     } else {
     ''' + io + '\n    }')
     replace('  if (isBig) {\n    for (uint64_t k = 0; k < big.count; ++k)',
-            '  ramPages.clear();\n  if (isBig || big.index || big.page) {\n    if (!ramPages.enabled) for (uint64_t k = 0; k < big.count; ++k)')
+            '  ramPages.clear(big, sparse);\n  if (isBig || big.index || big.page) {\n    if (!ramPages.enabled) for (uint64_t k = 0; k < big.count; ++k)')
     loop = '    for(uint64_t i=0;i<sparse.bytes/4096;++i)if(sparse.pages[i])'
     replace(loop, '    if (!ramPages.enabled) ' + loop.lstrip())
+    return source
+
+def persistent_ram_source(source):
+    """Keep the immutable seed for direct reads and the original RAM fallback."""
+    def change(old,new):
+        nonlocal source
+        if source.count(old)!=1:
+            raise ValueError('Review direct Data integration at '+old[:72])
+        source=source.replace(old,new)
+    change('#include "ram_pages.h"', '#include "ram_pages.h"\nextern "C" uint8_t *hesDataStage(unsigned);')
+    # No reset, restore loop or writes into seed pages. Only the exact HES
+    # overlay in mode 2 may attach, before a media client sees the disk.
+    change('if (!ramPages.enabled && mode && (sparse.pages || isBig)',
+           'if (ramPages.enabled && mode == 2 && sparse.pages && !isBig')
+    change('overlay.open(ops, pages, seedHash, mode == 1, overlayBits, discardRequested())',
+           'overlay.open(ops, pages, seedHash, false, overlayBits, false)')
+    change('stage = static_cast<uint8_t *>(IOMallocZero(kStagePages * persist::kBlock));',
+           'stage = hesDataStage(0);')
+    change('uint8_t *buffer = static_cast<uint8_t *>(IOMallocZero(kStagePages * persist::kBlock));',
+           'uint8_t *buffer = hesDataStage(stageCount);')
+    change('for (unsigned k = 1; k < stageCount; ++k) { IOFree(stagePool[k], kStagePages * persist::kBlock); stagePool[k] = nullptr; }',
+           'for (unsigned k = 0; k < stageCount; ++k) stagePool[k] = nullptr;')
+    change('if (stage) { IOFree(stage, kStagePages * persist::kBlock); stage = nullptr; }',
+           'stage = nullptr; // prepared descriptors belong to the UFS domain')
+    change('if (direct) {\n          stagePool[0]', 'if (direct) {\n          static_assert(kStagePool==16 && kStagePages==64);\n          stagePool[0]')
+    start=source.index('      OSDictionary *features = OSDictionary::withCapacity(1);')
+    end=source.index('      hes_data_map_report();',start)
+    features=source[start:end]
+    source=source[:start]+source[end:]
+    change('  online = true;', '  attachStore();\n  if (ramPages.enabled && !direct) {\n'+features+'''  }
+  char dataMode[100];
+  snprintf(dataMode,sizeof dataMode,"MARK DATA ACTIVE direct=%u cache=%u stages=%u state=%u",
+           unsigned(direct),unsigned(writeBack),stageCount,unsigned(native_data_persist_state));
+  hes_record(dataMode);
+  online = true;''')
+    change('const_cast<char *>("Owned RAM block storage")',
+           'const_cast<char *>(direct?"HES UFS Data":"Owned RAM block storage")')
+    change('const_cast<char *>("volatile storage; no persistent trust claim")',
+           'const_cast<char *>(direct?"HES Data overlay":"volatile storage; no persistent trust claim")')
+    # Either the ordinary RAM branch or the direct UFS branch owns the disk.
+    # A failed direct write cannot be reported as a successful cache sync.
+    change('    if (!writeBack) return kIOReturnSuccess;',
+           '    if (direct && __atomic_load_n(&directFailed, __ATOMIC_ACQUIRE)) return kIOReturnIOError;\n    if (!writeBack) return kIOReturnSuccess;')
+    if not source.index('memcpy(native_ram_block_seed_sha256,')<source.index('  attachStore();')<source.index('  registerService();'):
+        raise ValueError('HES Data attachment order')
     return source
 
 def build(tree,out,pkg,compile_cpp,make_late,objcopy):
@@ -113,10 +158,32 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
             source=volatile_ram_source(ram.read_text())
             if os.getenv('HES_STORE_PROBE')=='1':
                 source=pooled_ram_source(source)
+                if os.getenv('HES_UFS_DATA')=='1':
+                    assert all(os.getenv(k)=='1' for k in ('HES_UFS_WIDE','HES_UFS_MCQ','HES_EXTERNAL_SEED',
+                                                          'HES_REUSE_M6','HES_BALDUR_DESKTOP'))
+                    source=persistent_ram_source(source)
+                    flags.append('-DHES_UFS_DATA=1')
+                if os.getenv('HES_EXTERNAL_SEED')=='1':
+                    assert source.count('  uint64_t logical=bytes;')==1
+                    source=('#include "external_seed.h"\nextern "C" bool hesReadExternal(uint64_t,unsigned,uint8_t *);\n'
+                            'extern "C" unsigned hesReadLimit();\n'+source)
+                    if os.getenv('HES_REUSE_M6')=='1' and os.getenv('HES_WIFI_PERSONAL')=='1':
+                        source='#define HES_M6_WIFI 1\n'+source
+                    source=source.replace('  uint64_t logical=bytes;', '#include "external_ram.inc"\n  uint64_t logical=bytes;')
+                    source=source.replace('  uint32_t release = 0;', '  bytes=loaderBytes;\n  uint32_t release = 0;')
+                    assert 'bytes=loaderBytes;' in source
             generated.write_text(source)
             ram=generated
             flags+=['-I',str(pkg.parent.parent/'hes/system')]
         sources.append(ram)
+    if os.getenv('HES_ROOT_STAGE')=='1':
+        assert os.getenv('HES_UFS_DATA')=='0' and os.getenv('HES_UFS_WIDE')=='1'
+        flags.append('-DHES_ROOT_STAGE=1')
+    if os.getenv('HES_STAGE_MEDIUM')=='1':flags.append('-DHES_STAGE_MEDIUM=1')
+    if os.getenv('HES_STAGE_TOUCH')=='1':flags.append('-DHES_STAGE_TOUCH=1')
+    if os.getenv('HES_READ_METER')=='1':flags.append('-DHES_READ_METER=1')
+    if os.getenv('HES_BALANCED_DVFS')=='1':flags.append('-DHES_BALANCED_DVFS=1')
+    if os.getenv('HES_STAGE_STREAM')=='1':flags.append('-DHES_STAGE_STREAM=1')
     if os.getenv('HES_UFS_WIDE')=='1':flags.append('-DHES_UFS_WIDE=1')
     if os.getenv('HES_DESKTOP')=='1':flags.append('-DHES_DESKTOP=1')
     if os.getenv('HES_STORE_PROBE')=='1':

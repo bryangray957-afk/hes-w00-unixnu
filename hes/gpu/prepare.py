@@ -10,6 +10,8 @@ stage=out/'src'
 stage.mkdir(exist_ok=True)
 ref=Path('iceland/package/adreno840')
 render=os.getenv('HES_HWSCHED_RENDER')=='1'
+async_gmu=os.getenv('HES_ASYNC_GMU')=='1'
+gx_power=render and os.getenv('HES_ALB_DAILY')=='1'
 def check(c,msg):
     if not c: raise ValueError(msg)
 def cells(node,*props):
@@ -37,6 +39,10 @@ expect('/soc/clock-controller@3d90000','reg',[0,0x3d90000,0,0x9800])
 expect('/soc/clock-controller@3d68024','reg',[0,0x3d68024,0,8])
 expect('/soc/clock-controller@100000','reg',[0,0x100000,0,0x1f4200])
 expect(gpu,'interrupts',[0,300,4,0,80,4])
+if async_gmu and os.getenv('HES_BALDUR_DESKTOP')=='1' and os.getenv('HES_DAILY')=='1':
+    expect(gmu,'interrupts',[0,304,4,0,305,4])
+    check(sp.check_output(['fdtget','-ts','private/live.dtb',gmu,'interrupt-names'],
+                          text=True).split()==['hfi','gmu'],'HES HFI interrupt order')
 expect(gpu,'qcom,ubwc-mode',[6])
 expect(gpu,'qcom,min-access-length',[32])
 for sid,ctx in enumerate(('gfx3d_user','gfx3d_lpac','gfx3d_secure')):
@@ -61,6 +67,41 @@ check(len(matches)==1,'ambiguous power bin')
 name,rows=matches[0]
 levels=[(0,0,0)]+[(hz//1000,v,b) for _,hz,v,b in reversed(rows)]
 check(all(0<b<len(bw) and 0<v<65536 for _,v,b in levels[1:]),'invalid power votes')
+baldur_dvfs=os.getenv('HES_BALDUR_DVFS')=='1'
+frame_bw=os.getenv('HES_FRAME_BW')=='1'
+motion_gpu=os.getenv('HES_MOTION_GPU')=='1'
+if motion_gpu:
+    check(frame_bw and not baldur_dvfs and os.getenv('HES_C4')=='1' and
+          os.getenv('HES_QUEUED_SCANOUT')=='1','motion vote needs balanced scanout')
+if frame_bw:
+    check(not baldur_dvfs and os.getenv('HES_WS_OVERLAP')=='1' and
+          os.getenv('HES_BALDUR_DESKTOP')=='1','balanced UI bandwidth profile')
+    # Only the two UI levels already in daily use. Check the actual stock
+    # bin before allowing its higher bus vote, including the table units.
+    for idx,khz,arc,bus,limit in ((7,422000,64,3,5),(11,646000,144,5,7)):
+        node=f'{bins}/{name}/qcom,gpu-pwrlevel@{len(rows)-idx}'
+        expect(node,'reg',[len(rows)-idx])
+        expect(node,'qcom,bus-max',[limit])
+        check(levels[idx]==(khz,arc,bus) and bus<limit<len(bw),'HES GPU UI bandwidth')
+    check([bw[i] for i in (3,5,7)]==[6074218,8171875,12449218],'HES UI DDR table')
+if baldur_dvfs or motion_gpu:
+    # HES firmware limits the DDR request at each level. Baldur can use
+    # BW11 here. Honor limits OPP 13/14/15 to BW9/9/10 respectively.
+    for idx,khz,arc,bus,limit in ((13,826000,224,7,9),(14,902000,256,7,9),(15,1000000,384,9,10)):
+        node=f'{bins}/{name}/qcom,gpu-pwrlevel@{len(rows)-idx}'
+        expect(node,'reg',[len(rows)-idx])
+        expect(node,'qcom,bus-max',[limit])
+        check(levels[idx]==(khz,arc,bus) and bus<=limit<len(bw),'HES GPU desktop OPP')
+if baldur_dvfs or frame_bw:
+    check(render and async_gmu and gx_power and os.getenv('HES_UI_POWER')=='1',
+          'Baldur desktop requires async HES GMU and UI votes')
+    sensor='/soc/tsens5@c22e000'
+    expect(sensor,'reg',[0,0xc22e000,0,0x1ff,0,0xc227000,0,0x1ff])
+    expect(sensor,'#qcom,sensors',[12])
+    handle=cells(sensor,'phandle')
+    for index in range(12):
+        zone=f'gpuss-{index}' if index<11 else 'ddr'
+        expect('/soc/thermal-zones/'+zone,'thermal-sensors',handle+[index])
 initial=len(rows)-default
 profile=dict(bin=name,initial_index=initial,levels_khz_arc_bw=levels,ddr_kbps=bw)
 Path('hes/gpu/hes-profile.json').write_text(json.dumps(profile,indent=2)+'\n')
@@ -116,13 +157,18 @@ check(len(triples)==table.count('{')==49 and hashlib.sha256(packed).hexdigest()=
       'HES .117 GPU noncontext table mismatch')
 p.write_text(s)
 p=stage/'NativeAdrenoRing.cpp'
-p.write_text(adapt_ring(p.read_text(),render=render))
+p.write_text(adapt_ring(p.read_text(),render=render,async_gmu=async_gmu))
 p=stage/'IcelandHfi.c'
 s=p.read_text()
 s=s[:s.index('= {',s.index('ihf_gpu_levels'))]+'= {\n'+''.join('    {%d, %#x, %d},\n'%r for r in levels)+'};\n'+s[s.index('const struct ihf_level ihf_gmu_levels'):]
 s=re.sub(r'ihf_bw_kbps\[IHF_BWS\] = .*?};','ihf_bw_kbps[IHF_BWS] = {'+', '.join(map(str,bw))+'};',s,flags=re.S)
 # No truncated HFI messages or DCVS indices outside firmware's advertised levels.
 s=s[:s.index("    if (e == -2 &&")]+s[s.index("    if (e) return t->status = e == -2"):]
+if gx_power:
+    check(s.count('static int arc_votes(')==1 and s.count('int ihf_build(')==1,'HFI ARC layout')
+    s=s[:s.index('static int arc_votes(')]+Path('hes/gpu/HesArcVotes.inc').read_text()+'\n'+s[s.index('int ihf_build('):]
+    check(s.count('unsigned mn = mx->aux_bytes / 2;')==1,'HFI MX table')
+    s=s.replace('unsigned mn = mx->aux_bytes / 2;', 'unsigned mn = hes_arc_count(mx);')
 p.write_text(s)
 def replace(a,b):
     global s
@@ -149,6 +195,21 @@ replace('    r->mask = r->version', '''    if (grd(io, IGM_CM3_DTCM_START + 0xff
 p.write_text(s)
 p=stage/'IcelandGpuPower.cpp'
 s=p.read_text()
+if gx_power:
+    check(sp.check_output(['fdtget','private/live.dtb','/soc/clock-controller@3d68024',
+                          'compatible'],text=True).strip()=='qcom,canoe-gx_clkctl','GX clock controller')
+    shutil.copyfile('hes/gpu/HesGxPower.h',stage/'HesGxPower.h')
+    replace('#include "IcelandGpuBoard.h"', '#include "IcelandGpuBoard.h"\n#include "HesGxPower.h"')
+    replace('    if (m.pwr_after & 3) return;\n    m.step = 9;', '''    if (m.pwr_after & 3) return;
+    if (schedProbe) {
+        const uint32_t before = m.gx_gdscr;
+        const auto state = HesGx::configure(m.oob_ok, m.pwr_after, m.gx_gdscr, m.gx_cfg, rd, wr);
+        char gxLine[92];
+        snprintf(gxLine, sizeof gxLine, "MARK HWS GX %u %08x %08x %08x",
+                 unsigned(state), before, m.gx_gdscr, m.gx_cfg);
+        hes_record(gxLine);
+    }
+    m.step = 9;''')
 replace('hfiInit, nullptr};','hfiInit, nullptr, probe ? HesSched::vrbVA : 0u};')
 replace('void opd2513_log_putc(char c);','')
 # Stage a private getter for the live GMU address space. Map only before CM3 starts.
@@ -165,10 +226,39 @@ shutil.copyfile('hes/gpu/hwsched.h',stage/'hwsched.h')
 if render:
     shutil.copyfile('hes/gpu/hwsched_globals.h',stage/'hwsched_globals.h')
     shutil.copyfile('hes/gpu/hwsched_render.h',stage/'hwsched_render.h')
+    if async_gmu:
+        for name in ('HesDeferred.h','gmu_async.inc'):
+            shutil.copyfile('hes/gpu/'+name,stage/name)
     replace('#include "hwsched.h"', '''#define HES_HWSCHED_RENDER 1
 #include "hwsched_globals.h"
 #include "hwsched_render.h"
 #include "hwsched.h"''')
+    if async_gmu:
+        replace('#include "hwsched_render.h"', '''#define HES_ASYNC_GMU 1
+#include "HesDeferred.h"''')
+        if motion_gpu:
+            shutil.copyfile('hes/gpu/HesGpuTimes.h',stage/'HesGpuTimes.h')
+            replace('#define HES_HWSCHED_RENDER 1','#define HES_WS_TIMING 1\n#define HES_HWSCHED_RENDER 1')
+            if os.getenv('HES_HD224_165')=='1':
+                replace('#define HES_WS_TIMING 1','#define HES_GPU_PANEL_COST 1\n#define HES_WS_TIMING 1')
+            if os.getenv('HES_ORDERED_PREFIX')=='1' and os.getenv('HES_UI_MEMLAT')=='1':
+                shutil.copyfile('hes/gpu/HesClickGpu.h',stage/'HesClickGpu.h')
+                replace('#define HES_WS_TIMING 1','#define HES_CLICK_DETAIL 1\n#define HES_WS_TIMING 1')
+        import pipeline
+        if pipeline.enabled():
+            replace('#define HES_ASYNC_GMU 1','#define HES_GPU_PIPELINE 1\n#define HES_ASYNC_GMU 1')
+        if os.getenv('HES_BALDUR_DESKTOP')=='1' and os.getenv('HES_DAILY')=='1' and os.getenv('HES_GMU_YIELD')!='1':
+            replace('#define HES_ASYNC_GMU 1','#define HES_GMU_SINGLE_POLL 1\n#define HES_ASYNC_GMU 1')
+        if os.getenv('HES_BALDUR_DESKTOP')=='1':
+            check(os.getenv('HES_UI_POWER')=='1', 'desktop retirement needs the UI vote worker')
+            replace('#define HES_ASYNC_GMU 1','#define HES_BALDUR_DESKTOP 1\n#define HES_ASYNC_GMU 1')
+            if gx_power and os.getenv('HES_DAILY')=='1':
+                shutil.copyfile('hes/gpu/HesClockGating.h',stage/'HesClockGating.h')
+                replace('#include "HesGxPower.h"', '#include "HesGxPower.h"\n#include "HesClockGating.h"\n#define HES_GX_HWCG 1')
+        if baldur_dvfs:
+            # HesDeferred.h pulls in Render::submit. The dispatch hook
+            # must already be enabled at the first include.
+            replace('#define HES_ASYNC_GMU 1','#define HES_BALDUR_DVFS 1\n#define HES_ASYNC_GMU 1')
 replace('void mode5(ig_result &r) {','''bool hesSchedPrepare();
 void mode5(ig_result &r, bool probe) {''')
 replace('    if (m.payload_status) return;', '''    if (m.payload_status) return;
@@ -266,7 +356,27 @@ replace('if (mode == 11 && m.step >= 8)', 'if (mode == 11 && m.step == 10 && hes
 replace('metal == 1 && gM10.step >= 8','metal == 1 && gM10.step == 10 && hesContextClean(gM10.fsr) && !gM10.gfsr')
 if render:
     thread='void gpuThread(void *argument, wait_result_t) {'
-    replace(thread,Path('hes/gpu/hwsched_render.inc').read_text()+'\n'+thread)
+    ui=''
+    if os.getenv('HES_UI_POWER')=='1':
+        check(initial==3 and levels[7][0]==422000 and levels[11][0]==646000 and
+              levels[7][2]==3 and levels[11][2]==5,'unexpected HES UI vote table')
+        if os.getenv('HES_BALDUR_DESKTOP')=='1' and not baldur_dvfs:
+            check(tuple(levels[1])==(160000,50,1) and tuple(levels[3])==(222000,52,1),
+                  'unexpected HES idle and boot GPU levels')
+        ui=Path('hes/gpu/ui_vote.inc').read_text()
+        if frame_bw:ui='#define HES_FRAME_BW 1\n'+ui
+        if motion_gpu:ui='#define HES_MOTION_GPU 1\n'+ui
+        if os.getenv('HES_PERF')=='1':
+            check(os.getenv('HES_BALDUR_DESKTOP')=='1' and frame_bw and motion_gpu,
+                  'compute GPU vote needs --baldur-desktop --motion-gpu')
+            ui='#define HES_PERF 1\n'+ui
+    render_code=Path('hes/gpu/hwsched_render.inc').read_text()
+    if baldur_dvfs or motion_gpu:
+        check('static uint64_t gpuDcvsBusyTicks()' in s and
+              'IGM_GMU(IGM_POWER_COUNTER_ENABLE), 1)' in s and
+              'IGM_GMU(IGM_AO_GPU_CX_BUSY_MASK), 0xff000000u)' in s,
+              'missing A840 busy counter')
+    replace(thread,render_code+'\n'+ui+thread)
     replace('&& sched==1;', '''&& sched==2;
     if (!probe || mode!=11) return;''')
     start=s.index('            hesSchedFinish();',s.index(thread))
@@ -275,6 +385,9 @@ if render:
             const unsigned done=__atomic_load_n(&hesSchedDone,__ATOMIC_ACQUIRE);
             if (done!=1) { hesGmuBootStop(hesSchedReport.step,done-1); return; }
             if (!hesGmuAdopt()) return;
+#ifdef HES_GX_HWCG
+            hesEnableHwcg();
+#endif
         } else return;
     } else { hes_record("MARK HWS power unavailable"); return; }
     run10(mode);

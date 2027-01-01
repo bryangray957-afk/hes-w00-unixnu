@@ -16,9 +16,17 @@ struct ThpSession {
     // Return a larger required receive size only for a verified header.
     unsigned (*requiredBytes)(const uint8_t *,unsigned)=nullptr;
     unsigned retryBytes=0;
+#ifdef HES_DRAG_GUARD
+    bool holdDrag=false;
+#endif
     // The board owns transport selection. This always represents one
     // complete CS0 transaction, including address and dummy bytes.
     int (*exchange)(const uint8_t *,uint8_t *,unsigned)=nullptr;
+    bool transfer(unsigned wireBytes);
+    bool readAt(uint32_t address,unsigned bytes);
+    // The controller can consume a rejected decode without reporting a point.
+    // Transport, validation and publication failures never use this hook.
+    bool processFrame(bool (*skipRejected)(void *)=nullptr);
 };
 inline bool readHeader(uint8_t *tx,unsigned bytes,uint32_t address) {
     if(!tx || !bytes || bytes>maxFrame || !address || bytes-1>UINT32_MAX-address) return false;

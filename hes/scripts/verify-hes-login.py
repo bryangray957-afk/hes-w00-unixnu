@@ -16,6 +16,10 @@ dock=os.getenv('HES_DOCK_VISIBLE')=='1'
 if dock:
     assert awake
     out=out.with_name('data-hes-quiet.dbr')
+usb=os.getenv('HES_USB_SSH')=='1'
+if usb:
+    assert dock
+    out=out.with_name('data-hes-usb.dbr')
 disk=Path(sys.argv[1]) if len(sys.argv)>1 else out
 assert hashlib.sha256(disk.read_bytes()).hexdigest()==out.with_suffix('.sha256').read_text().strip()
 # Keep the raw image on the build volume. macOS can reject mount points on exFAT.
@@ -24,6 +28,8 @@ with tempfile.TemporaryDirectory(dir=out.parent) as t, tempfile.TemporaryDirecto
     seed['expand'](disk,raw)
     with seed['mount'](raw,['-imagekey','diskimage-class=CRawDiskImage','-readonly','-owners','off'],Path(base)) as m:
         def read(path):return plistlib.loads((m/path).read_bytes())
+        if usb:
+            runpy.run_path('hes/scripts/prepare-hes-usb.py')['verify'](m)
         if dock:
             assert read('Users/hes/Library/Preferences/com.apple.dock.plist')==dict(
                 autohide=False,orientation='bottom',tilesize=64,magnification=False,launchanim=False,**{'show-recents':False})

@@ -29,7 +29,7 @@ inline unsigned packed(const uint8_t *p,bool half,const uint8_t *table){
 }
 // A power-of-two-only trace always observes the same side of a double
 // buffer. Count adjacent submissions from both slots, retaining only totals.
-struct Points {unsigned slot,grid,mid,different;};
+struct Points {unsigned slot,grid,mid,different,digest=0;};
 struct Trio {
     Points a,b,c;
     unsigned last,count;
@@ -49,10 +49,11 @@ inline bool measure(const void *base,uint64_t len,unsigned pitch,bool half,const
     const unsigned step=half?8:4;
     if(!base || (half && !table) || pitch!=1440*step || len<uint64_t(pitch)*2304 ||
        slot>3 || bool(copy)!=(slot<2) || (copy && bytes<1440ull*2304*4))return false;
-    out={slot,0,0,0};
+    out={slot,0,0,0,2166136261u};
     const auto *src=static_cast<const uint8_t *>(base);
     auto sample=[&](unsigned x,unsigned y)->unsigned{
         const auto color=packed(src+y*pitch+x*step,half,table);
+        out.digest=(out.digest^color)*16777619u;
         if(copy)out.different+=(copy[y*1440+x]&0xffffffu)!=color;
         return color!=0;
     };

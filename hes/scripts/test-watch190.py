@@ -53,11 +53,49 @@ sample=decode_d9(raw)
 assert sample['secondary_started']==7 and sample['store_check']==3 and sample['persist_state']==4
 assert sample['write_pages']==12 and sample['syncs']==5 and sample['gpu_busy_pct']==38
 summary=runpy.run_path(str(Path(__file__).with_name('boot-events.py')))['summarize']
+def link(live):
+    return list(summary([json.dumps(dict(seconds=0, devices=[], details=live))]))
+for bad in (None, True, 0, -1, "SS", 10**12):
+    incomplete=details([dict(target,UsbLinkSpeed=bad)],port)
+    assert "link_bps" not in incomplete[0] and len(link(incomplete))==1
+for rate in (12_000_000,480_000_000,5_000_000_000,10_000_000_000):
+    for obj,state in ((target,'pending'),(device,'present')):
+        sample_info=details([other,dict(obj,UsbLinkSpeed=rate,bcdUSB=0x320)],port)
+        assert link(sample_info)[1]==f'0s USBHOST link_bps={rate} interfaces={state}'
+assert len(link(None))==len(link([None]))==1
 assert 'DESKTOP' in next(summary([json.dumps(dict(ep0=[sample]))]))
 try: decode_d9(raw[:-1]+(b'0' if raw[-1:]!=b'0' else b'1'))
 except ValueError: pass
 else: raise AssertionError('bad CRC accepted')
 print('E4 decode, summary and CRC OK')
+def health(bank,*words,seq=None):
+    if seq is None:seq=bank*128+118
+    frame=(0xd3000243,seq,100,bank,*words)
+    wire=b'HES243-'+b''.join(b'%08X'%v for v in frame)+b'-'
+    return decode_d9(wire+b'%08X'%zlib.crc32(wire))
+first=health(4,720,0x02000a,719,0x0a000a,719,0x030201)
+stage=health(0,0,0,715,0x02050005,714,0x1f010001)
+rows=list(summary([json.dumps(dict(ep0=[stage,first,first]))]))
+records=[r for r in rows if 'MARK HEALTH' in r]
+assert len(records)==5 and 'Safari stage=header errno=5' in records[0]
+assert 'caller=xpcproxy errno=1' in records[1]
+assert 'first WindowServer exit status=0 sig=10 ns=2' in records[2]
+assert 'VM codes=1/2/3' in records[-1]
+sessions=runpy.run_path(str(Path(__file__).with_name('app-pressure.py')))['sessions']
+assert len(next(iter(sessions(rows).values())).health)==5
+assert list(next(iter(sessions(rows).values())).desktop())==['D3 banks read=2/9 missing=1,2,3,5,6,7,8']
+empty=[health(i,0,0,0,0,0,0) for i in range(9)]
+complete=list(summary([json.dumps(dict(ep0=empty+empty))]))
+assert sum('MARK D3 BANK' in r for r in complete)==9
+assert list(next(iter(sessions(complete).values())).desktop())==['D3 banks read=9/9 missing=none']
+assert not health(7,0,0,0,0,0,0)['health']
+assert health(8,720,7,720,2048,0,0)['health']==[(24,720,7),(25,720,2048)]
+assert health(0,0,0,0,0,0,0,seq=9*128+118)['health_bank']==0
+for seq in (117,246,118):
+    try:health(0,1,0xff050001,0,0,0,0,seq=seq)
+    except ValueError:pass
+    else:raise AssertionError('invalid D3 accepted')
+print('D3 launch, first fault, delayed replay and deduplication OK')
 from watch190 import ReadPressure,scan_delay,urgent_sample
 def timing(t,ops,hz=1000):
     return dict(ufs_ticks=t,ufs_commands=ops,counter_hz=hz)

@@ -29,7 +29,7 @@ struct Mock151 {
     }
 };
 int main(){
- for(unsigned m=0;m<15;m++){
+ for(unsigned m=0;m<23;m++){
     unsigned g[1024]={},a[1024]={},d[1024]={},s[1024]={},attr[1024]={};
     alignas(8) unsigned cb[1024]={};
     g[1]=0x0222f801;a[6]=0xfa222800;g[6]=0x88000001;g[36]=g[37]=0x08000001;
@@ -57,10 +57,18 @@ int main(){
         }
     },[](){},[&](unsigned ms){
         if(ms==1){g[1]=0xfa22f800;g[6]=0x08000001;return;}
+        if(!delays && m==15)d[451]^=0x100u;
+        if(!delays && m==17)d[451]=~0u;
         if(++delays==2){
             if(m==10)d[259]=4;
             if(m==12)s[515]|=1u<<31;
             if(m==13)d[456]=1;
+            if(m==16)d[451]^=0x3fffu<<3;
+            if(m==18)d[451]=~0u;
+            if(m==19)d[451]^=1u<<22;
+            if(m==20)d[451]^=1u<<17;
+            if(m==21)d[451]^=1u<<18;
+            if(m==22)d[451]^=1u;
         }
     },[](){},[&](const char *arg)->unsigned{
         if(!strcmp(arg,"rel139"))return m==11?0:0x13908;
@@ -69,7 +77,13 @@ int main(){
         if(!strcmp(arg,"cb136a"))return 0x80010;
         assert(!strcmp(arg,"cb136b"));return 0x8ff10;
     });
-    unsigned expected[]={0x37,0x30,0x32,0x30,0x34,0x34,0x37,0x35,0x35,0x34,0x36,0x33,0x36,0x36,0x34};
+    unsigned expected[]={0x37,0x30,0x32,0x30,0x34,0x34,0x37,0x35,0x35,0x34,0x36,0x33,0x36,0x36,0x34,
+#ifdef HES_USB_DUAL_ROLE
+                         0x37,0x37,
+#else
+                         0x31,0x36,
+#endif
+                         0x26,0x36,0x36,0x36,0x36,0x36};
     if(u.state!=expected[m])fprintf(stderr,"mode %u stage %x bank %x event %x\n",m,u.state,u.bank.stage,u.event.step);
     assert(u.state==expected[m]&&!Mock151::live);
     if(m==6)assert(u.words[0]==0xa0000000&&u.words[2]==4096);

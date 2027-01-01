@@ -12,15 +12,15 @@ struct CanoeMcq {
     static constexpr unsigned sgOffset(unsigned id){return CanoePool::bytes+ringBytes+id*sgStride;}
     static_assert(96+2*16==128,"both direct PRDs fit the normal command slot");
     bool directReady(const CanoePool::Job &j,unsigned base) const {
-        auto valid=[&](uint64_t bus){
-            return CanoePool::validClient(bus,j.pages,base) &&
-                   (rings<=2 || bus+uint64_t(j.pages)*4096<=extraBus || bus>=extraBus+extraBytes);
+        auto valid=[&](uint64_t bus,unsigned pages){
+            return CanoePool::validClient(bus,pages,base) &&
+                   (rings<=2 || bus+uint64_t(pages)*4096<=extraBus || bus>=extraBus+extraBytes);
         };
-        if(j.second!=CanoePool::slots || !valid(j.client))return false;
-        if(!j.client2)return !j.extra;
-        return j.pages==CanoePool::width && j.extra==j.pages && valid(j.client2) &&
-               CanoePool::sameGroup(j.lba,2*j.pages) &&
-               (j.client2>=j.client+uint64_t(j.pages)*4096 || j.client>=j.client2+uint64_t(j.pages)*4096);
+        if(j.second!=CanoePool::slots || !valid(j.client,j.pages))return false;
+        if(!j.client2)return !j.extra && !j.directPages;
+        return j.pages==CanoePool::width && valid(j.client2,j.extra) &&
+               j.directPages==j.pages+j.extra && CanoePool::sameGroup(j.lba,j.directPages) &&
+               (j.client2>=j.client+uint64_t(j.pages)*4096 || j.client>=j.client2+uint64_t(j.extra)*4096);
     }
     bool scatterReady(const CanoePool::Scatter &sg,unsigned pages,unsigned base) const {
         if(rings<=2 || !extraMem || !extraBus || !pages || sg.count!=pages || pages>CanoePool::width)return false;
@@ -38,6 +38,10 @@ struct CanoeMcq {
     unsigned cfg=0, pos[maxRings]{}, failed=0, pairs=0, completed=0;
     unsigned peak=0,refills=0,macDepth=2;
     bool active=false;
+#ifdef HES_UFS_DATA
+    // The single shared gate also applies to per-lane snapshots.
+    const unsigned *dataPhase=nullptr;
+#endif
     static constexpr unsigned op(unsigned q){return 0x21000+q*256;}
     static constexpr unsigned sq(unsigned q){return q<2?q*1024:CanoePool::bytes+(q-2)*2048;}
     static constexpr unsigned cq(unsigned q){return q<2?2048+q*1024:sq(q)+1024;}
@@ -181,7 +185,11 @@ struct CanoeMcq {
         for(unsigned i=0;i<rings;i++)tail[i]=pos[i];
         for(auto &slot:owner)slot=maxRings;
         unsigned live=0,polling=0;
-        struct Pending {uint8_t pages,extra,second;bool client,sg;};
+        struct Pending {uint8_t pages,extra,second;bool client,sg;
+#ifdef HES_UFS_DATA
+            bool data;
+#endif
+        };
         Pending activeJob[CanoePool::slots]{};
         static_assert(sizeof(activeJob)+sizeof(owner)<=512,"bounded MCQ worker stack");
         unsigned submitted=0,waits=0,stalled=0;
@@ -203,13 +211,39 @@ struct CanoeMcq {
                 unsigned id=feed.pop(job);
                 if(id==CanoePool::slots)break;
                 unsigned pages=job.pages+job.extra;
+                bool vector=job.sg!=nullptr;
+#ifdef HES_UFS_DATA
+                if(job.data){
+                    vector=job.data->nr>2;
+                    if(!dataPhase || !extraMem || !extraBus || rings<=2 ||
+                       id>=CanoePool::slots || id>=macDepth || (vector && id>=CanoePool::staged) ||
+                       owner[id]!=maxRings || job.state!=CanoePool::Active ||
+                       job.client!=hesstore::DataCommand::bus || job.client2 || job.sg ||
+                       job.second!=CanoePool::slots || job.extra || job.directPages ||
+                       job.data->length!=pages || job.lba!=job.data->lba)return abort(17);
+                }else
+#endif
+#ifdef HES_ROOT_STAGE
+                if(job.rootMask){
+                    vector=RootRead::chunks(pages)>2;
+                    if(!extraMem || !extraBus || rings<=2 || id>=CanoePool::slots || id>=macDepth ||
+                       (vector && id>=CanoePool::staged) || owner[id]!=maxRings ||
+                       job.state!=CanoePool::Active || job.client2 || job.sg || job.extra ||
+                       job.second!=CanoePool::slots)return abort(17);
+                    if(job.rootMask==RootRead::direct){
+                        if(job.directPages!=pages || !RootRead::allowed(job.lba,pages) ||
+                           !RootRead::inClient(job.client,pages))return abort(17);
+                    }else if(job.directPages || job.client!=RootRead::address(__builtin_ctz(job.rootMask)) ||
+                             !RootRead::valid(job.lba,pages,job.rootMask))return abort(17);
+                }else
+#endif
                 if((job.client2 && (!job.client || job.sg)) ||
-                   (job.sg && (job.extra || !job.client || job.sg->pa[0]!=job.client ||
+                   (job.sg && (job.directPages || job.extra || !job.client || job.sg->pa[0]!=job.client ||
                        !scatterReady(*job.sg,job.pages,io.base))) ||
                    (!job.sg && job.client && !directReady(job,io.base)) ||
                    id>=CanoePool::slots ||
                    (id>=CanoePool::staged && (id>=macDepth || rings<=2 || !job.client || job.sg)) ||
-                   (!job.client && !CanoePool::fits(id,job.pages)) ||
+                   (!job.client && (job.directPages || job.client2 || !CanoePool::fits(id,job.pages))) ||
                    owner[id]!=maxRings || job.state!=CanoePool::Active ||
                    (!job.client && job.extra && (job.second==id || !CanoePool::fits(job.second,job.extra) ||
                     owner[job.second]!=maxRings)) || !allowed(job.lba,pages,true,job.extra!=0))return abort(17);
@@ -225,12 +259,30 @@ struct CanoeMcq {
                 unsigned b=op(q),len=pages*4096;
                 unsigned next=(tail[q]+32)&511;
                 if(!io.current() || io.rd(b+4)!=tail[q] || io.rd(b)==next)return abort(10);
-                unsigned off=job.sg?sgOffset(id):ucd(id);
+                unsigned off=vector?sgOffset(id):ucd(id);
                 uint64_t pointer=bus(io.base,off);
                 auto d=ring(mem,sq(q))+tail[q]/4,c=ring(mem,off);
                 unsigned desc[]={0x05000000,0,15,0,unsigned(pointer),unsigned(pointer>>32),
                                  0x80010,0x180001u+unsigned(job.extra!=0)};
+                unsigned words=32;
+#ifdef HES_UFS_DATA
+                unsigned cmd[40]{};
+                if(job.data){
+                    if(!job.data->encode(__atomic_load_n(dataPhase,__ATOMIC_ACQUIRE),id,desc,cmd))
+                        return abort(17);
+                    if(vector)words=40;
+                }else
+#elif defined(HES_ROOT_STAGE)
+                unsigned cmd[40]{};
+                if(job.rootMask){
+                    if(!RootRead::encode(job.lba,pages,job.rootMask,id,desc,cmd,
+                                         job.rootMask==RootRead::direct?job.client:0))return abort(17);
+                    if(vector)words=40;
+                }else
+#else
                 unsigned cmd[32]{};
+#endif
+                {
                 cmd[0]=0x4001|(id<<24);cmd[3]=__builtin_bswap32(len);
                 auto p=reinterpret_cast<unsigned char *>(cmd);
                 p[16]=0x28;p[24]=pages;
@@ -243,6 +295,21 @@ struct CanoeMcq {
                     cmd[31]=job.extra*4096-1;
                 }
                 if(job.sg){
+#ifdef HES_BALDUR_DESKTOP
+                    // BaldurUfs RootCommands.h hostBuildPrds. Only merge
+                    // consecutive, already validated DMA pages in data order.
+                    unsigned n=0;
+                    for(unsigned j=0;j<pages;){
+                        const uint64_t pa=job.sg->pa[j];
+                        unsigned span=1;
+                        while(j+span<pages && span<64 && job.sg->pa[j+span]==pa+span*4096)++span;
+                        volatile unsigned *prd=n<2?cmd+24+4*n:c+24+4*n;
+                        prd[0]=unsigned(pa);prd[1]=unsigned(pa>>32);
+                        prd[2]=0;prd[3]=span*4096-1;
+                        ++n;j+=span;
+                    }
+                    desc[7]=0x180000u+n;
+#else
                     desc[7]=0x180000u+pages;
                     cmd[27]=4095;
                     if(pages>1){
@@ -254,23 +321,45 @@ struct CanoeMcq {
                         prd[0]=unsigned(job.sg->pa[j]);prd[1]=unsigned(job.sg->pa[j]>>32);
                         prd[2]=0;prd[3]=4095;
                     }
+#endif
+                }
+#ifdef HES_BALDUR_DESKTOP
+                // A pair of consecutive S1 leases can share one PRD.
+                // Both remain pinned until this single command retires.
+                if(job.client2 && job.client2==destination+job.pages*4096 && len<=256u*1024){
+                    desc[7]=0x180001u;
+                    cmd[27]=len-1;
+                    cmd[28]=cmd[29]=cmd[31]=0;
+                }
+#endif
                 }
                 for(unsigned j=0;j<8;j++)d[j]=desc[j];
-                for(unsigned j=0;j<32;j++)c[j]=cmd[j];
-                io.syncData(sq(q)+(tail[q]&~127u),128);io.syncData(off,job.sg?sgStride:128);
+                for(unsigned j=0;j<words;j++)c[j]=cmd[j];
+                io.syncData(sq(q)+(tail[q]&~127u),128);
+                io.syncData(off,job.sg?sgStride:words==32?128:256);
                 // The UCD sync includes the submission barrier. Clean
                 // payloads only at setup and invalidate on completion.
                 for(unsigned j=0;j<8;j++)if(d[j]!=desc[j])return abort(7);
-                for(unsigned j=0;j<32;j++)if(c[j]!=cmd[j])return abort(8);
+                for(unsigned j=0;j<words;j++)if(c[j]!=cmd[j])return abort(8);
                 if(!io.current())return abort(10);
                 owner[id]=uint8_t(q);
                 activeJob[id]={uint8_t(job.pages),uint8_t(job.extra),uint8_t(job.second),
-                               job.client!=0,job.sg!=nullptr};
+                               job.client!=0,vector
+#ifdef HES_UFS_DATA
+                               ,job.data!=nullptr
+#endif
+                               };
                 tail[q]=next;
                 if(q<2 && depth[q]<depth[1-q])++pairs;
                 if(submitted>live && live)++refills;
                 ++depth[q];++submitted;++live;if(q>=2)++polling;
                 if(live>peak)peak=live;
+#ifdef HES_PANEL
+#ifdef HES_UFS_DATA
+                if(!job.data)
+#endif
+                io.observeRead(job.lba,pages);
+#endif
                 io.wr(b+4,next);
             }
             if(!live)break;
@@ -299,7 +388,24 @@ struct CanoeMcq {
                     if(addr!=bus(io.base,off))return abort(13);
                     io.syncData(off,128);
                     auto rsp=ring(mem,off)+8;
+#ifdef HES_BALDUR_DESKTOP
+                    // Byte 7 is SCSI status. All other header fields,
+                    // the response code, OCS and residual must be clean.
+                    const unsigned status=rsp[1];
+                    const bool retry=status==0x08000000u || status==0x28000000u;
+#ifdef HES_UFS_DATA
+                    // A completed CHECK CONDITION on Data must fail this
+                    // store. Never replay it or poison unrelated root I/O.
+                    const bool check=activeJob[id].data && rsp[0]==(0x21|(id<<24)) &&
+                                     status==0x02000000u;
+                    if(check)feed.dataError(id,2);
+                    else
+#endif
+                    if(rsp[0]!=(0x21|(id<<24)) || (status && !retry) || rsp[2] || rsp[3])
+                        return abort(13);
+#else
                     if(rsp[0]!=(0x21|(id<<24)) || rsp[1] || rsp[2] || rsp[3])return abort(13);
+#endif
                     const auto &job=activeJob[id];
                     if(!job.client)io.syncData(CanoePool::offset(id),job.pages*4096);
                     if(!job.client && job.extra)io.syncData(CanoePool::offset(job.second),job.extra*4096);
@@ -308,6 +414,11 @@ struct CanoeMcq {
                     owner[id]=maxRings;--depth[q];++completed;--live;
                     completedMask|=1u<<q;
                     if(q>=2){--polling;++pollCompleted;}
+#ifdef HES_BALDUR_DESKTOP
+                    if(retry){
+                        if(!feed.refused(id))return abort(13);
+                    }else
+#endif
                     feed.ready(id);
                     progress=true;
                 }
@@ -318,7 +429,7 @@ struct CanoeMcq {
                 continue;
             }
             if(waits>=512)return abort(12);
-            io.wait(stalled++,polling!=0);++waits;
+            io.wait(stalled++,polling!=0,live);++waits;
         }
         return true;
     }

@@ -41,8 +41,9 @@ struct Usb150 {
         }
         delay(2);
         if(!ready()){state=0x25;return;}
+        const unsigned secondStatus=d[0x70c/4];
         if(gctl!=d[0x110/4]||dctl!=d[0x704/4]||ep!=d[0x720/4]||
-           usb2!=d[0x200/4]||pipe!=d[0x2c0/4]||((status^d[0x70c/4])&(1u<<22))){
+           usb2!=d[0x200/4]||pipe!=d[0x2c0/4]||secondStatus==~0u||((status^secondStatus)&(1u<<22))){
             state=0x26;return;
         }
         sync();

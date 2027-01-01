@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Late-registered IOBlockStorageDevice subclass serving verified read-only SHNGROOT windows
 #include <IOKit/IOLib.h>
+#include "HesTableIndex.h"
 #ifdef HES_UFS_WIDE
 #include <kern/thread_call.h>
+#if defined(HES_STAGE_STREAM) && defined(HES_BALANCED_DVFS)
+#include <kern/clock.h>
+#endif
 #endif
 #ifdef HES_DESKTOP
 #include <pexpert/pexpert.h>
@@ -16,6 +20,20 @@
 #include <IOKit/storage/IOStorageProtocolCharacteristics.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSString.h>
+#ifdef HES_READ_METER
+#include <libkern/c++/OSSerialize.h>
+extern "C" void hesReadMeter(char *);
+// No pointer into the device is retained by this optional serializer.
+static bool hesSerializeReadMeter(void *,void *,OSSerialize *stream){
+    char line[96]={};
+    hesReadMeter(line);
+    OSString *value=OSString::withCString(line);
+    if(!value)return false;
+    bool ok=value->serialize(stream);
+    value->release();
+    return ok;
+}
+#endif
 #include <libkern/OSKextLib.h>
 extern "C" unsigned hesReadLimit();
 #ifdef HES_UFS_WIDE
@@ -25,23 +43,67 @@ extern "C" unsigned hesWideSpare(unsigned,unsigned);
 extern "C" unsigned hesWideLimit();
 extern "C" int hesWideClient(IOMemoryDescriptor *,uint64_t,unsigned,unsigned,unsigned char **,IOMemoryMap **);
 extern "C" unsigned hesAheadCeiling();
+#ifdef HES_STAGE_MEDIUM
+extern "C" unsigned hesWideMedium(unsigned,unsigned);
+#endif
 extern "C" unsigned hesWideSubmit(unsigned,unsigned);
 extern "C" unsigned hesWidePair(unsigned,unsigned,unsigned *);
+#ifdef HES_STAGE_STREAM
+extern "C" unsigned hesWideStreamPair(unsigned,unsigned,unsigned *);
+#endif
 extern "C" const unsigned char *hesWideWait(unsigned);
 extern "C" const unsigned char *hesWideRead(unsigned,unsigned,unsigned *);
 extern "C" void hesWideRelease(unsigned);
+#ifdef HES_ROOT_STAGE
+#include "root_read.h"
+extern "C" int hesRootClient(IOMemoryDescriptor *,uint64_t,unsigned,unsigned,
+                             hesufs::RootRead::Scratch *,IOMemoryMap **);
+extern "C" int hesRootAcquire(unsigned,unsigned,const unsigned char **,unsigned *);
+extern "C" void hesRootProof(unsigned,const unsigned char *);
+extern "C" void hesRootRecover(hesufs::RootRead::Scratch *,unsigned);
+#endif
 #endif
 extern "C" bool hesReadPages(unsigned,unsigned char *,unsigned);
 #include <libkern/crypto/sha2.h>
 #include "PagePins.inc"
 static_assert(sizeof(pins)==(61774592-57510656)/512*32+1,"verification pages");
-static bool matchesPage(const unsigned char *data,const unsigned char *want,unsigned bytes=4096){
+static bool verifyPortable(const unsigned char *data,const unsigned char *want,unsigned bytes){
     SHA256_CTX ctx;
     unsigned char digest[32];
     SHA256_Init(&ctx);
     SHA256_Update(&ctx,data,bytes);
     SHA256_Final(digest,&ctx);
     return !memcmp(digest,want,32);
+}
+#ifdef HES_ROOT_STAGE
+#include "root_verify.h"
+extern "C" void hes_record(const char *);
+static hesufs::RootVerify rootVerifier;
+#ifdef HES_READ_METER
+extern "C" { uint64_t hesRootVerifyTicks; }
+static inline uint64_t hesVerifyClock(){
+    uint64_t ticks;
+    __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(ticks) :: "memory");
+    return ticks;
+}
+#endif
+static bool hasPageSha2(){
+    uint64_t isar0;
+    __asm__ volatile("mrs %0, ID_AA64ISAR0_EL1":"=r"(isar0));
+    const unsigned sha=(isar0>>12)&15;
+    return sha==1 || sha==2;
+}
+#endif
+static bool matchesPage(const unsigned char *data,const unsigned char *want,unsigned bytes=4096){
+#ifdef HES_ROOT_STAGE
+    return rootVerifier.matches(data,want,bytes,verifyPortable,hasPageSha2,
+        [](unsigned n,bool arm){
+            if(n==4096)hes_record(arm?"MARK ROOT HASH 4K ARM":"MARK ROOT HASH 4K REF");
+            else hes_record(arm?"MARK ROOT HASH 16K ARM":"MARK ROOT HASH 16K REF");
+        });
+#else
+    return verifyPortable(data,want,bytes);
+#endif
 }
 struct HesWindowSpec { const char *name; unsigned first,limit,table; };
 
@@ -67,6 +129,7 @@ class HesWindow : public IOBlockStorageDevice {
     static constexpr unsigned capacity_=14;
 #endif
     unsigned slots_=1024, nextSlot_=0;
+    HesTableIndex *index_=nullptr;
     unsigned char *ahead_=nullptr;
     struct Stream {
         unsigned start=0, count=0, demanded=0, next=~0u, stamp=0;
@@ -210,6 +273,15 @@ bool HesWindow::start(IOService *provider)
     OSSafeReleaseNULL(interconnect);
     OSSafeReleaseNULL(protocol);
     setProperty("HesWindowName", spec_.name);
+#ifdef HES_READ_METER
+    if(spec_.first==57510656){
+        OSSerializer *meter=OSSerializer::forTarget(nullptr,hesSerializeReadMeter);
+        if(meter){
+            setProperty("HESReadMeter",meter);
+            meter->release();
+        }
+    }
+#endif
     cacheLock_=IOLockAlloc();
     // Allow one digest group per upper request on the enlarged DMA pool.
 #ifdef HES_UFS_WIDE
@@ -245,6 +317,8 @@ bool HesWindow::start(IOService *provider)
         tables_=static_cast<unsigned char *>(IOMalloc(slots_*16384));
     }
     if(!cacheLock_ || !tables_)return false;
+    if(groups<=HesTableIndex::maxGroups && slots_<=HesTableIndex::maxSlots)
+        index_=static_cast<HesTableIndex *>(IOMallocZero(sizeof(HesTableIndex)));
     scratch_=static_cast<unsigned char *>(IOMalloc(capacity_*4096));
 #ifdef HES_UFS_WIDE
     scratchMask_=~0u;
@@ -278,6 +352,7 @@ void HesWindow::free()
     for(auto p:staging_)if(p)IOFree(p,capacity_*4096);
 #endif
     if(ahead_)IOFree(ahead_,streamCount_*capacity_*4096);
+    if(index_)IOFree(index_,sizeof(HesTableIndex));
     if(tables_)IOFree(tables_,slots_*16384);
     IOBlockStorageDevice::free();
 }
@@ -287,6 +362,40 @@ void HesWindow::free()
 // its window and descriptor until after the completion callback. The copied
 // callback may synchronously submit another request, including on this CPU.
 extern "C" { unsigned hesReadClasses[3]{}; }
+#if defined(HES_STAGE_STREAM) && defined(HES_BALANCED_DVFS)
+extern "C" int proc_selfpid(void);
+extern "C" void proc_selfname(char *,int);
+extern "C" void hes_record(const char *);
+// Logical requests at admission, before the caller is lost on a thread_call.
+// A kernel pager may be the caller. No pathname, content or speculative
+// request is collected. Collisions and racing updates can only lose samples.
+static uint64_t hesCallerSectors[1024];
+static void hesReadCaller(uint64_t sectors){
+    const int pid=proc_selfpid();
+    if(pid<0 || !sectors || sectors>UINT32_MAX)return;
+    auto *slot=hesCallerSectors+(unsigned(pid)&1023);
+    const auto tag=uint64_t(unsigned(pid))<<32;
+    uint64_t old=__atomic_load_n(slot,__ATOMIC_RELAXED);
+    for(unsigned i=0;i<2;++i){
+        const unsigned before=(old>>32)==unsigned(pid)?unsigned(old):0;
+        const unsigned after=before+unsigned(sectors);
+        if(!__atomic_compare_exchange_n(slot,&old,tag|after,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED))continue;
+        if(after<before || (before>>17)==(after>>17))return;
+        char name[17]={},line[92];
+        proc_selfname(name,sizeof name);
+        for(auto &ch:name)if(ch && (ch<'!' || ch>'~'))ch='_';
+        uint64_t ns=0;
+        absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+        snprintf(line,sizeof line,"MARK UFS READ ms=%u pid=%d mib=%u %.16s",
+                 unsigned(ns/1000000),pid,after>>11,name);
+        hes_record(line);
+        return;
+    }
+}
+#endif
+#ifdef HES_BALANCED_DVFS
+extern "C" void hesObserveReadClass();
+#endif
 struct HesReadTask {
     unsigned busy;
     thread_call_t call[3];
@@ -313,6 +422,9 @@ IOReturn HesWindow::doAsyncReadWrite(IOMemoryDescriptor *buffer,UInt64 block,UIn
        nblks>capacityBlks_-block || buffer->getLength()<nblks*512)return kIOReturnBadArgument;
     if(!online_)return kIOReturnNotReady;
     if(buffer->getDirection()!=kIODirectionIn)return kIOReturnNotWritable;
+#if defined(HES_STAGE_STREAM) && defined(HES_BALANCED_DVFS)
+    hesReadCaller(nblks);
+#endif
     if(hesWideLimit()){
         // The high-priority groups in XNU are serial and already host the
         // coordinator and IRQ callbacks. Keep blocking readers parallel.
@@ -329,6 +441,11 @@ IOReturn HesWindow::doAsyncReadWrite(IOMemoryDescriptor *buffer,UInt64 block,UIn
             retain();buffer->retain();
             task.owner=this;task.buffer=buffer;task.block=block;task.count=nblks;task.done=*completion;
             __atomic_add_fetch(hesReadClasses+tier,1u,__ATOMIC_RELAXED);
+#ifdef HES_BALANCED_DVFS
+            // The asynchronous worker has a different scheduling class.
+            // Only sample a validated, admitted normal-priority read here.
+            if(!tier)hesObserveReadClass();
+#endif
             thread_call_enter(call);
             return kIOReturnSuccess;
         }
@@ -348,14 +465,28 @@ IOReturn HesWindow::runRead(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nbl
     unsigned limit=hesReadLimit();
     if(!limit || limit>14)return kIOReturnBadArgument;
 #ifdef HES_UFS_WIDE
-    const unsigned legacy=limit,wide=hesWideLimit();
+    const unsigned legacy=limit;
+    unsigned wide=hesWideLimit();
     unsigned following=dmaSlots_;
+#ifdef HES_STAGE_STREAM
+    bool streamNext=false;
+#endif
     bool quarantined=false;
     if(wide && wide<=capacity_)limit=wide;
 #endif
     // Never wait for a nested or concurrent request to return the staging buffer.
     unsigned scratchToken=0;
     auto page=acquireScratch(limit,scratchToken);
+    // A page-in can race every resident staging buffer. Four pages
+    // hold one complete digest table. Fall back before submitting I/O,
+    // without waiting for another reader or retrying a failed transfer.
+    if(!page && limit>4){
+        limit=4;
+#ifdef HES_UFS_WIDE
+        wide=0;
+#endif
+        page=static_cast<unsigned char *>(IOMalloc(limit*4096));
+    }
     if(!page)return kIOReturnNoMemory;
 
 #ifdef HES_UFS_WIDE
@@ -380,32 +511,64 @@ IOReturn HesWindow::runRead(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nbl
         IOLockLock(cacheLock_);
         // The table slot can be evicted while data is in flight. Take a
         // digest snapshot on hits and look up the tag again before publishing.
-        auto lookup=[&](){
-            for(unsigned i=0;i<slots_;++i)if(tag_[i]==group+1)return i;
+        auto lookup=[&](unsigned which){
+            if(index_)return index_->find(which,tag_,slots_);
+            for(unsigned i=0;i<slots_;++i)if(tag_[i]==which+1)return i;
             return slots_;
         };
-        auto publish=[&](const unsigned char *src){
-            unsigned slot=lookup();
+        auto publish=[&](unsigned which,const unsigned char *src){
+            unsigned slot=lookup(which);
             if(slot==slots_){
-                for(slot=0;slot<slots_ && tag_[slot];++slot){}
-                if(slot==slots_)slot=nextSlot_++%slots_;
+                if(index_)slot=index_->insert(which,tag_,slots_);
+                if(slot==slots_){
+                    for(slot=0;slot<slots_ && tag_[slot];++slot){}
+                    if(slot==slots_)slot=nextSlot_++%slots_;
+                }
                 memcpy(tables_+slot*16384,src,16384);
-                tag_[slot]=group+1;
+                tag_[slot]=which+1;
             }
             return slot;
         };
-        unsigned slot=lookup();
+        unsigned slot=lookup(group);
         unsigned pin=(spec_.first-57510656)/512+group;
         unsigned tableLba=spec_.table+4*group;
 #ifdef HES_UFS_WIDE
         // Submit first, without waiting. Data can use the other ring while
         // the table is outstanding. Do not hold the cache lock over I/O.
         unsigned pending=dmaSlots_;
-        if(slot==slots_ && wide){
-            IOLockUnlock(cacheLock_);
-            pending=hesWideSubmit(tableLba,4);
+        bool paired=false;
+        unsigned tableFault=tableLba;
+        auto consumeTable=[&](const unsigned char *src,unsigned char *out,unsigned n){
+            if(!src || !matchesPage(src,pins+pin*32,16384))return false;
+            if(paired && !matchesPage(src+16384,pins+(pin+1)*32,16384)){
+                tableFault=tableLba+4;
+                return false;
+            }
+            memcpy(out,src+(index%512)*32,n*32);
             IOLockLock(cacheLock_);
-            if(pending>=dmaSlots_)slot=lookup();
+            publish(group,src);
+            if(paired)publish(group+1,src+16384);
+            IOLockUnlock(cacheLock_);
+            return true;
+        };
+        if(slot==slots_ && wide){
+#ifdef HES_ROOT_STAGE
+            // Only join two cold tables when this bounded client request
+            // consumes both. Data DMA stays inside its original digest group.
+            const UInt64 boundary=UInt64(group+1)*4096;
+            paired=wide>=8 && slots_>=2 && block+nblks>boundary &&
+                capacityBlks_>boundary && lookup(group+1)==slots_;
+#endif
+            IOLockUnlock(cacheLock_);
+            if(paired){
+                pending=hesWideSubmit(tableLba,8);
+                // A full wide pool has not submitted anything. The 4-page
+                // request can still use a small slot. Never retry a failed DMA.
+                paired=pending<dmaSlots_;
+            }
+            if(!paired)pending=hesWideSubmit(tableLba,4);
+            IOLockLock(cacheLock_);
+            if(pending>=dmaSlots_)slot=lookup(group);
         }
         if(pending>=dmaSlots_)
 #endif
@@ -418,7 +581,7 @@ IOReturn HesWindow::runRead(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nbl
                 break;
             }
             IOLockLock(cacheLock_);
-            slot=publish(page);
+            slot=publish(group,page);
         }
         // Only speculate after adjacent small requests. Never cross a digest group.
         unsigned fetch=pages;
@@ -440,6 +603,28 @@ IOReturn HesWindow::runRead(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nbl
                 if(elapsed>age){victim=k;age=elapsed;}
             }
             if(!cached)selected=adjacent<streamCount_ ? adjacent : victim;
+#ifdef HES_UFS_WIDE
+            // Do not evict the next slice of this very read before the pair
+            // admission check. Prefer an empty stream, otherwise the oldest
+            // one outside the tail. Never wait for a stream to become free.
+            if(!cached && wide && pages==limit && remaining>take && !skip && !(remaining&4095)){
+                const UInt64 rest=(remaining-take)/4096;
+                const unsigned end=index+pages+unsigned(rest<limit?rest:limit);
+                const auto inTail=[&](const Stream &v){
+                    return v.count && v.start<end && v.start+v.count>index+pages;
+                };
+                if(inTail(streams_[selected])){
+                    unsigned oldest=0;
+                    for(unsigned k=0;k<streamCount_;++k){
+                        const auto &v=streams_[k];
+                        if(inTail(v))continue;
+                        if(!v.count && !v.stamp){selected=k;break;}
+                        const unsigned d=clock_-v.stamp;
+                        if(d>oldest){oldest=d;selected=k;}
+                    }
+                }
+            }
+#endif
             Stream &st=streams_[selected];
             if(cached){
                 if(cached>pages)cached=pages;
@@ -488,21 +673,144 @@ IOReturn HesWindow::runRead(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nbl
             // Only independent aligned requests train a stream. Consecutive
             // DMA slices of a single request say nothing about the next one.
             if(index!=st.next || skip || (take&4095))st.adjacent=0;
-            else if(!done && st.adjacent<3)++st.adjacent;
+            else if(!done && st.adjacent<5)++st.adjacent;
             if(!done && !cachedTail && cached<pages && st.adjacent && pages<=limit/2){
-                // Let a few new streams probe at full width. After repeated
-                // misses start at legacy width on the third request, then
-                // widen on the fourth. A page repays the budget only once.
+#ifdef HES_STAGE_TOUCH
+                const unsigned ceiling=hesAheadCeiling();
+                if(ceiling<=capacity_ && st.adjacent<5){
+                    // Quiet desktop metadata often ends after two or three
+                    // small requests. Probe one request ahead, later if past
+                    // probes went unused. A real stream regains full width.
+                    const unsigned probe=pages*2;
+                    if(st.adjacent>=(aheadDebt_>=5*limit?3u:2u))
+                        fetch=available<probe?available:probe;
+                }else
+#endif
+                // Let a few new streams probe at full width. A page repays
+                // the budget only once. On a miss after three adjacent reads
+                // we can still widen to the full extent.
                 if(st.adjacent>=3 || (aheadDebt_<5*limit && (clock_-st.stamp<4 || st.adjacent>=2)))
                     fetch=available;
-                else if(st.adjacent==2)
-                    fetch=available<14?available:14;
+                else if(st.adjacent==2){
+                    unsigned probe=14;
+#ifdef HES_STAGE_TOUCH
+                    // Small desktop metadata reads often end at this third
+                    // request. When previous probes went unused, cover only
+                    // one more request of the same size. No new I/O or timer.
+                    if(pages<=4 && ceiling<=128)probe=2*pages;
+#endif
+                    fetch=available<probe?available:probe;
+                }
             }
             if(!cached)st.count=0;
             st.next=index+pages;
             ticket=st.stamp=++clock_;
         }
 #ifdef HES_UFS_WIDE
+#ifdef HES_ROOT_STAGE
+        // The pin covers one 2 MiB digest group. Keep existing small-page
+        // hits, speculative tails and unaligned requests on their old path.
+        if(wide && limit==capacity_ && !skip && !(done&4095) && take==pages*4096 &&
+           pages>=5 && !cached && !cachedTail && fetch==pages &&
+           (slot<slots_ || pending<dmaSlots_) && following>=dmaSlots_){
+            using R=hesufs::RootRead;
+            static_assert(capacity_*4096>=sizeof(R::Scratch));
+            unsigned count=unsigned(remaining>>12);
+            if(count>R::maxPages)count=R::maxPages;
+            if(count>512-index%512)count=512-index%512;
+            if(ahead_)for(unsigned k=0;k<streamCount_;++k){
+                const Stream &other=streams_[k];
+                if(other.count && other.start>index && other.start-index<count)count=other.start-index;
+            }
+            if(count>=pages){
+                auto *work=reinterpret_cast<R::Scratch *>(page);
+                if(pending>=dmaSlots_)memcpy(work->digest,tables_+slot*16384+(index%512)*32,count*32);
+                IOLockUnlock(cacheLock_);
+                IOMemoryMap *view=nullptr;
+                const unsigned lba=spec_.first+index;
+                int direct=hesRootClient(buffer,done,lba,count,work,&view);
+                const unsigned char *src[R::parts]{};
+                unsigned id=0;
+                int got=direct?0:hesRootAcquire(lba,count,src,&id);
+                bool valid=true;
+                unsigned fault=lba;
+                // A cold digest read can run alongside either data path.
+                // Even a poisoned command must retire the independent table.
+                if((direct || got) && pending<dmaSlots_){
+                    const unsigned char *table=hesWideWait(pending);
+                    valid=consumeTable(table,work->digest,count);
+                    if(!valid)fault=tableFault;
+                    if(table)hesWideRelease(pending);
+                    pending=dmaSlots_;
+                }
+                if(direct<0 || got<0){
+                    quarantined=direct==-1;
+                    status=kIOReturnIOError;
+                    break;
+                }
+                if(direct || got){
+                    __atomic_add_fetch(&hesDemandPages,count,__ATOMIC_RELAXED);
+                    bool delivered=false;
+                    if(direct){
+                        // DMA wrote the wired destination, so never publish
+                        // even a partial run if its table or any page fails.
+                        auto checkPages=[&](){
+                            for(unsigned i=0;i<count;i++){
+                                if(!matchesPage(work->va[i],work->digest+32*i)){
+                                    fault=lba+i;
+                                    return false;
+                                }
+                            }
+                            return true;
+                        };
+                        if(valid){
+#ifdef HES_READ_METER
+                            const auto started=hesVerifyClock();
+#endif
+                            valid=checkPages();
+                            if(!valid && work->policy==R::Scratch::Fast){
+                                hesRootRecover(work,count);
+                                valid=checkPages();
+                            }
+#ifdef HES_READ_METER
+                            __atomic_add_fetch(&hesRootVerifyTicks,hesVerifyClock()-started,__ATOMIC_RELAXED);
+#endif
+                            if(valid && work->policy==R::Scratch::Test)
+                                hesRootProof(lba,work->va[0]);
+                        }
+                        if(!valid)for(unsigned i=0;i<count;i++)memset(work->va[i],0,4096);
+                        if(view)view->release();
+                        delivered=buffer->complete(kIODirectionIn)==kIOReturnSuccess && valid;
+                    }else{
+                        delivered=valid && hesufs::deliverRoot(src,count,work->digest,
+                            [&](const unsigned char *p,const unsigned char *hash){
+                                valid=matchesPage(p,hash);
+                                return valid;
+                            },[&](unsigned at,const unsigned char *p,unsigned bytes){
+                                return buffer->writeBytes(done+at,p,bytes)==bytes;
+                            });
+                        hesWideRelease(id);
+                    }
+                    if(!valid)__atomic_store_n(&integrityFailure,fault,__ATOMIC_RELAXED);
+                    if(!delivered){status=kIOReturnIOError;break;}
+                    if(ahead_ && count!=pages){
+                        IOLockLock(cacheLock_);
+                        if(streams_[selected].stamp==ticket)streams_[selected].next=index+count;
+                        IOLockUnlock(cacheLock_);
+                    }
+                    done+=UInt64(count)*4096;
+                    continue;
+                }
+                // No tag was submitted. Revalidate the digest slot after
+                // dropping the cache lock, then use the original DMA path.
+                IOLockLock(cacheLock_);
+                if(pending>=dmaSlots_){
+                    slot=lookup(group);
+                    if(slot>=slots_){IOLockUnlock(cacheLock_);continue;}
+                }
+            }
+        }
+#endif
         // One slice ahead, only within the current verified group and
         // caller's actual extent. Leave at least two pool slots for peers.
         bool pipeline=wide && pending>=dmaSlots_ && pages==limit && !cached && !cachedTail &&
@@ -513,12 +821,23 @@ IOReturn HesWindow::runRead(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nbl
                 pipeline=false;break;
             }
         }
-        // A full pair fits within this digest group. No cached data occupies
-        // the scratch buffer, so snapshot the second half there under the
-        // same lock without adding another large array to the kernel stack.
-        const bool clientPair=pipeline && slot<slots_ && following>=dmaSlots_ &&
+        // Coalesce an aligned final run, e.g. 28+4 pages for a 128 KiB
+        // request. Neither a short caller buffer nor a digest boundary can
+        // round up the transfer. Leave cached tails on their original path.
+        unsigned tail=pipeline?limit:0;
+        if(!tail && wide && pages==limit && !cached && !cachedTail &&
+           remaining>take && remaining-take<UInt64(limit)*4096 && !(remaining&4095)){
+            tail=unsigned((remaining-take)/4096);
+            if(index%512+pages+tail>512)tail=0;
+            if(tail && ahead_)for(const auto &run:streams_){
+                if(run.count && run.start<index+pages+tail && run.start+run.count>index+pages){
+                    tail=0;break;
+                }
+            }
+        }
+        const bool clientPair=tail && slot<slots_ && following>=dmaSlots_ &&
             pending>=dmaSlots_ && !skip && !(done&4095) && limit==capacity_ && fetch==pages;
-        if(clientPair)memcpy(page,tables_+slot*16384+(index%512+pages)*32,pages*32);
+        if(clientPair)memcpy(page,tables_+slot*16384+(index%512+pages)*32,tail*32);
 #endif
         if(slot<slots_)memcpy(digest,tables_+slot*16384+(index%512)*32,pages*32);
         IOLockUnlock(cacheLock_);
@@ -530,26 +849,46 @@ IOReturn HesWindow::runRead(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nbl
 #ifdef HES_UFS_WIDE
         unsigned loan=~0u;
         const unsigned char *dma=nullptr;
+#ifdef HES_STAGE_TOUCH
+        bool largeLoan=false;
+#endif
         bool failedLoan=false;
         unsigned char *clientPages[capacity_*2];
         unsigned char *client=nullptr;
         IOMemoryMap *clientView=nullptr;
-        if(clientPair){
-            int rc=hesWideClient(buffer,done,spec_.first+index,pages*2,clientPages,&clientView);
+#ifdef HES_STAGE_STREAM
+        if(clientPair && tail==pages){
+            loan=hesWideStreamPair(spec_.first+index,pages,&following);
+            largeLoan=loan<dmaSlots_;
+            streamNext=largeLoan && following<dmaSlots_;
+        }
+#endif
+        if(clientPair && loan>=dmaSlots_){
+            int rc=hesWideClient(buffer,done,spec_.first+index,pages+tail,clientPages,&clientView);
             if(rc<0){quarantined=true;status=kIOReturnIOError;break;}
             if(rc)client=clientPages[0];
             if(rc==2){
-                __atomic_add_fetch(&hesDemandPages,pages,__ATOMIC_RELAXED);
-                take*=2;pages*=2;fetch=pages;
+                __atomic_add_fetch(&hesDemandPages,tail,__ATOMIC_RELAXED);
+                take+=tail*4096;pages+=tail;fetch=pages;
             }
         }
         // Only fall back to staged reads when no client data was submitted.
         // These buffers can still be released one at a time.
         if(!client && (following<dmaSlots_ || pipeline)){
-            if(following<dmaSlots_){
-                loan=following;
-                following=pipeline?hesWideSubmit(spec_.first+index+pages,limit):dmaSlots_;
-            }else loan=hesWidePair(spec_.first+index,pages,&following);
+            if(loan>=dmaSlots_){
+                if(following<dmaSlots_){
+                    loan=following;
+#ifdef HES_STAGE_STREAM
+                    if(streamNext){
+                        // A third slice must qualify again under the gate.
+                        largeLoan=true;
+                        streamNext=false;
+                        following=dmaSlots_;
+                    }else
+#endif
+                    following=pipeline?hesWideSubmit(spec_.first+index+pages,limit):dmaSlots_;
+                }else loan=hesWidePair(spec_.first+index,pages,&following);
+            }
             if(loan<dmaSlots_){
                 dma=hesWideWait(loan);
                 failedLoan=!dma;
@@ -560,25 +899,33 @@ IOReturn HesWindow::runRead(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nbl
         }else if(!client && wide && missing){
             if(!skip && take==pages*4096 && missing==pages && fetch==pages &&
                !cached && !cachedTail && pending>=dmaSlots_){
-                int rc=hesWideClient(buffer,done,spec_.first+index,pages,clientPages,&clientView);
-                if(rc<0){quarantined=true;status=kIOReturnIOError;break;}
-                if(rc)client=clientPages[0];
+#ifdef HES_STAGE_MEDIUM
+#ifdef HES_STAGE_TOUCH
+                if(pages>=5 && pages<=capacity_)loan=hesWideMedium(spec_.first+index,pages);
+                largeLoan=pages>capacity_/2 && loan<dmaSlots_;
+#else
+                if(pages>=5 && pages<=14)loan=hesWideMedium(spec_.first+index,pages);
+#endif
+                if(loan<dmaSlots_){
+                    dma=hesWideWait(loan);
+                    failedLoan=!dma;
+                }else
+#endif
+                {
+                    int rc=hesWideClient(buffer,done,spec_.first+index,pages,clientPages,&clientView);
+                    if(rc<0){quarantined=true;status=kIOReturnIOError;break;}
+                    if(rc)client=clientPages[0];
+                }
             }
-            if(!client)dma=hesWideRead(spec_.first+index+cached,missing,&loan);
+            if(!client && !dma && !failedLoan)dma=hesWideRead(spec_.first+index+cached,missing,&loan);
         }
         if(pending<dmaSlots_){
             const unsigned char *src=hesWideWait(pending);
-            bool valid=src && matchesPage(src,pins+pin*32,16384);
-            if(valid){
-                memcpy(digest,src+(index%512)*32,pages*32);
-                IOLockLock(cacheLock_);
-                publish(src);
-                IOLockUnlock(cacheLock_);
-            }
+            bool valid=consumeTable(src,digest,pages);
             if(src)hesWideRelease(pending);
             if(!valid){
                 if(dma)hesWideRelease(loan);
-                __atomic_store_n(&integrityFailure,tableLba,__ATOMIC_RELAXED);
+                __atomic_store_n(&integrityFailure,tableFault,__ATOMIC_RELAXED);
                 status=kIOReturnIOError;
                 break;
             }
@@ -611,6 +958,11 @@ IOReturn HesWindow::runRead(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nbl
         bool keep=true;
 #ifdef HES_UFS_WIDE
         keep=!client && !(pipeline && dma && fetch==pages);
+#ifdef HES_STAGE_TOUCH
+        // These replace direct reads, which never populated the read-ahead
+        // cache. Keep the sole copy to the caller outside cacheLock_.
+        if(largeLoan)keep=false;
+#endif
 #endif
         if(verified && ahead_ && cached<pages){
             IOLockLock(cacheLock_);
@@ -888,7 +1240,11 @@ extern "C" void hesStoreBind(){
     __atomic_store_n(&probeReady,1u,__ATOMIC_RELEASE);
 }
 // attachStore asks for the mode after the imported seed has its SHA-256.
-// No Store is bound, even for a matching header. The RAM disk stays volatile.
+// The inherited slot is read-only, also for the MCQ Data profile.
+#ifdef HES_UFS_DATA
+extern "C" unsigned hesDataPrepare(const uint8_t *,unsigned);
+static unsigned hesAttachedMode;
+#endif
 void hesProbeOnce(){
     if(!__atomic_load_n(&probeReady,__ATOMIC_ACQUIRE) ||
        __atomic_exchange_n(&probeStarted,1u,__ATOMIC_ACQ_REL))return;
@@ -909,7 +1265,17 @@ void hesProbeOnce(){
     char line[64];
     snprintf(line,sizeof line,"MARK STORE RO status=%u",status);
     hes_record(line);
+#ifdef HES_UFS_DATA
+    unsigned mode=hesDataPrepare(native_ram_block_seed_sha256,status);
+    __atomic_store_n(&hesAttachedMode,mode,__ATOMIC_RELEASE);
+#endif
 }
+#ifdef HES_UFS_DATA
+extern "C" unsigned native_ufs_store_mode(void){
+    hesProbeOnce();
+    return __atomic_load_n(&hesAttachedMode,__ATOMIC_ACQUIRE);
+}
+#endif
 #else
 namespace hesstore {
 static bool verifyHes(uint64_t,uint64_t,uint64_t,uint64_t);

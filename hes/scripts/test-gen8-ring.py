@@ -190,5 +190,19 @@ enum {kIOReturnSuccess,kIOReturnBadArgument,kIOReturnBusy,kIOReturnIOError,kIORe
     assert data[0]==run(adapt_ring(baseline,render=False),1)
     (tmp/'test.cpp').write_text(hardware)
     run(adapt_ring(baseline,render=True),1)
+    deferred=hardware.replace('unsigned number,bool reset) {','unsigned number,bool reset,volatile uint32_t *dst) {')
+    deferred=deferred.replace('extern "C" bool hesGmuSubmit(','''static volatile uint32_t *pending;
+extern "C" bool hesGmuPending(){return pending!=nullptr;}
+extern "C" int hesGmuProgress(bool){return pending?0:1;}
+extern "C" bool hesGmuSubmit(''').replace('    ++calls;', '''    if(!reset)pending=dst;
+    ++calls;''')
+    deferred=deferred.replace('out==10 && page[1]==10);','''out==10 && page[1]==9 && pending==&page[1]);
+        uint32_t seen=0;
+        assert(r.wait(10,nullptr,0,&seen)==NativeAdrenoRingFenceTimeout && seen==9);
+        assert(r.observeFence(10,nullptr,0,&seen)==NativeAdrenoRingFenceTimeout && seen==9);
+        *pending=10;pending=nullptr;''')
+    (tmp/'test.cpp').write_text(deferred)
+    run(adapt_ring(baseline,render=True,async_gmu=True),1)
+    print('HWSCHED async: pending issue, no early fence, observed completion passed')
 print('Gen8 ring: 540 cases per builder, SRAM, IB1 list, NOP, PM4 decode, wrap, capacity and differential checks passed')
 print('HWSCHED ring: submission, fence retirement, invalid paths, GMU failure and barrier failures passed')

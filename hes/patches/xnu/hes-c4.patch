@@ -1,0 +1,18 @@
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -620,6 +620,15 @@ cpu_idle(void)
+ 		__builtin_arm_dsb(DSB_SY);
+ #if HAS_RETENTION_STATE
+ 		arm64_retention_wfi();
++#elif defined(HES_C4) && defined(BCM2837) && !defined(APPLE_ARM64_ARCH_FAMILY)
++		/* Baldur C4 at the ordinary WFI site, directly linked to ArmCpu.
++		 * A PSCI return (including a rejection) ends this idle attempt. */
++		extern int hes_c4_idle(unsigned);
++		if (wfi != 1 || hes_idle_smp != 1 || real_ncpus != 8 ||
++		    !hes_c4_idle((unsigned)cpu_data_ptr->cpu_number)) {
++			__builtin_arm_dsb(DSB_SY);
++			__builtin_arm_wfi();
++		}
+ #else
+ 		__builtin_arm_wfi();
+ #endif

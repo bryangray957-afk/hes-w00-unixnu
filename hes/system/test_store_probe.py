@@ -87,9 +87,10 @@ print('Read-only probe: seven outcomes, single read, invalid commands, write and
 
 # The wide dispatcher must not consume the legacy slot before the one-shot
 # header read, or start while diskLock is held. Exercise the actual callback.
-hook=batch[batch.index('static bool hesWideReserved;'):].split('\n#endif',1)[0]
+a=batch.index('extern "C" void hesWideAfterProbe(){')
+hook='static bool hesWideReserved;\n'+batch[a:batch.index('\n}',a)+2]
 assert 'dispatchIO.start();' not in batch[batch.index('    hesStoreValidated=true;'):]
-assert batch.index('hesWideReserved=mappingBytes>65536;')<batch.index('    hesStoreBind();')
+assert batch.index('hesWideReserved=mappingBytes>65536 && stride<=128;')<batch.index('    hesStoreBind();')
 wide=r"""
 extern "C" unsigned hes_store_check;
 unsigned storageFail;

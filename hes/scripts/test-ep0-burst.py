@@ -3,6 +3,11 @@ from pathlib import Path
 import subprocess,tempfile
 src=Path(__file__).with_name('ep0-read243.c').read_text()
 src=src[:src.index('int main(')]
+src=src.replace('static int sample(', r'''
+static unsigned pauses[32], elapsed;
+static void record_delay(unsigned us){pauses[elapsed++]=us;}
+#define usleep record_delay
+static int sample(''',1)
 src+=r'''
 #include <assert.h>
 static unsigned calls, mode;
@@ -24,16 +29,25 @@ int main(void){
     mock.DeviceRequestTO=transfer;
     assert(sample(&p,41,4)==3 && calls==0);
     for(mode=0;mode<4;mode++){
-        calls=0;
+        calls=elapsed=0;
         int rc=sample(&p,42,4);
         assert(rc==(mode==3?4:0));
         assert(calls==(mode==0?4:mode==3?3:32));
+        assert(elapsed+1==calls);
+        for(unsigned i=0;i<elapsed;++i){
+            unsigned expected=8000;
+#ifdef HES_DRAIN_EVENTS
+            if(mode==1 && i>=3)expected=1500;
+#endif
+            assert(pauses[i]==expected);
+        }
     }
 }
 '''
 with tempfile.TemporaryDirectory() as t:
     exe=Path(t)/'test'
-    subprocess.run(['xcrun','clang','-DHES_BOOT_LOG','-fsanitize=address,undefined','-x','c','-','-o',exe,'-framework','IOKit','-framework','CoreFoundation'],input=src,text=True,check=True)
-    run=subprocess.run([exe],capture_output=True,check=True)
-    assert len(run.stdout)==(4+32+32+2)*96 and b'12 bytes' in run.stderr
+    for flags in ([],['-DHES_DRAIN_EVENTS']):
+        subprocess.run(['xcrun','clang','-DHES_BOOT_LOG',*flags,'-fsanitize=address,undefined','-x','c','-','-o',exe,'-framework','IOKit','-framework','CoreFoundation'],input=src,text=True,check=True)
+        run=subprocess.run([exe],capture_output=True,check=True)
+        assert len(run.stdout)==(4+32+32+2)*96 and b'12 bytes' in run.stderr
 print('EP0 port mismatch, quiet, last-slot event, panic and partial response passed')

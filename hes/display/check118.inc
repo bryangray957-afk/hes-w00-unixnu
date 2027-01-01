@@ -218,6 +218,7 @@ extern "C" void hes_note_frame(unsigned bit){
     if(__atomic_fetch_or(&hes_gui_events,mask,__ATOMIC_ACQ_REL)&mask)return;
     hes_record(bit==11?"MARK initial blank fill":bit==12?"MARK surface transfer":"MARK swap retired");
 }
+#ifndef HES_NO_PIXEL_PROBES
 // Sample after CPU stores and their barrier, before retiring this swap.
 // A successful memory copy does not imply a panel update. Never log pixels.
 // A boot cursor or leftover text may light very few points. Keep sampling
@@ -352,6 +353,7 @@ extern "C" void hes_black_frame(volatile unsigned *dst,unsigned long long bytes,
     __asm__ volatile("dsb sy" ::: "memory");
 #endif
 }
+#endif // HES_NO_PIXEL_PROBES
 // Stamp only the initial, validated all-layers-off boot fill, synchronously
 // on the presenter. No polling writer after handoff or on later standby.
 extern "C" void hes_boot_blank(volatile unsigned *dst,unsigned w,unsigned h,unsigned stride){

@@ -1,6 +1,11 @@
 #pragma once
 #include <stdint.h>
 namespace hes {
+// Missed-edge fallback only. A latched interrupt still triggers immediately.
+// Keep the existing transport-error backoff and 2 ms worker tick.
+constexpr unsigned probeTicks(bool backoff,bool first,bool active){
+    return backoff?125u:first?1u:active?2u:4u;
+}
 // GPIO40..43 in HES live.dtb: qup1_se2, function 1, drive 4 mA, no pull.
 // Match pinctrl-msm: claim AP ownership only when EGPIO_PRESENT is set.
 constexpr unsigned spiPin(unsigned ctl){
@@ -18,9 +23,8 @@ bool goodixPowerOn(Reset reset,Supply supply,Sleep sleep){
     sleep(200);
     return true;
 }
-// Auto-login must reach the desktop and complete another compositor
-// submission before we load HID or touch the power rails. A splash swap
-// and an idle cursor can otherwise satisfy the old timer by themselves.
+// Require desktop and both display milestones. Prefer a fresh submit,
+// but a stationary desktop may have already submitted its last frame.
 struct TouchStart {
     unsigned ticks=0, baseline=0;
     bool armed=false;
@@ -36,7 +40,12 @@ struct TouchStart {
         // A static desktop may never submit again after this worker wakes.
         if(seenSubmit)return true;
         if(!armed){baseline=submitted;armed=true;return false;}
+#ifdef HES_RMY_TOUCH
         return submitted!=baseline;
+#else
+        // 100 ms per poll. Never bypass the display, desktop or panic gates.
+        return submitted!=baseline || (submitted && ++ticks>=30);
+#endif
     }
 };
 constexpr unsigned qupVotes=(15u<<18)|(1u<<24);

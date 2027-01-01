@@ -46,12 +46,22 @@ struct Edge {
     unsigned last=0;
     uint64_t sent=0,seen=0;
     bool disabled=false,primed=false;
+    bool cold(uint64_t now,uint64_t interval)const{
+        return !primed || now<seen || now-seen>=interval*8;
+    }
+    // A client can register after the timer has been stopped for a long
+    // time. Record its baseline at arm, instead of consuming the first
+    // elapsed period solely to take a baseline. This never sends an edge.
+    void prime(unsigned frame,uint64_t now,uint64_t interval){
+        if(disabled || !interval || frame==~0u || !cold(now,interval))return;
+        last=frame;sent=seen=now;primed=true;
+    }
     // Throttle faster panels to the advertised cadence. No catch-up bursts.
     bool poll(unsigned frame,uint64_t now,uint64_t interval,bool stamp=false){
         if(disabled || !interval)return true;
         // The copy and the timer share a work loop. A full conversion can
         // occupy 2-4 ticks. Preserve the last real edge across those gaps.
-        const bool restart=!primed || now<seen || now-seen>=interval*8;
+        const bool restart=cold(now,interval);
         seen=now;
         if(frame==~0u){disabled=true;return true;}
         if(restart){primed=true;last=frame;sent=now;return false;}

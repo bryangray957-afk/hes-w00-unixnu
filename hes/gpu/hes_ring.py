@@ -1,7 +1,9 @@
 """Generate the HES Gen8 ring source for both the build and offline tests."""
 
 
-def adapt_ring(s: str, *, render: bool) -> str:
+def adapt_ring(s: str, *, render: bool, async_gmu: bool=False) -> str:
+    if async_gmu and not render:
+        raise ValueError('GMU async requires HWSCHED')
     def check(condition, message):
         if not condition:
             raise ValueError(message)
@@ -83,4 +85,17 @@ extern "C" bool hesGmuSubmit(const uint32_t *,unsigned,unsigned,bool);''')
     return kIOReturnSuccess;
 }
 '''+s[end:]
+        if async_gmu:
+            ring_replace('extern "C" bool hesGmuSubmit(const uint32_t *,unsigned,unsigned,bool);',
+                         '''extern "C" bool hesGmuSubmit(const uint32_t *,unsigned,unsigned,bool,volatile uint32_t *);
+extern "C" bool hesGmuPending();
+extern "C" int hesGmuProgress(bool);''')
+            ring_replace('number,reset_pending_))return poison();',
+                         'number,reset_pending_,fence_+1))return poison();')
+            ring_replace('    fence_[1]=number;', '    if(!hesGmuPending())fence_[1]=number;')
+            # wait() holds the submit lock. observeFence() may run lock-free.
+            pos=s.index('NativeAdrenoRingFence NativeAdrenoRing::wait(')
+            pos=s.index('    for(;;) {\n',pos)+len('    for(;;) {\n')
+            s=s[:pos]+'''        if(hesGmuProgress(false)<0){poison();return NativeAdrenoRingFencePoisoned;}
+'''+s[pos:]
     return s

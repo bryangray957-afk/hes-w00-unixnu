@@ -2,6 +2,7 @@
 #include "usb150.h"
 #include "../ufs/handoff138.h"
 #include "../ufs/wired.h"
+#include "../usb/preflight172.h"
 
 // No hardware sees this root. Never reuse this release path after attachment.
 struct Event151 {
@@ -53,7 +54,8 @@ struct Usb151 {
             sync();
             return g[1]==0xfa22f800&&g[6]==0x08000001&&g[36]==0x08000001&&g[37]==0x08000001&&
                 d[72]==0x33313130&&d[68]==base.gctl&&d[449]==base.dctl&&
-                d[451]==base.status&&!d[456];
+                hesusb::Preflight172::stoppedStatus(d[451])==
+                    hesusb::Preflight172::stoppedStatus(base.status)&&!d[456];
         };
         state=0x31;mark();
         if(!stopped())return;

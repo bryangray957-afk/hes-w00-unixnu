@@ -3,116 +3,135 @@
 
 static const uint8_t hesRamZero[4096] = {};
 
-// Only the HES volatile 16 GiB disk uses this pool. Its gate serializes
-// requests, and no pointer into a page survives an I/O. Keep the slots
-// packed so a discard can always free the last batch, even for random LBAs.
+// These private entry points own one complete wired VM page per allocation.
+// On ARM64 the bytes are accessible through the existing physical map.
+extern "C" uint8_t *hes_ram_page_take(void);
+extern "C" void hes_ram_page_give(uint8_t *);
+
+#ifndef HES_RAM_VM_BYTES
+extern "C" uintptr_t hesRamVmBytes __asm__("_page_size");
+#define HES_RAM_VM_BYTES hesRamVmBytes
+#endif
+
+// NativeRamBlock serializes requests with its gate. The sparse index is
+// the only owner after import. Discard never moves another LBA's bytes.
 class HesRamPages {
-    struct Slot {
-        uint8_t data[4096];
-        uint32_t index;
-        uint8_t pad[60]; // cache-line stride, 63 slots per 256 KiB
-    };
-    struct Batch {
-        Slot slots[63];
-        Batch *prev;
-    };
-    static_assert(sizeof(Batch) <= 256 * 1024 && sizeof(Batch) > 32 * 1024, "large allocation");
-    static_assert(offsetof(Slot, data) == 0, "page address identifies its slot");
-    Batch *tail = nullptr;
-    Batch *spare = nullptr; // retained only within one write request
-    unsigned used = 0;
     unsigned peakBand = 0;
     unsigned reclaimedBand = 0;
 
-    void pop(bool reuse = false) {
-        if (--used) return;
-        Batch *old = tail;
-        tail = old->prev;
-        used = tail ? 63 : 0;
-        if (reuse && !spare) spare = old;
-        else IOFree(old, sizeof(Batch));
+    // Only free 4 KiB slots hold links. Hash siblings together so discard
+    // can return the entire wired VM page without moving live disk data.
+    struct Slot { Slot *next; };
+    Slot *buckets[512] = {};
+    unsigned cursor = 0, available = 0;
+
+    static uintptr_t base(uint8_t *p) {
+        return reinterpret_cast<uintptr_t>(p) & ~uintptr_t(16383);
     }
 
-    void drop(RamSparseDisk &disk, uint32_t index, bool reuse = false) {
-        auto *page = disk.pages[index];
-        Slot &last = tail->slots[used - 1];
-        if (page != last.data) {
-            // The disk contains only pointers to the first field of a Slot.
-            auto *dst = reinterpret_cast<Slot *>(page);
-            memcpy(dst->data, last.data, sizeof(last.data));
-            dst->index = last.index;
-            disk.pages[last.index] = dst->data;
+    void release(uint8_t *p) {
+        if (HES_RAM_VM_BYTES == 4096) return hes_ram_page_give(p);
+        const uintptr_t address = base(p);
+        cursor = (address >> 14) % 512;
+        Slot **links[3];
+        unsigned found = 0;
+        auto **head = &buckets[cursor];
+        for (auto **link = head; *link; link = &(*link)->next) {
+            if (base(reinterpret_cast<uint8_t *>(*link)) == address) {
+                links[found++] = link;
+                if (found == 3) {
+                    // Unlink in reverse order while predecessors are valid.
+                    while (found) {
+                        auto **at = links[--found];
+                        *at = (*at)->next;
+                    }
+                    available -= 3;
+                    return hes_ram_page_give(reinterpret_cast<uint8_t *>(address));
+                }
+            }
         }
+        auto *slot = reinterpret_cast<Slot *>(p);
+        slot->next = *head;
+        *head = slot;
+        ++available;
+    }
+
+    void drop(RamSparseDisk &disk, uint32_t index, uint8_t **reuse = nullptr) {
+        auto *page = disk.pages[index];
         disk.pages[index] = nullptr;
         disk.resident -= 4096;
-        pop(reuse);
+        if (reuse && !*reuse) *reuse = page;
+        else release(page);
     }
 
 public:
     bool enabled = false;
     unsigned trims = 0, zeros = 0;
 
-    // seedImportSparse immediately overwrites all 4096 bytes. For a write,
-    // zero a new partial page before it can become visible to another I/O.
+    // The seed importer always replaces a complete page. The regular write
+    // path also initializes every byte on short and partial transfers.
     uint8_t *allocate() {
-        if (!tail || used == 63) {
-            auto *next = spare ? spare : static_cast<Batch *>(IOMalloc(sizeof(Batch)));
-            spare = nullptr;
-            if (!next) return nullptr;
-            next->prev = tail;
-            tail = next;
-            used = 0;
+        if (available) {
+            while (!buckets[cursor]) cursor = (cursor + 1) % 512;
+            auto *slot = buckets[cursor];
+            buckets[cursor] = slot->next;
+            --available;
+            return reinterpret_cast<uint8_t *>(slot);
         }
-        return tail->slots[used++].data;
+        auto *p = hes_ram_page_take();
+        if (p && HES_RAM_VM_BYTES == 16384) {
+            for (unsigned i = 1; i < 4; ++i) release(p + i * 4096);
+        }
+        return p;
     }
 
-    void indexSeed(const SeedDisk &seed) {
-        for (uint64_t i = 0; i < seed.count; ++i)
-            reinterpret_cast<Slot *>(seed.page[i])->index = static_cast<uint32_t>(seed.index[i]);
-    }
-
-    void clear() {
-        while (tail) {
-            used = 1;
-            pop();
+    void clear(SeedDisk &seed, RamSparseDisk &disk) {
+        if (!enabled) return;
+        // Either the import is incomplete, or hesVolatileData transferred
+        // ownership to disk and cleared seed. The caller frees both indexes.
+        for (uint64_t k = 0; k < seed.count; ++k) {
+            release(seed.page[k]);
+            seed.page[k] = nullptr;
         }
+        seed.count = seed.resident = 0;
+        if (disk.pages)
+            for (uint64_t i = 0; i < disk.bytes / 4096; ++i)
+                if (disk.pages[i]) drop(disk, static_cast<uint32_t>(i));
     }
 
     template<class Ops>
     uint64_t write(RamSparseDisk &disk, uint64_t offset, uint64_t length, Ops &ops, bool &oom) {
         oom = false;
         if (!disk.pages || offset > disk.bytes || length > disk.bytes - offset) return 0;
+        uint8_t *spare = nullptr; // reuse a discarded zero page within this request
         uint64_t done = 0;
         while (done < length) {
             const uint64_t at = offset + done;
             const uint32_t i = at / 4096, skip = at & 4095;
             const uint64_t n = length - done < 4096 - skip ? length - done : 4096 - skip;
             const bool fresh = !disk.pages[i];
-            uint8_t *page = fresh ? allocate() : disk.pages[i];
+            uint8_t *page = fresh ? (spare ? spare : allocate()) : disk.pages[i];
+            if (fresh) spare = nullptr;
             if (!page) { oom = true; break; }
             if (fresh && n != 4096) memset(page, 0, 4096);
             const uint64_t got = ops.read(done, page + skip, n);
             if (!got || got > n) {
-                if (fresh) pop();
+                if (fresh) release(page);
                 break;
             }
             if (fresh) {
                 if (n == 4096 && got < n) memset(page + got, 0, n - got);
-                tail->slots[used - 1].index = i;
                 disk.pages[i] = page;
                 disk.resident += 4096;
             }
             if (!page[skip] && !memcmp(page, hesRamZero, 4096)) {
-                drop(disk, i, true);
+                drop(disk, i, &spare);
                 ++zeros;
             }
             done += got;
             if (got != n) break;
         }
-        if (spare) {
-            IOFree(spare, sizeof(Batch));
-            spare = nullptr;
-        }
+        if (spare) release(spare);
         return done;
     }
 

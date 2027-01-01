@@ -88,7 +88,7 @@ def h8_result(status,completed=True):
     else:
         assert u.reg_read(PC)==0x14188 and u.reg_read(X1)==(0x99 if completed else 0x98)
 
-if __name__=='__main__':
+if __name__=='__main__': 
     image_check()
     for i in range(8): h8_result((i<<8)|15)
     h8_result(0x10f,False)

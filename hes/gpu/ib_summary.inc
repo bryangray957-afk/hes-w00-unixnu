@@ -14,6 +14,7 @@ struct HesIbSummary {
     // No inherited state, indirect streams, attachment addresses or texture contents.
     uint32_t target_mask, target_info, target_pitch, window_tl, window_br;
     uint32_t clip_mask,screen_tl,screen_br,viewport_tl,viewport_br;
+    uint32_t mix_mask,rb_control,sp_control,blend_factors,ps_words;
     uint32_t bunch, bunch_reg;
     void target(uint32_t reg,uint32_t value){
         if(draw)return;
@@ -23,6 +24,12 @@ struct HesIbSummary {
             case 0x8241:screen_br=value;clip_mask|=2;break;
             case 0x8270:viewport_tl=value;clip_mask|=4;break;
             case 0x8271:viewport_br=value;clip_mask|=8;break;
+            // Gen8 RB_MRT[0], SP_MRT_BLEND_CNTL[0] and SP_PS_INSTR_SIZE.
+            // Mask out reserved bits. Missing state is distinct from zero.
+            case 0x8820:rb_control=value&0x783;mix_mask|=1;break;
+            case 0xaa04:sp_control=value&0x783;mix_mask|=2;break;
+            case 0x8821:blend_factors=value&0x1fff1fff;mix_mask|=4;break;
+            case 0xab05:ps_words=value&0xfffffff;mix_mask|=8;break;
             case 0x8822:target_info=value&0x16fff;target_mask|=1;break;
             case 0x8823:if(value<=0x3ffffff){target_pitch=value<<6;target_mask|=2;}
                         else {target_pitch=0;target_mask&=~2u;}break;

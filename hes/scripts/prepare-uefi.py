@@ -5,6 +5,17 @@ r=Path(__file__).resolve().parents[2]
 u=r/'private/silicium'
 src=r/'private/mu/Platforms/Xiaomi/myronPkg'
 dst=u/'Platforms/Honor/hesPkg'
+# The desktop profile also selects the storage and scanout implementations.
+# Show the firmware UI without switching either of those back to debug code.
+menu = os.getenv('HES_BOOT_MENU') == '1'
+quiet = os.getenv('HES_QUIET_BOOT') == '1'
+if os.getenv('HES_DAILY') == '1':
+    from hes_lzma import reserved_bytes
+    payload_bytes = reserved_bytes(True)
+    if any(os.getenv(k)=='1' for k in ('HES_YK_DAILY','HES_ALB_DAILY')):
+        assert quiet and not menu and payload_bytes == (38 if os.getenv("HES_EXTERNAL_SEED")=="1" else 48 if os.getenv("HES_EXTERNAL_ADSP")=="1" else 56) << 20
+if menu:
+    assert quiet and os.getenv('HES_DAILY') == '1' and os.getenv('HES_DESKTOP') == '1'
 mods=['UniXNUPkg/Application/UniXNU/UniXNU.inf','UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf','hesPkg/DarwinBoot/DarwinBoot.inf','hesPkg/UniXNURamDiskDxe.inf','MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf']
 ram=[(int(a,16),int(b,16)+1) for a,b in re.findall(r'^([a-f0-9]+)-([a-f0-9]+) : System RAM$',(r/'private/iomem.txt').read_text(),re.M)]
 res=[(int(row['base'],16),int(row['end_exclusive'],16)) for row in csv.DictReader((r/'hes/live-reservations.csv').open()) if row['base']]
@@ -29,6 +40,11 @@ for f in src.rglob('*'):
   {"DXE_Heap", 0xB8000000, 0x0BDD0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
   {"XNU_RAM", 0x8C0000000, 0x325800000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
 '''
+  if os.getenv('HES_DAILY')=='1':
+   assert layout.count('0x02600000')==1
+   layout=layout.replace('0x02600000',f'0x{payload_bytes:08X}').replace('  {"DXE_Heap"', '''  {"HES_DSP_DMA", 0xAFD00000, 0x00070000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+  {"HES_WLAN_DMA", 0xB0000000, 0x08000000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+  {"DXE_Heap"''')
   last=0
   for a,n in re.findall(r'0x([0-9A-F]+), 0x([0-9A-F]+)',layout):
    a=int(a,16); b=a+int(n,16)
@@ -59,6 +75,9 @@ s=s[:s.index('  EFI_HOB_GUID_TYPE  *Hob;')]+'''  PublishInitrd ();
   return EFI_SUCCESS;
 }
 '''
+if os.getenv('HES_DAILY')=='1':
+ assert s.count('UINT64 End = 0xAD600000;')==1
+ s=s.replace('UINT64 End = 0xAD600000;',f'UINT64 End = 0x{0xAB000000 + payload_bytes:08X};')
 (dst/f.name).write_text(s)
 # HES diagnostic console: start an assertion on a fresh line away from rounded corners.
 import shutil
@@ -96,7 +115,7 @@ for revision in range(108, 47, -1):
     if os.environ.get(f'HES_D{revision}') == '1':
         s = s.replace('HES-W00 D45', f'HES-W00 D{revision}')
         break
-if os.getenv('HES_QUIET_BOOT')=='1':
+if quiet and not menu:
     assert os.getenv('HES_DESKTOP')=='1'
     pos=s.index('{',s.index('SerialPortWrite ('))+1
     s=s[:pos]+'\n  return NumberOfBytes; // HES quiet framebuffer console\n'+s[pos:]
@@ -129,6 +148,22 @@ s=s.replace('DestinationBytes != Expected','DestinationBytes != Expected || Read
 s=s[:s.index('    Status = gBS->LocateProtocol (&gEfiDecompress')]+'''    mPacked = TRUE;
 '''+s[s.index('    mChunkCache = AllocatePool'):]
 assert 'mDecompress' not in s and '4 * 1024 * 1024' in s
+if os.getenv('HES_COMPACT_MENU') == '1':
+    assert menu and s.count('HESLZMA1') == 2
+    # A distinct magic prevents a legacy loader from exposing filtered bytes.
+    s = s.replace('HESLZMA1', 'HESBCJA1')
+    anchor = '#define RAM_BLOCK_SIZE'
+    check = '  if ((Offset < PACKED_HEADER_SIZE'
+    ready = '    mCachedChunk = Index;'
+    assert all(s.count(k) == 1 for k in (anchor, check, ready))
+    s = s.replace(anchor, (r/'hes/scripts/hes-bcj.h').read_text() + '\n' + anchor)
+    s = s.replace(check, '''  BOOLEAN Filtered = (Length & 0x80000000U) != 0;
+  Length &= 0x7FFFFFFFU;
+''' + check)
+    s = s.replace(ready, '''    if (Filtered) {
+      HesUndoArm64Bcj (mChunkCache, Expected);
+    }
+''' + ready)
 c.write_text(s)
 
 # HES recovery uses one pinned original v1 module. Keep the v2 parser intact.
@@ -845,16 +880,30 @@ if joint or os.environ.get('HES_D183') == '1':
     }
   }''')
 
-if os.getenv('HES_QUIET_BOOT')=='1':
-    # The menu draws before checking timeout=0. Skip only the initial
-    # countdown in the HES build, keeping interactive recovery on failure.
-    quietlib=dst/'HesQuietLib'
-    shutil.copytree(r/'upstream/package/UniXNUPkg/Library/UniXNULib',quietlib,dirs_exist_ok=True)
+if quiet:
+    libname='HesMenuLib' if menu else 'HesQuietLib'
+    menulib=dst/libname
+    shutil.copytree(r/'upstream/package/UniXNUPkg/Library/UniXNULib',menulib,dirs_exist_ok=True)
     replace_once(dsc,'UniXNULib|UniXNUPkg/Library/UniXNULib/UniXNULib.inf',
-                 'UniXNULib|hesPkg/HesQuietLib/UniXNULib.inf')
-    replace_once(quietlib/'Menu.c','  Count    = Config->EntryCount;',
-        '  if (Countdown && Config->DefaultIndex < Config->EntryCount) {\n'
-        '    return Config->DefaultIndex;\n  }\n  Count    = Config->EntryCount;')
+                 f'UniXNULib|hesPkg/{libname}/UniXNULib.inf')
+    if menu:
+        # With no keyboard, the library otherwise highlights Restart after
+        # two seconds, although the timer always boots the default entry.
+        replace_once(menulib/'Menu.c','if (!HasInput && (RotateMs == 0))',
+                     'if (!Countdown && !HasInput && (RotateMs == 0))')
+        # A failed timer must not strand a tablet without keyboard input.
+        timer='gBS->SetTimer (Timer, TimerPeriodic, EFI_TIMER_PERIOD_MILLISECONDS (TICK_MS));'
+        replace_once(menulib/'Menu.c',timer,'Status = '+timer+'''
+  if (EFI_ERROR (Status)) {
+    gBS->CloseEvent (Timer);
+    return Config->DefaultIndex;
+  }''')
+    else:
+        # Skip the initial menu but retain interactive recovery on failure.
+        replace_once(menulib/'Menu.c','  Count    = Config->EntryCount;',
+                     '  if (Countdown && Config->DefaultIndex < Config->EntryCount) {\n'
+                     '    return Config->DefaultIndex;\n  }\n  Count    = Config->EntryCount;')
+if quiet and not menu:
     entry=dst/'DarwinBoot/Entry.S'
     asm=entry.read_text()
     start=asm.index('  // Paint and flush a 24x24 green square')
@@ -897,4 +946,7 @@ if os.getenv('HES_UFS_WIDE')=='1':
     t=t.replace(' hestag118=2147483647 heshold117=2048',' hestag118=2147483647 heswide=1 heshold117=2048')
     t=t.replace('" hestag118=%u", Tag118);','" hestag118=%u heswide=%u", Tag118, (UINT32)(mPoolSize == 0x80000ULL));')
     assert 'heswide=%u' in t and 'EfiReservedMemoryType, mPoolSize >> 12,' in t
+    if joint and os.getenv('HES_DAILY')=='1':
+        from hes_handoff import compact
+        t=compact(t)
     boot.write_text(t)

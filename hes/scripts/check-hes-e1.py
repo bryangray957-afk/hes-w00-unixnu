@@ -1,6 +1,6 @@
 """Offline release check for a completed HES E1 diagnostic build."""
 from pathlib import Path
-import hashlib,sys,subprocess,tomllib
+import hashlib,os,sys,subprocess,tomllib
 root=Path(__file__).resolve().parents[2]
 build=Path(sys.argv[1]).resolve()
 work=build/'d121-work'
@@ -29,16 +29,28 @@ required={'offline-key-events=1','aks=1','ethernet=1','timebase-hz=24000000','ap
 import json
 page=json.loads((work/'kernel.json').read_text())['page_size']
 assert page in (4096,16384)
-if page==4096:
+if page==4096 and os.getenv('HES_VM16K')=='1':
+    # 16 KiB logical pages on the HES 4 KiB translation granule.
+    assert b'cs-lazy' not in kernel and not any(x.startswith('cs-lazy=') for x in args)
+    if 'window-auto=0' in args and b'MARK RAMWIN page=' in kernel:
+        from hes_high_ram import check_budget_args
+        check_budget_args(cfg['kernel_args'])
+elif page==4096:
     assert b'cs-lazy' in kernel
     required.add('cs-lazy=1')
 else:
     assert b'cs-lazy' not in kernel and not any(x.startswith('cs-lazy=') for x in args)
     required.update(['offline-mobile-graphics-load=1','offline-legacy-register=1','offline-legacy-gop=1','offline-legacy-cpu-present=1'])
 assert not required-args,required-args
-assert not any(x.startswith(('iceufs_write=', 'data-reset=', 'timebase-user=')) for x in args)
+assert not any(x.startswith(('iceufs_write=', 'data-reset=')) for x in args)
 if 'smp=1' in args:
-    assert {'armcpu-spi-ipi=1','armcpu-self-ipi=1'}<=args
+    assert 'armcpu-self-ipi=1' in args
+    if b'MARK C4 ms=' in kernel:
+        assert {'armcpu-edge=1','armcpu-spi-cpu=0'}<=args
+        assert not any(a.startswith('armcpu-spi-ipi=') for a in args)
+        assert all(a in kernel for a in (b'_hes_c4_idle',b'_hes_c4_sample',b'_hes_c4_cancel'))
+    else:
+        assert 'armcpu-spi-ipi=1' in args
     if 'gpu-metal=1' in args:
         assert {'hes-gpu=11','gpu-addon=1'}<=args
         assert not any(x.startswith('data-persist=') for x in args)

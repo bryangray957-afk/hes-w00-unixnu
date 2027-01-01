@@ -11,15 +11,23 @@ if [[ -x private/shim-test/bin/python && -f private/hes-android/stock-117/tree/v
 else
     echo "Stock Goodix parser replay skipped (Stock-117 HAL or local Unicorn environment unavailable)"
 fi
-for script in hes/ufs/{check_canoe_stock,check_canoe_icc,test-canoe-client,test-canoe-s1-stack,test-canoe-esi,test-canoe-worker,test-canoe-waits,test-canoe-parallel,test-canoe-depth,test-canoe-dispatch}.py \
+for script in hes/ufs/{check_canoe_stock,check_canoe_icc,test-canoe-client,test-canoe-s1-stack,test-canoe-s1-diag,test-canoe-esi,test-canoe-worker,test-canoe-waits,test-canoe-parallel,test-canoe-depth,test-canoe-dispatch}.py \
               hes/system/test_async_window.py hes/system/test_window_alloc.py hes/scripts/{test-boot-events,test-ufs-boot-summary}.py; do
     "$python_bin" "$script"
 done
 export CHECK_ADAPTIVE=1 CHECK_TABLES=1 CHECK_AHEAD=1
-unset CHECK_WIDE
+unset CHECK_WIDE CHECK_MEDIUM CHECK_TOUCH_STAGE CHECK_STREAM_STAGE
 "$python_bin" hes/system/test_window_io.py
 CHECK_WIDE=1 "$python_bin" hes/system/test_window_io.py
 if [[ $# == 1 ]]; then
+    if grep -Fq 'Stream staging, paired loans' "$1/release/preflight.txt"; then
+        CHECK_STREAM_STAGE=1 CHECK_TOUCH_STAGE=1 CHECK_MEDIUM=1 CHECK_WIDE=1 CHECK_EVICTION=1 \
+            "$python_bin" hes/system/test_window_io.py
+    fi
+    if grep -Fq 'Post-touch 15-28 page staging' "$1/release/preflight.txt"; then
+        CHECK_TOUCH_STAGE=1 CHECK_MEDIUM=1 CHECK_WIDE=1 CHECK_EVICTION=1 \
+            "$python_bin" hes/system/test_window_io.py
+    fi
     if grep -Fq 'UFS generic DMA enabled' "$1/release/preflight.txt"; then
         "$python_bin" hes/scripts/test-ufs-image.py "$1"
     fi

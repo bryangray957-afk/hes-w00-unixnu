@@ -1,67 +1,54 @@
-# HONOR WIN Pad · HES-W00
+# 荣耀 WIN Pad HES-W00
 
-Experimental UniXNU board port for the HES-W00. The tablet has reached Finder. Rendering, touch and stability are still under investigation. Start with the offline tests below. The repository contains source code and fixtures only.
+最新实机状态见[项目首页](../README.md)。移植细节见[开发指南](PORT.md)。以下为早期硬件勘查记录，参数与结论仅适用于当时的测试阶段。
 
-目标是 HES-W00（canoe，SM8850P，Adreno 840），macOS 27.3 开发版 26C5035r，4 KiB 内核页，竖屏 1440 × 2304。当前使用只读系统卷、临时 Data 和测试账户。面板和内存布局取自一台设备。更换设备时要重新核对面板、触控、内存保留区和存储几何。
+## 早期移植
 
-## 实机记录与已知问题
+参考仓库 iceland 提交 4600ec2a65bd16abdb7c97958afa62559ac1cc14。当前仅含板级片段，无法启动。不要使用一加的 board.toml、UEFI、RAM 地址、磁盘 LBA 或持久日志补丁。
 
-2026-12-23 的实测版为 `8c78Tu`。首次启动和自动重启后是两个独立样本。下列 USB 时刻均从第二次启动的系统接口出现时算起。
+实机 fastboot 报告 canoe、hw-revision 20000、UFS、A/B、活动槽 a、unlocked yes。未发现 unixnu 分区。boot_a 和 vendor_boot_a 各 96 MiB，dtbo_a 8 MiB。KBL ADB 读取的 dtbo_a SHA-256 为 7d2aed92ba417d86cfa9511cfa77b0902e20edde37e45888e53953b88a8efd0e。
 
-| 项目 | 实机证据 | 尚需验证 |
-| --- | --- | --- |
-| 启动 | 约 9.5 秒出现 WindowServer 和 loginwindow，41.6 秒首次送显，70.4 秒见 Finder、Dock 进程 | 壁纸加载慢。只有左侧菜单可见，右侧菜单、桌面图标和 Dock 缺失 |
-| 合成与显示 | 第 95～97 帧各抽样 1440 点，源帧非黑点为 1216、6、1216。第 111～113 帧中央均为 0/1024。源帧与送显副本在这些采样点一致 | 黑块和明暗交替在拷贝前已出现。尚无逐像素结果能区分合成器、GPU 命令和缓冲区复用的影响 |
-| Goodix 触控 | 注册 IRQ 后出现无效帧头、解码失败和坏帧。HID 后续完成配对，仍无有效触点记录 | 需要检查真实中断边沿、版本响应、完整帧校验及抬起事件 |
-| 重启 | 第一次启动的屏幕报告禁止抢占净时长 7.160 ms，超过 5 ms 限值。报告地址在超时处理函数内 | 未获得开启该临界区的完整调用栈。第二次启动的 USB 日志无法补齐第一次崩溃的调用链 |
-| UFS | G5 双通道，10 个队列有完成记录，深度 64，观测峰值 34。前 200 秒物理读 37.09 MiB/s，需求读 33.75 MiB/s | 这是启动混合负载。ITS 目标使能未确认，ESI 未启用，BCM 确认值为 0。尚缺同负载原厂对照 |
+- 表项 1 为第一层 HES 0x177d，表项 0 为第二层 0x1f68，产品 HES-W00、HES_W00_VA、SH1HESM。
+- 第一层 THP 触控使用 qupv3_se2_spi，CS0，10 MHz。输入和笔坐标上限 1440 × 2304。具体 IC、复位、IRQ 待验证。第二层指定 WCN7851。片段中两者默认禁用。
+- reservations.csv 仅列出第一层通过 reserved_memory 符号指向的节点。启动画面预留 43 MiB，不能据此确定活动 framebuffer、stride 或可分配内存。
 
-## 当前源码的修正
+## Android 17 实机核验
 
-候选版 `Fbmf6M` 通过了本机打包、镜像内核回放和命令流检查，**尚未刷入平板**。
+已从 root ADB 读取 /sys/firmware/fdt 和 /proc/iomem。SM8850P，SoC ID 661 rev 2.0，MemTotal 15809604 KiB，Adreno840v2。触控 spi2.0 绑定 honor_thp，控制器地址 0xa88000。面板 260_494 8p4 project_HD224 ver_002，DSI 命令模式，1440×2304，DRM 列出 60/90/120/165/185/240 Hz，背光上限 16383。这些参数不能替代启动时 GOP 查询。
 
-- [Adreno 840](gpu/hes-a840-render.patch) 按芯片选择窗口裁剪、图层数组、LRZ 和 MRT 寄存器。旧版在模拟小图层切回全屏时保留了错误裁剪范围。新版覆盖内联状态与分组绘制状态、混合格式和多种目标尺寸。实际像素仍需实机确认。
-- [触控](package/HesGoodix.cpp) 按原厂版本记录选择帧布局，区分中断注册、真实边沿、低电平、读头和整帧失败。回放使用模拟 SPI 输入，硬件响应仍待采集。
-- [抢占诊断](patches/xnu/hes-preempt-trace.patch) 在启用 `hes-preempt-trace=1` 的开发内核中，24 MHz 时基且原限值为 5 ms 时，记录 5 至不足 10 ms 的事件并继续运行。达到 10 ms 仍走原超时处理。此设置改变了容错行为，临界区耗时仍需定位。
-- [UFS](ufs) 实现异步 MCQ、S1 地址转换、DMA 和预读。当前实验不向持久化 Data 写入。并发工作线程的累计等待时间可以重叠。
+**禁止沿用一加磁盘参数。** 安卓 userdata 为 sda63，起始 36585472 个 512 字节扇区，长度 960368640 个扇区。一加的 300 GiB 区域全部与其重叠。board.toml 不含部署、固件或数据分区配置，内核配置为 RAM 方案草稿。
 
-## Offline tests
+live-reservations.csv 记录运行树 68 个保留节点。layout.py 取运行树内存和 System RAM 交集，扣除已知静态预留和 iomem 子区域后按 2 MiB 对齐。候选区间 [0x8c0000000, 0xbe5800000) 仅用于离线测试。动态预留、加载器及 UEFI 分配尚未核实。Android 没有导出 EFI 内存图。
 
-Use an Apple Silicon Mac with Xcode, the macOS SDK and Python 3.11 or later. Run from the repository root. The first command needs no extra checkout, proprietary input or connected device.
+## 离线复验
+
+在工作区根目录运行下列命令。需要 Python 3.11+ 和 dtc 工具集。private 内含可能带设备标识的本机原始数据，不应公开。
 
 ```sh
-PYTHON=python3.14 bash hes/test-offline.sh
+python3.14 hes/extract.py
+python3.14 hes/reservations.py
+python3.14 hes/layout.py
+sh hes/check.sh
+python3.14 hes/verify.py
 ```
 
-The base suite runs USB log parsing, DPU simulation, touch and HID pairing, asynchronous UFS, SMMU and storage tests. The UFS runner reports an optional external comparison separately. Assertions must be enabled.
+UniXNU 主树 7b1237932be1c66c85b39ddb702e1473deb1cc3b。feeds.toml 锁定 Sunshineix 的 SM8850 公共树，和 iceland 引用的版本不同。适配了三单元中断描述。private/hes-test.dtb 为离线测试树，触控片段另测，未挂入主树。还缺荣耀 UEFI 平台、启动时内存图和 GOP 实测、XNU 补丁移植与完整构建验证。未执行设备启动测试。
 
-For the extended suite, use a fresh checkout. The setup command downloads pinned public dependencies into ignored directories and refuses to overwrite existing trees. Tests run locally after setup.
+## 首批驱动源码与验证
 
-```sh
-bash hes/prepare-test-sources.sh
-PYTHON=python3.14 bash hes/test-offline.sh --sources
-```
+在工作区执行 `bash hes/build.sh`。使用本机 Kernel.framework、Apple IOHIDFamily e31e90a24c27ad6cbe981650d12a1a4124065b03、UniXNU/ShengHidInput 114061452959a547aaa08f9ca5aa54033394ca2f 和上游 GopFramebuffer 2bb3503f0d6206a14011abe5104448e82700f19d。构建脚本在 private/build 中生成荣耀坐标版本的 NativeHidInput.cpp，编译 arm64e 静态库并运行测试。IOHIDDevice 有 SDK 弃用警告。测试需要 private 下的 live.dtb、inputs.txt 和 display-storage.txt。
 
-This adds Goodix GPI and SPI tests, HID publication, framebuffer queries, Gen8 clear, shader policy and ring submission. The host fixture exercises both the Iceland and HES packet builders. It also tests firmware submission failures and fence retirement with a mock GMU.
+库为独立的板级开发产物，尚未链接到目标 XNU。目标 26C5035r 仍需完成 IOHIDFamily ABI、元类注册、预链接和启动调用。当前不与另一个 NativeHidInput 或 NativeGOPPresenter 实例同时链接。入口见 package/HesBoard.h。由同一初始化线程在 IOKit 和 C++ 元类就绪后调用。
 
-## Source layout and private build inputs
+- hes_start_gop 仅在引导层确认 BGRX、无旋转、1440×2304、32 位、映射位于 splash 预留区时允许创建 GOP 服务。按实际行跨度检查大小。只提供帧传输，不带 GPU 接管、WindowServer 显示注册、DSI 命令模式刷新或背光。无法确认格式时传 false。
+- hes_start_input 注册组合 HID，hes_start_digitizer 可补挂独立数字化仪。[THESCI1500 触控进度](DRIVERS.md#触控) 包括原厂帧解析和模拟测试。BNmGXE 已接入启动镜像，运行结果见驱动说明。
+- hes_start_keys 需要平台先提供经确认的 PON 专用 observer 通道映射和 GPIO101 输入寄存器映射。在独立的 IOWorkLoop 上每 5 ms 采样，15 ms 防抖。电源事件由调用方显式选择，初次测试应关闭。会向 observer 命令寄存器发起读事务，当前没有在设备执行。读取失败停止轮询。销毁映射前在同一工作循环调用 hes_stop_keys。
+- tests/test.cpp 仅对纯逻辑进行 ASan 与 UBSan 测试。tests/live.py 对照安卓采样和 DTB，并核对库内板级符号。两者均不能证明目标系统可加载驱动。
 
-The repository root retains the UniXNU fork. The HES build scripts resolve a separately pinned `upstream/` next to `hes/`. The test setup checks out only the modules used by host tests. A full development workspace also needs the other pinned submodules, the SoC feed, matching OS files, UEFI trees, host tools and board-specific staging files.
+## Adreno 840 内核驱动
 
-| Path | Source | Revision or patch |
-| --- | --- | --- |
-| `upstream/` | [UniXNU](https://github.com/UniXNU/UniXNU/tree/484b8a6c688ff05271750ee98a81ebfb4a422453) | `484b8a6c` with [build changes](patches/deps/unixnu.patch) |
-| `upstream/drivers/ArmCpu` | [ArmCpu](https://github.com/UniXNU/ArmCpu/tree/13a27d44b1693cfe9073af6ab6264f8a307eccf7) | `13a27d44` with [interrupt routing](patches/deps/armcpu.patch) |
-| `NativeMetal/` | [NativeMetal](https://github.com/UniXNU/NativeMetal/tree/bb5a94e9436866d5ed7327c5229421c84f547f07) | `bb5a94e9` with [Gen8 changes](patches/deps/native-metal-gen8.patch) |
-| `iceland/` | [UniXNU-iceland](https://github.com/zhangxucheng018/UniXNU-iceland/tree/ed9dc17c91cfc994d755c8bc76c2de70aed3c20d) | `ed9dc17c`, A840 reference |
-| `sheng/` | [UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng/tree/2b4662bca3615c412d73f565cc78d0d57639986e) | `2b4662bc`, HID helpers |
-| `ShengHidInput/` | [ShengHidInput](https://github.com/UniXNU/ShengHidInput/tree/57ad33add7ec79c129c0c657307e009c2f09ff3a) | `57ad33ad` |
-| `UniXNU-sm8850-common/` | [SM8850 platform](https://github.com/Sunshineix/UniXNU-sm8850-common/tree/01dc053d5bc4a8590b4f66a65761bbb998de8066) | [feeds.toml](feeds.toml) and [unixnu.lock](unixnu.lock) |
-| `private/mu/` | [myron-uefi](https://github.com/Typeun/myron-uefi/tree/ce8e5e58a522d3d7fbba472ab0d70da735fbe8df) | `ce8e5e58`, source template |
-| `private/silicium/` | [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium/tree/08427148f2f344615b0106922aefdfaea6f1269c) | `08427148`, [HES generation](scripts/prepare-uefi.py) |
+[适配记录和验证范围](gpu/README.md)。在工作区根目录运行 `bash hes/build.sh --gpu` 可复验显示、输入、GPU 两个静态库。默认 defconfig 仍关闭 GPU，SDK 产物不可刷入。
 
-Keep the bundled `upstream/drivers/NativeMetal` submodule at its recorded revision. [hes_metal.py](scripts/hes_metal.py) applies the separate HES render patch automatically to a temporary copy of the top-level NativeMetal tree. Applying it twice will fail.
+## 显示、电源与触控更新
 
-The experimental desktop entry point is [build-quiet-desktop.sh](build-quiet-desktop.sh). It requires an existing private staging workspace. See [proprietary-files.txt](proprietary-files.txt) and [GPU firmware digests](gpu-firmware.sha256). A public checkout alone cannot produce a bootable image. The diagnostic profile uses temporary Data, automatic login and relaxed timeout handling. Do not use it for daily work or assume its memory and storage layout applies to another unit.
-
-When a local release and the required tools are available, [test-canoe-stack.sh](ufs/test-canoe-stack.sh) checks the UFS and touch paths. [test-hes-irq.py](scripts/test-hes-irq.py) replays timeout handling from the packed image. [test-air-tiles.py](scripts/test-air-tiles.py) checks GPU commands with local OS libraries. These tests do not flash the tablet.
+最新接口、离线测试和实机验证缺口见 [DRIVERS.md](DRIVERS.md)。

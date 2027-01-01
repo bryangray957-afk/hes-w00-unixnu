@@ -29,6 +29,9 @@ private:
             a==eventPa && b==transferPa && a!=b;
     }
 public:
+#ifdef HES_USB_BULK
+    void withBulk(const BulkPages &b){pinned.bulk=&b;}
+#endif
     XdciSetup243()=default;
     XdciSetup243(const XdciSetup243&)=delete;
     bool ready(){return state==prepared && valid();}
@@ -90,20 +93,27 @@ namespace hesusb {
 // Serialized by the platform USB owner. The lease outlives this object.
 // A failed attach may already have exposed the root. Only an acknowledged
 // halt, detach and TLB invalidation permits releasing those pages.
-template<class Kernel> class SetupDomain243 {
+template<class Kernel,bool bulkEnabled=false> class SetupDomain243 {
     hesufs::Wired<Kernel> mem;
     hesufs::Tables tables;
     XdciSetup243 transfer;
     uint8_t *root=nullptr,*data=nullptr;
+    unsigned allocation=8192;
+#ifdef HES_USB_BULK
+    BulkPages extra{};
+#endif
     uintptr_t owner=0;
     uint64_t epoch=0;
     enum Phase { fresh, privatePages, exposed, active, consumed, closed } phase=fresh;
     void release(){
-        if(data){__builtin_memset(data,0,8192);mem.unpin(data,8192);data=nullptr;}
+        if(data){__builtin_memset(data,0,allocation);mem.unpin(data,allocation);data=nullptr;}
         if(root){mem.unpin(root,16384);root=nullptr;}
         phase=closed;
     }
 public:
+#ifdef HES_USB_BULK
+    uint8_t *payload()const{return phase==consumed?extra.data:nullptr;}
+#endif
     SetupDomain243()=default;
     SetupDomain243(const SetupDomain243&)=delete;
     ~SetupDomain243(){if(phase==privatePages)release();}
@@ -118,14 +128,27 @@ public:
         constexpr auto io=XdciSetup243::io;
         root=mem.buildRoot(tables,io.events);
         if(!root)return false;
-        data=mem.pin(8192);
+#ifdef HES_USB_BULK
+        if constexpr(bulkEnabled){
+            data=mem.pin(BulkPages::bytes);
+            if(data)allocation=BulkPages::bytes;
+        }
+#endif
+        if(!data)data=mem.pin(8192);
         uint64_t a=0,b=0;
         Addresses staged{};
         if(!data || !mem.physical(data,a) || !mem.physical(data+4096,b) ||
-           !tables.mapCoherentRW(io.events,a) || !tables.mapCoherentRW(io.trb,b) ||
-           !transfer.prepare(tables,mem,owner,root,data,*reinterpret_cast<Trb162::Page*>(data+4096),native,staged))
-            return false;
+           !tables.mapCoherentRW(io.events,a) || !tables.mapCoherentRW(io.trb,b))return false;
         Audit157 audit{};
+#ifdef HES_USB_BULK
+        if(allocation>8192){
+            if(!extra.prepare(mem,tables,lease,owner,epoch,data))return false;
+            transfer.withBulk(extra);
+            audit.bulk=&extra;
+        }
+#endif
+        if(!transfer.prepare(tables,mem,owner,root,data,*reinterpret_cast<Trb162::Page*>(data+4096),native,staged))
+            return false;
         if(!audit.verify(mem,root,data,true,data+4096))return false;
         for(auto pa:audit.saved)if(!lease.available(owner,epoch,pa))return false;
         if(!lease.held(owner,epoch) || !audit.verify(mem,root,data,true,data+4096))return false;

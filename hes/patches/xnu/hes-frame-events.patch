@@ -1,0 +1,61 @@
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -96,7 +96,8 @@
+ 	unsigned head, tail;
+ 	char records[256][96];
+ };
+-static struct hes_events hes_normal, hes_important, hes_critical;
++static struct hes_events hes_normal, hes_important, hes_critical, hes_frames;
++static unsigned hes_frame_burst;
+ /* Independent of EP0 and queue capacity. Only numeric counters and errno. */
+ unsigned hes_load_status[8];
+ unsigned hes_loader_state;
+@@ -145,7 +146,26 @@
+ 			__atomic_fetch_add(&hes_persona_snapshot[5], 1, __ATOMIC_RELAXED);
+ 		}
+ 	}
+-	struct hes_events *q = critical ? &hes_critical : urgent ? &hes_important : &hes_normal;
++	/* Do not let boot traffic evict one of the records for a tap. The
++	 * display worker never waits for the reader or allocates memory. */
++	bool frame = critical && !strncmp(s, "MARK DPU ", 9) &&
++	    (!strncmp(s + 9, "CA ", 3) || !strncmp(s + 9, "CLICK ", 6) ||
++	    !strncmp(s + 9, "PATH ", 5) || !strncmp(s + 9, "TASK ", 5) ||
++	    !strncmp(s + 9, "DRAG ", 5));
++	/* Preserve the numbered read-meter burst under boot log pressure.
++	 * Reuse the bounded frame ring and its existing 3:1 fairness. */
++	if (critical && (!strncmp(s, "MARK METER2 ", 12) || !strncmp(s, "MARK ROOT ", 10) || !strncmp(s, "MARK DAILY POWER ", 17))) frame = true;
++	if (critical && (!strncmp(s, "MARK DPU DFPS", 13) || !strncmp(s, "MARK DPU KEYLAT ", 16))) frame = true;
++	/* Keep cable transitions while this port drives a display. */
++	if (critical && !strncmp(s, "MARK DAILY ", 11) &&
++	    (!strncmp(s+11, "USB", 3) || !strncmp(s+11, "DP", 2) ||
++	     !strncmp(s+11, "OTG ", 4) || !strncmp(s+11, "XHCI ", 5) ||
++	     !strncmp(s+11, "TYPEC ", 6) || !strncmp(s+11, "UCSI ", 5) ||
++	     !strncmp(s+11, "BT", 2) ||
++	     !strncmp(s+11, "FAN", 3) || !strncmp(s+11, "RGB", 3) || !strncmp(s+11, "HAPTIC", 6) ||
++	     !strncmp(s+11, "SENSORFS ", 9))) frame = true;
++	struct hes_events *q = frame ? &hes_frames : critical ? &hes_critical :
++	    urgent ? &hes_important : &hes_normal;
+ 	if (!__sync_bool_compare_and_swap(&hes_gate, 0, 1)) {
+ 		__atomic_fetch_add(&hes_drops, 1, __ATOMIC_RELAXED);
+ 		return;
+@@ -166,11 +186,19 @@
+ 	if (!__sync_bool_compare_and_swap(&hes_gate, 0, 1)) return 0;
+ 	struct hes_events *q = hes_critical.head != hes_critical.tail ? &hes_critical :
+ 	    hes_important.head != hes_important.tail ? &hes_important : &hes_normal;
++	/* Keep at least one in four reads for other diagnostic traffic. */
++	if (hes_frames.head != hes_frames.tail &&
++	    (hes_frame_burst < 3 || q->head == q->tail)) {
++		q = &hes_frames;
++		if (hes_frame_burst < 3) hes_frame_burst++;
++	} else {
++		hes_frame_burst = 0;
++	}
+ 	if (q->head != q->tail) {
+ 		memcpy(dst, q->records[q->tail & 255], 96);
+ 		/* DD uses the low two wire bits for the fragment number. */
+ 		id = (++q->tail & 0x0fffffff) | (q == &hes_critical ? 0x30000000 :
+-		    q == &hes_important ? 0x20000000 : 0);
++		    q == &hes_important ? 0x20000000 : q == &hes_frames ? 0x10000000 : 0);
+ 	}
+ 	__atomic_store_n(&hes_gate, 0, __ATOMIC_RELEASE);
+ 	return id;

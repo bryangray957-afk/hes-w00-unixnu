@@ -1,6 +1,136 @@
 #include "hs243.h"
 #include <cassert>
+#ifdef HES_USB_DUAL_ROLE
+#include "test-stock-fixture.h"
+#endif
 int main(){
+#ifdef HES_USB_DUAL_ROLE
+    // Reproduce the VbH8Qh cold-start blocker with and without UEFI's
+    // disabled queue address. No transfer descriptor is ever dereferenced.
+    for(unsigned profile=0;profile<8;++profile)for(unsigned fault=0;fault<39;++fault){
+        const bool ss=profile&1,addr=profile&2,masked=profile&4;
+        Board hw(ss);
+        auto d=hw.d;auto q=hw.q;auto g=hw.gcc;
+        uint32_t gr[1024]{},cb[1024]{};
+        d[256]=addr?0xa0000000u:0;d[257]=addr?1:0;d[258]=masked?0x80000000u:0;
+        d[523]=0x10406;d[527]=0x808;
+        gr[8]=0x4c017e74;gr[9]=0x60000051;gr[10]=0x5211;gr[0]=0x002d0406;
+        gr[512]=0x80000060;gr[515]=0x40;gr[771]=0x20003;
+        cb[0]=0xe0;cb[22]=0x400;
+        auto sync=[](){};
+        auto delay=[](){assert(false);};
+        hesusb::Hs243<decltype(sync),decltype(delay)> io{d,q,g,sync,delay};
+        io.stock=&hw.board;
+        io.repeater=11;
+        if(fault==1)d[523]=0,d[527]=0x10408;
+        if(fault==2)d[527]=0x10408;
+        if(fault==3)d[449]=0xf00000;
+        if(fault==4 && addr)d[515]=0x406;
+        if(fault==6)d[523]=~0u;
+        if(fault==7)d[456]=15;
+        if(fault==8)d[259]=4;
+        if(fault==9)d[258]|=4096;
+        if(fault==10)d[449]=1u<<31;
+        if(fault==11)d[451]&=~(1u<<22);
+        if(fault==12)gr[515]|=1u<<31;
+        if(fault==13)gr[771]=3;
+        if(fault==14)cb[0]=0x1027;
+        if(fault==15)cb[8]=4096;
+        if(fault==16)d[519]=0x400;
+        if(fault==17)d[450]=7;
+        if(fault==25)hw.eud[0]=1;
+        if(fault==26)io.repeater=0;
+        if(fault==27)io.stock=nullptr;
+        if(fault==28)hw.m31[0x50/4]=2;
+        if(fault==29)hw.ref[19]=~0u;
+        if(fault==30)hw.mode=4;
+        if(fault==31)hw.mode=5;
+        if(fault==37){d[523]=0;d[515]=0x406;d[256]=0xa0000000u;}
+        if(fault==38)hw.mode=8;
+        unsigned polls=0,settled=0;
+        const auto result=io.preflight(gr,cb,[&](unsigned ms){
+            if(ms==20 && !(d[449]&(1u<<30))){
+                assert(!polls);
+                if(fault==5)d[523]=0;
+                if(fault==18)d[523]^=1;
+                if(fault==19)d[259]=4;
+                if(fault==20)g[28]^=1;
+                return;
+            }
+            if(ms==20){
+                // A stopped PIPE cannot clock CSFTRST. Require the stock
+                // source + both references + the complete glue sequence.
+                assert(hw.board.parked && hw.board.refsOn());
+                assert((q[0x808/4]&0x109)==(ss?0u:9u));
+                assert(hw.delays==(ss?0u:2u) && !(q[0x830/4]&(1u<<24)));
+                assert((d[68]&1) && (d[128]&0x140)==0x100);
+                assert(d[449]&(1u<<30));
+                assert(d[523]==(fault==1 || fault==37?0u:0x10406u));
+                assert(d[256]==(addr || fault==37?0xa0000000u:0u) && !d[456] && !d[259]);
+                ++polls;
+                if(fault==21 || (fault==36 && polls<25))return;
+                d[449]&=~(1u<<30);d[515]=0;
+                if(fault!=22)d[523]=d[527]=0;
+                if(fault==23)d[259]=4;
+                if(fault==24)gr[515]|=1u<<31;
+                if(fault==3)d[256]=d[257]=0;
+            }else if(ms==50)++settled;
+            else {
+                assert(ms==2);
+                if(!polls && hw.board.parked){
+                    if(fault==32)d[523]=0;
+                    if(fault==33)d[523]^=1;
+                    if(fault==34)gr[515]|=1u<<31;
+                    if(fault==35)d[259]=4;
+                }
+            }
+        },ss,true);
+        if(fault<6 || fault==32 || fault>=36){
+            assert(!result && !d[523] && !(d[527]&0x400) && !d[256] && !d[257]);
+            assert(polls==(fault==5 || fault==32?0u:fault==36?25u:1u));
+            assert(settled==(polls!=0) && io.bootReset==(polls!=0));
+            assert(hw.board.parked==(fault!=5));
+            assert(io.bootBulk==(fault==5 || fault==37?0u:fault==1?2u:fault==2?3u:1u));
+        }else{
+            assert(result && !io.bootBulk);
+            assert(polls==(fault==21?25u:fault>21 && fault<25?1u:0u));
+            assert(d[256]==(addr || fault==37?0xa0000000u:0u));
+            if(fault==22)assert(io.rejectionPhoto==0xe6111700u);
+        }
+        assert(!(q[0x810/4]&(1u<<20)));
+        if(fault==21)assert(io.rejectionPhoto==(ss?0xe6111262u:0xe6111261u));
+        assert(hw.ref[21]==0x12345678); // UFS reference unmodified
+    }
+    // DSTS.SOFFN may roll over on the halted handoff. A change of any
+    // other bit, a live event count, or a changing INTMASK must veto it.
+    for(unsigned mode=0;mode<36;mode++){
+        uint32_t d[600]{},q[1024]{},g[64]{},gr[1024]{},cb[1024]{};
+        d[72]=0x33313130;d[68]=0x102004;d[451]=0x420004;d[448]=5;
+        d[256]=4096;d[257]=1;d[258]=0x80000000u;
+        gr[8]=0x4c017e74;gr[9]=0x60000051;gr[10]=0x5211;gr[0]=0x002d0406;
+        gr[512]=0x80000060;gr[515]=0x40;gr[771]=0x20003;
+        cb[0]=0xe0;cb[22]=0x400;q[0x810/4]=1u<<28;
+        g[10]=g[11]=g[26]=g[27]=1;g[28]=0x80000001;
+        unsigned fences=0;
+        auto sync=[&](){
+            if(++fences!=2)return;
+            if(mode<32)d[451]^=1u<<mode;
+            if(mode==32)d[258]=0;
+            if(mode==33)d[259]=4;
+            if(mode==34)d[451]=~0u;
+        };
+        auto delay=[](){assert(false);};
+        hesusb::Hs243<decltype(sync),decltype(delay)> io{d,q,g,sync,delay};
+        auto rc=io.preflight(gr,cb,[&](unsigned ms){
+            assert(ms==2 && !d[256] && !d[257]);
+            d[451]^=0x3fffu<<3;
+        },false,true);
+        if((mode>=3 && mode<=16) || mode==35)
+            assert(!rc && !d[256] && !d[257] && d[258]==0x80000000u && !d[259]);
+        else assert(rc==7 && d[256]==4096 && d[257]==1);
+        assert(!d[449] && !q[0x808/4]);
+    }
+#endif
     for(unsigned mode=0;mode<6;mode++){
         uint32_t d[600]{},q[1024]{},g[64]{};
         g[10]=g[11]=g[26]=g[27]=1;

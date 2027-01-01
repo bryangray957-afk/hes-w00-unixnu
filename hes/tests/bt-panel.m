@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Foundation-only model test. No application, manager or radio is opened.
+#define HES_BT_MODEL_TEST 1
+#include "../daily/HesBluetoothPanel.m"
+#include <assert.h>
+int main(void) {
+    @autoreleasepool {
+        assert(touchReports(@9,@40,@3,@1,@2));
+        assert(!touchReports(@9,@40,@3,@0,@2));
+        assert(!touchReports(@9,@40,@3,@1,nil));
+        assert(!touchReports(@7,@40,@3,@1,@2));
+        assert(!touchReports(@9,@40,@0,@1,@2));
+        assert(!touchReports(@9,@40,@3,@1,@(-1)));
+        assert(effectivePower(0,CBManagerStatePoweredOn)==0);
+        assert(effectivePower(1,CBManagerStatePoweredOff)==1);
+        assert(effectivePower(-1,CBManagerStatePoweredOff)==0);
+        assert(effectivePower(1,CBManagerStateUnauthorized)==-1);
+        assert(effectivePower(0,CBManagerStateResetting)==-1);
+        Nearby *found=[Nearby new];
+        [found add:nil name:@"ignore" classic:NO details:@""];
+        assert(found.rows.count==0);
+        [found add:@"same" name:nil classic:NO details:@"广播"];
+        assert([found.rows[0][0] isEqual:@"未命名设备"]);
+        [found add:@"same" name:@"\t耳机\nA " classic:NO details:@"可连接"];
+        [found add:@"same" name:nil classic:NO details:@"可连接  -53 dBm"];
+        assert([found.rows[0][0] isEqual:@"耳机 A"]);
+        assert([found.rows[0][2] isEqual:@"可连接  -53 dBm"]);
+        [found add:@"same" name:@"耳机 A" classic:YES details:@"已配对"];
+        [found add:@"other" name:@"耳机 A" classic:YES details:@"已发现"];
+        assert(found.classic==2 && found.le==1 && found.rows.count==3);
+        for (unsigned n=0;n<1024;n++)
+            [found add:@(n).stringValue name:@"  " classic:NO details:@"广播"];
+        assert(found.rows.count==256 && found.indexes.count==256 && found.le==254);
+        [found add:@"same" name:@"新版名称" classic:YES details:@"已连接"];
+        [found add:@"same" name:@"蓝牙设备" classic:YES details:@"已连接"];
+        assert([found.rows[1][0] isEqual:@"新版名称"] && found.classic==2);
+        puts("HES Bluetooth list: separate transports, duplicate updates, names and 256-row bound OK");
+    }
+}

@@ -2,6 +2,7 @@ extern "C++" {
 #include "../ufs/batch.h"
 }
 #ifdef HES_ACTIVE_BATCH
+extern "C" void hes_record(const char *);
 #ifdef HES_SYSTEM_ROOT
 static unsigned hesRootReady;
 #endif
@@ -225,7 +226,6 @@ struct HesRscWindow {
     void delay(){IODelay(1);}
 };
 static unsigned hesRscStats[7]{};
-extern "C" void hes_record(const char *);
 static void hesBootVote(const hesufs::CanoeIcc &plan){
     IODeviceMemory *mem=IODeviceMemory::withRange(0x18920000,0x10000);
     IOMemoryMap *map=mem?mem->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
@@ -294,12 +294,13 @@ extern "C++" {
 #endif
 // Only the pre-mount board verifier may provision a store. Keep the adapter
 // internal and unbound until live GPT, root and tail ownership are verified.
+template<bool external=false>
 static __attribute__((unused)) bool hesStoreExecuteLocked(const hesstore::Command &cmd,
         uint32_t bytes,uint8_t *dst,const uint8_t *src,hesstore::Completion &reply){
     if(!diskLock || !diskIO.buf || !diskIO.stride ||
        __atomic_load_n(&storageFail,__ATOMIC_RELAXED))return false;
     auto words=reinterpret_cast<volatile uint32_t *>(diskIO.buf);
-    bool ok=hesstore::executeSlot(diskIO,words,diskBase,hesLateHci.task,
+    bool ok=hesstore::executeSlot<external>(diskIO,words,diskBase,hesLateHci.task,
                                     cmd,bytes,dst,src,reply);
     // Shared slot: never let a root read reuse uncertain DMA after a timeout.
     if(!ok)__atomic_store_n(&storageFail,0x51u,__ATOMIC_RELAXED);
@@ -311,14 +312,45 @@ static __attribute__((unused)) bool hesStoreExecuteLocked(const hesstore::Comman
 // Installed only after all 30 pinned GPT and SHNGROOT samples match.
 extern "C" void hesStoreBind();
 static bool hesStoreValidated;
+#ifdef HES_UFS_DATA
+#if !defined(HES_STORE_PROBE) || !defined(HES_UFS_S1) || !defined(HES_BALDUR_DESKTOP)
+#error "Data needs the read-only probe and the HES MCQ/S1 transport"
+#endif
+#include "canoe_data.inc"
+#endif
 extern "C" void hesStoreLock(){hesDiskEnter();}
 extern "C" void hesStoreUnlock(){IOLockUnlock(diskLock);}
-extern "C" bool hesStoreMedia(){
+static bool hesMediaReadyLocked(){
 #ifdef HES_UFS_MCQ
     if(canoeIO.engine.active || canoeIO.engine.failed)return false;
 #endif
-    return hesStoreValidated && !__atomic_load_n(&storageFail,__ATOMIC_RELAXED) && diskIO.held();
+    return hesStoreValidated && !__atomic_load_n(&storageFail,__ATOMIC_RELAXED);
 }
+extern "C" bool hesStoreMedia(){
+    return hesMediaReadyLocked() && diskIO.held();
+}
+#ifdef HES_EXTERNAL_SEED
+extern "C" bool hesReadExternal(uint64_t lba,unsigned n,uint8_t *p){
+    hesstore::Command cmd{};
+    hesstore::Completion result{};
+    if(!p || !diskLock || !hesext::extent(lba,n) || !cmd.build(lba,n,false))return false;
+    hesStoreLock();
+    // Same diskLock, pinned route inventory and copyback mapping as root
+    // reads. Still validate every active route twice, including USB.
+#if defined(HES_JOINT_USB) && defined(HES_SYSTEM_ROOT)
+    const bool savedRoot=diskIO.rootRead;
+    diskIO.rootRead=true;
+    if(lba==hesext::start)diskIO.routeTicks=0;
+#endif
+    bool ok=n<=readLimit && hesMediaReadyLocked() &&
+            hesStoreExecuteLocked<true>(cmd,4096*n,p,nullptr,result) && result.good();
+#if defined(HES_JOINT_USB) && defined(HES_SYSTEM_ROOT)
+    diskIO.rootRead=savedRoot;
+#endif
+    hesStoreUnlock();
+    return ok;
+}
+#endif
 extern "C" bool hesStoreIssue(const hesstore::Command &cmd,uint32_t bytes,
     uint8_t *dst,const uint8_t *src,hesstore::Completion &result){
 #ifdef HES_STORE_PROBE

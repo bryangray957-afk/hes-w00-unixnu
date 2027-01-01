@@ -10,7 +10,7 @@ def preemption(body):
     if not match:return None
     count,net,gross=map(int,match.groups()[:3])
     pcs=tuple(int(pc,16) for pc in match.groups()[3:])
-    if (not 0<count<=0xffffffff or not 120000<=net<240000 or not net<=gross<=0xffffffff
+    if (not 0<count<=0xffffffff or not 120000<=net<360000 or not net<=gross<=0xffffffff
             or any(pc&3 for pc in pcs)):
         return None
     return count,net,gross,pcs
@@ -69,9 +69,11 @@ def report(collection, lines):
         if first:=re.fullmatch(r'(\d+) tick=\d+ (PREEMPT .*)',line.strip()):
             usb=int(first[1])
             rec=preemption(first[2])
-            if rec and (usb not in preempt or
-                        (rec[0]>preempt[usb][0] and rec[1:]==preempt[usb][1:])):
-                preempt[usb]=rec
+            if not rec:continue
+            key=(usb,rec[1]>=240000)
+            if (key not in preempt or
+                        (rec[0]>preempt[key][0] and rec[1:]==preempt[key][1:])):
+                preempt[key]=rec
             continue
         m = re.match(r'^(\d+) tick=\d+ IRQ DMA irq_slow=(\d{1,10}) irq_peak_ticks=(\d{1,10}) irq_site=(\d{1,10}) ', line)
         if not m:
@@ -86,8 +88,9 @@ def report(collection, lines):
     for usb, (ticks, site, count) in peaks.items():
         where = locate(collection, site) or '没有可核实的直接调用'
         yield f'USB {usb}  累计 {count} 次，峰值 {ticks/24:.2f} 微秒，恢复位置 {site:#010x}  {where}'
-    for usb,(count,net,gross,pcs) in preempt.items():
-        yield f'USB {usb}  禁止抢占超限 {count} 次，首次净时长 {net/24000:.3f} 毫秒，总时长 {gross/24000:.3f} 毫秒'
+    for (usb,long_band),(count,net,gross,pcs) in preempt.items():
+        band='10–15 毫秒区间' if long_band else ''
+        yield f'USB {usb}  禁止抢占超限 {count} 次，{band}首次净时长 {net/24000:.3f} 毫秒，总时长 {gross/24000:.3f} 毫秒'
         for name,site in zip(('入口 0','入口 1','入口 2','恢复'),pcs):
             if site:
                 where=locate(collection,site) or '没有可核实的直接调用'

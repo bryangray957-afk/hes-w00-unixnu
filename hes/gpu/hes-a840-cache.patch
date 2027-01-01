@@ -1,0 +1,859 @@
+HES A840 adaptation of UniXNU-baldur owned-cache Layer 1 and R159 for NativeMetal.
+
+Copyright (c) 2026, UniXNU contributors. All rights reserved.
+
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+Subject to the terms and conditions of this license, each copyright holder
+and contributor hereby grants to those receiving rights under this license
+a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+(except for failure to satisfy the conditions of this license) patent
+license to make, have made, use, offer to sell, sell, import, and otherwise
+transfer this software, where such license applies only to those patent
+claims, already acquired or hereafter acquired, licensable by such copyright
+holder or contributor that are necessarily infringed by:
+
+(a) their Contribution(s) (the licensed copyrights of copyright holders and
+    non-copyrightable additions of contributors, in source or binary form)
+    alone; or
+
+(b) combination of their Contribution(s) with the work of authorship to
+    which such Contribution(s) was added by such copyright holder or
+    contributor, if, at the time the Contribution is added, such addition
+    causes such combination to be necessarily infringed. The patent license
+    shall not apply to any other combinations which include the
+    Contribution.
+
+Except as expressly stated above, no rights or licenses from any copyright
+holder or contributor is granted under this license, whether expressly, by
+implication, estoppel or otherwise.
+
+DISCLAIMER
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -5643,8 +5643,9 @@
+         return NO;
+     }
+     populateBytes(viewInfo.cpu_ptr, allocBytes);
+-    nm_v2_resource_mark_cpu_written(_dev, viewInfo.token_id, viewInfo.token_generation,
+-                                    viewInfo.token_kind, viewInfo.token_flags);
++    nm_v2_resource_mark_cpu_written_range(_dev, viewInfo.token_id, viewInfo.token_generation,
++                                          viewInfo.token_kind, viewInfo.token_flags,
++                                          0ULL, allocBytes);
+     _diagShaderSliceAllocs.fetch_add(1ULL, std::memory_order_relaxed);
+     if (outSlab) *outSlab = chosen;
+     if (outImmOffset) *outImmOffset = immOff;
+@@ -5699,8 +5700,9 @@
+         if (chosen) {
+             // #912 P0-2: Mark CPU-written + Release barrier strictly BEFORE publishing into `_sdsDedup`
+             // so no concurrent thread can observe & submit a dedup hit before cache visibility finishes!
+-            nm_v2_resource_mark_cpu_written(_dev, chosen->_res.token_id, chosen->_res.token_generation,
+-                                            chosen->_res.token_kind, chosen->_res.token_flags);
++            nm_v2_resource_mark_cpu_written_range(_dev, chosen->_res.token_id, chosen->_res.token_generation,
++                                                  chosen->_res.token_kind, chosen->_res.token_flags,
++                                                  sliceOff, alignedBytes);
+             std::atomic_thread_fence(std::memory_order_release);
+             const uint64_t va = chosen->_res.gpu_va + sliceOff;
+             NMV2_LOCK_RAW(_smallBufLock) {
+@@ -5790,8 +5792,9 @@
+         if (closing) return NO;
+         if (chosen) {
+             // #912 P0-2: Publish to `_sdsDedup` strictly AFTER `mark_cpu_written` + Release fence!
+-            nm_v2_resource_mark_cpu_written(_dev, chosen->_res.token_id, chosen->_res.token_generation,
+-                                            chosen->_res.token_kind, chosen->_res.token_flags);
++            nm_v2_resource_mark_cpu_written_range(_dev, chosen->_res.token_id, chosen->_res.token_generation,
++                                                  chosen->_res.token_kind, chosen->_res.token_flags,
++                                                  sliceOff, alignedBytes);
+             std::atomic_thread_fence(std::memory_order_release);
+             const uint64_t va = chosen->_res.gpu_va + sliceOff;
+             NMV2_LOCK_RAW(_smallBufLock) {
+@@ -9029,20 +9032,26 @@
+     if (!_tier2TexRetireQueue.empty()) {
+         (void)nm_a740_pack_null_texture_descriptor(nullTex);
+     }
++    uint64_t texMinOff = UINT64_MAX, texMaxEnd = 0ULL;
+     while (!_tier2TexRetireQueue.empty() && _tier2TexRetireQueue.front().first <= completed) {
+         const uint32_t s = _tier2TexRetireQueue.front().second;
+         _tier2TexRetireQueue.pop_front();
+         if (_tier2TexHeap.token_id != 0 && _tier2TexHeap.cpu_ptr && s > 0u && s < 65536u) {
+-            memcpy((uint8_t *)_tier2TexHeap.cpu_ptr + (uint64_t)s * 64ULL, nullTex, 64u);
++            const uint64_t off = (uint64_t)s * 64ULL;
++            memcpy((uint8_t *)_tier2TexHeap.cpu_ptr + off, nullTex, 64u);
+             texZeroed = YES;
++            if (off < texMinOff) texMinOff = off;
++            if (off + 64ULL > texMaxEnd) texMaxEnd = off + 64ULL;
+             _tier2TexFreeSlots.push_back(s);
+         }
+     }
+-    if (texZeroed) {
+-        nm_v2_resource_mark_cpu_written(_dev, _tier2TexHeap.token_id, _tier2TexHeap.token_generation,
+-                                        _tier2TexHeap.token_kind, _tier2TexHeap.token_flags);
++    if (texZeroed && texMaxEnd > texMinOff) {
++        nm_v2_resource_mark_cpu_written_range(_dev, _tier2TexHeap.token_id, _tier2TexHeap.token_generation,
++                                              _tier2TexHeap.token_kind, _tier2TexHeap.token_flags,
++                                              texMinOff, texMaxEnd - texMinOff);
+     }
+     BOOL smpZeroed = NO;
++    uint64_t smpMinOff = UINT64_MAX, smpMaxEnd = 0ULL;
+     uint32_t nullSmp[16]{};
+     if (!_tier2SmpRetireQueue.empty()) {
+         const NmA740SamplerDescParams nullSmpParams{};
+@@ -9052,14 +9061,18 @@
+         const uint32_t s = _tier2SmpRetireQueue.front().second;
+         _tier2SmpRetireQueue.pop_front();
+         if (_tier2SmpHeap.token_id != 0 && _tier2SmpHeap.cpu_ptr && s > 0u && s < 4096u) {
+-            memcpy((uint8_t *)_tier2SmpHeap.cpu_ptr + (uint64_t)s * 64ULL, nullSmp, 64u);
++            const uint64_t off = (uint64_t)s * 64ULL;
++            memcpy((uint8_t *)_tier2SmpHeap.cpu_ptr + off, nullSmp, 64u);
+             smpZeroed = YES;
++            if (off < smpMinOff) smpMinOff = off;
++            if (off + 64ULL > smpMaxEnd) smpMaxEnd = off + 64ULL;
+             _tier2SmpFreeSlots.push_back(s);
+         }
+     }
+-    if (smpZeroed) {
+-        nm_v2_resource_mark_cpu_written(_dev, _tier2SmpHeap.token_id, _tier2SmpHeap.token_generation,
+-                                        _tier2SmpHeap.token_kind, _tier2SmpHeap.token_flags);
++    if (smpZeroed && smpMaxEnd > smpMinOff) {
++        nm_v2_resource_mark_cpu_written_range(_dev, _tier2SmpHeap.token_id, _tier2SmpHeap.token_generation,
++                                              _tier2SmpHeap.token_kind, _tier2SmpHeap.token_flags,
++                                              smpMinOff, smpMaxEnd - smpMinOff);
+     }
+ }
+ - (uint32_t)_allocTier2TexSlotWithDwords:(const uint32_t[16])dwords {
+@@ -9080,8 +9093,9 @@
+             return 0u;
+         }
+         memcpy((uint8_t *)_tier2TexHeap.cpu_ptr + (uint64_t)slot * 64ULL, dwords, 64u);
+-        nm_v2_resource_mark_cpu_written(_dev, _tier2TexHeap.token_id, _tier2TexHeap.token_generation,
+-                                        _tier2TexHeap.token_kind, _tier2TexHeap.token_flags);
++        nm_v2_resource_mark_cpu_written_range(_dev, _tier2TexHeap.token_id, _tier2TexHeap.token_generation,
++                                              _tier2TexHeap.token_kind, _tier2TexHeap.token_flags,
++                                              (uint64_t)slot * 64ULL, 64ULL);
+     }
+     return slot;
+ }
+@@ -9097,8 +9111,9 @@
+                 uint32_t nullTex[16]{};
+                 (void)nm_a740_pack_null_texture_descriptor(nullTex);
+                 memcpy((uint8_t *)_tier2TexHeap.cpu_ptr + (uint64_t)slot * 64ULL, nullTex, 64u);
+-                nm_v2_resource_mark_cpu_written(_dev, _tier2TexHeap.token_id, _tier2TexHeap.token_generation,
+-                                                _tier2TexHeap.token_kind, _tier2TexHeap.token_flags);
++                nm_v2_resource_mark_cpu_written_range(_dev, _tier2TexHeap.token_id, _tier2TexHeap.token_generation,
++                                                      _tier2TexHeap.token_kind, _tier2TexHeap.token_flags,
++                                                      (uint64_t)slot * 64ULL, 64ULL);
+                 _tier2TexFreeSlots.push_back(slot);
+             }
+         }
+@@ -9122,8 +9137,9 @@
+             return 0u;
+         }
+         memcpy((uint8_t *)_tier2SmpHeap.cpu_ptr + (uint64_t)slot * 64ULL, dwords, 64u);
+-        nm_v2_resource_mark_cpu_written(_dev, _tier2SmpHeap.token_id, _tier2SmpHeap.token_generation,
+-                                        _tier2SmpHeap.token_kind, _tier2SmpHeap.token_flags);
++        nm_v2_resource_mark_cpu_written_range(_dev, _tier2SmpHeap.token_id, _tier2SmpHeap.token_generation,
++                                              _tier2SmpHeap.token_kind, _tier2SmpHeap.token_flags,
++                                              (uint64_t)slot * 64ULL, 64ULL);
+     }
+     return slot;
+ }
+@@ -9140,8 +9156,9 @@
+                 const NmA740SamplerDescParams nullSmpParams{};
+                 (void)nm_a740_pack_sampler_descriptor(&nullSmpParams, nullSmp);
+                 memcpy((uint8_t *)_tier2SmpHeap.cpu_ptr + (uint64_t)slot * 64ULL, nullSmp, 64u);
+-                nm_v2_resource_mark_cpu_written(_dev, _tier2SmpHeap.token_id, _tier2SmpHeap.token_generation,
+-                                                _tier2SmpHeap.token_kind, _tier2SmpHeap.token_flags);
++                nm_v2_resource_mark_cpu_written_range(_dev, _tier2SmpHeap.token_id, _tier2SmpHeap.token_generation,
++                                                      _tier2SmpHeap.token_kind, _tier2SmpHeap.token_flags,
++                                                      (uint64_t)slot * 64ULL, 64ULL);
+                 _tier2SmpFreeSlots.push_back(slot);
+             }
+         }
+diff --git a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+--- a/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
++++ b/objc/NativeAdrenoMetalV2/tests/nmv2_objc_runtime_test.mm
+@@ -6141,6 +6141,24 @@
+     printf("PASS: no-copy texture usage, offsets and enclosing buffer aliases\n");
+ }
+ 
++static void test_hes_private_compression(id<MTLDevice> dev) {
++    const auto saved = nm_v2_host_test_set_chip_id(dev, NM_AIR_CHIP_ADRENO_840);
++    const MTLPixelFormat formats[] = {
++        MTLPixelFormatBGRA8Unorm, MTLPixelFormatRGBA8Unorm, MTLPixelFormatRGBA16Float
++    };
++    for (const auto fmt : formats) {
++        for (bool landscape : {false, true}) @autoreleasepool {
++            MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
++                width:(landscape ? 2304 : 1440) height:(landscape ? 1440 : 2304) mipmapped:NO];
++            d.storageMode = MTLStorageModePrivate;
++            d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
++            id<MTLTexture> rt = [dev newTextureWithDescriptor:d];
++            assert(rt && nm_v2_host_test_texture_layout(rt) == NM_LAYOUT_UBWC_4);
++        }
++    }
++    (void)nm_v2_host_test_set_chip_id(dev, saved);
++}
++
+ static void test_hes_bgra_layout(id<MTLDevice> dev) {
+     // HES uses internal compression where available. This is specifically
+     // the uncompressed fallback, so select it before the first allocation.
+@@ -6233,6 +6251,7 @@
+         NMV2_RUN_TEST(test_device_buffer_and_empty_command_buffer, dev);
+         NMV2_RUN_TEST(test_baldur_descriptor_snapshot, dev);
+         NMV2_RUN_TEST(test_hes_bgra_layout, dev);
++        NMV2_RUN_TEST(test_hes_private_compression, dev);
+         NMV2_RUN_TEST(test_hes_inline_drain, dev);
+         NMV2_RUN_TEST(test_hes_gl_submission, dev);
+         NMV2_RUN_TEST(test_base_limits_table, dev);
+diff --git a/rust/backend-xnu-adreno/src/lib.rs b/rust/backend-xnu-adreno/src/lib.rs
+--- a/rust/backend-xnu-adreno/src/lib.rs
++++ b/rust/backend-xnu-adreno/src/lib.rs
+@@ -404,22 +404,48 @@
+     }
+ }
+ 
+-/// Explicit ARM64 cache-line maintenance (64B CTR_EL0.DminLine safe stride).
++/// HES R159. Retain the mapping lease and lock for the entire walk. Keep a
++/// single trailing DSB, including on partial-line and sub-512-byte transfers.
++#[cfg(any(target_arch = "aarch64", test))]
++#[inline(always)]
++fn visit_cache_lines(addr: usize, len: usize, mut op: impl FnMut(usize)) {
++    const LINE: usize = 64;
++    if addr == 0 || len == 0 {
++        return;
++    }
++    let mut cur = addr & !(LINE - 1);
++    let end = addr.saturating_add(len);
++    while end - cur >= 8 * LINE {
++        op(cur);
++        op(cur + LINE);
++        op(cur + 2 * LINE);
++        op(cur + 3 * LINE);
++        op(cur + 4 * LINE);
++        op(cur + 5 * LINE);
++        op(cur + 6 * LINE);
++        op(cur + 7 * LINE);
++        cur += 8 * LINE;
++    }
++    while cur < end {
++        op(cur);
++        cur = cur.saturating_add(LINE);
++    }
++}
++
+ #[inline]
+-fn arm64_clean_dcache_range(ptr: *const u8, len: usize) {
++fn arm64_maintain_dcache_range<const INVALIDATE: bool>(ptr: *const u8, len: usize) {
+     #[cfg(target_arch = "aarch64")]
+     unsafe {
+         if ptr.is_null() || len == 0 {
+             return;
+         }
+-        const LINE: usize = 64;
+-        let start = (ptr as usize) & !(LINE - 1);
+-        let end = (ptr as usize).saturating_add(len);
+-        let mut cur = start;
+-        while cur < end {
+-            core::arch::asm!("dc cvac, {0}", in(reg) cur, options(nostack, preserves_flags));
+-            cur = cur.saturating_add(LINE);
+-        }
++        visit_cache_lines(ptr as usize, len, |cur| {
++            if INVALIDATE {
++                core::arch::asm!("dc civac, {0}", in(reg) cur, options(nostack, preserves_flags));
++            } else {
++                core::arch::asm!("dc cvac, {0}", in(reg) cur, options(nostack, preserves_flags));
++            }
++        });
+         core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+     }
+     #[cfg(not(target_arch = "aarch64"))]
+@@ -429,26 +455,32 @@
+ }
+ 
+ #[inline]
++fn arm64_clean_dcache_range(ptr: *const u8, len: usize) {
++    arm64_maintain_dcache_range::<false>(ptr, len);
++}
++
++#[inline]
+ fn arm64_clean_invalidate_dcache_range(ptr: *const u8, len: usize) {
+-    #[cfg(target_arch = "aarch64")]
+-    unsafe {
+-        if ptr.is_null() || len == 0 {
+-            return;
+-        }
+-        const LINE: usize = 64;
+-        let start = (ptr as usize) & !(LINE - 1);
+-        let end = (ptr as usize).saturating_add(len);
+-        let mut cur = start;
+-        while cur < end {
+-            core::arch::asm!("dc civac, {0}", in(reg) cur, options(nostack, preserves_flags));
+-            cur = cur.saturating_add(LINE);
+-        }
+-        core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+-    }
+-    #[cfg(not(target_arch = "aarch64"))]
+-    {
+-        let _ = (ptr, len);
+-    }
++    arm64_maintain_dcache_range::<true>(ptr, len);
++}
++
++#[test]
++fn hes_a840_unrolled_cache_lines() {
++    for start in [4096usize, usize::MAX - 2047] {
++        for offset in 0..64 {
++            for len in 0..=2112 {
++                let p = start + offset;
++                let mut next = p & !63;
++                visit_cache_lines(p, len, |addr| {
++                    assert_eq!(addr, next);
++                    assert!(addr < p.saturating_add(len));
++                    next = next.saturating_add(64);
++                });
++                assert!(if len == 0 { next == p & !63 } else { next >= p.saturating_add(len) });
++            }
++        }
++    }
++    visit_cache_lines(0, 64, |_| panic!("null cache walk"));
+ }
+ 
+ const PM4_RING_BYTES: usize = 4 * 1024 * 1024;
+diff --git a/rust/metal-plan/src/sync.rs b/rust/metal-plan/src/sync.rs
+--- a/rust/metal-plan/src/sync.rs
++++ b/rust/metal-plan/src/sync.rs
+@@ -136,11 +136,24 @@
+         // strictly to Phase 3 (under `d.inner` lock: `root_cleaned_cpu_gen` updates ONLY AFTER
+         // `backend.make_gpu_visible` returns `Ok(())`, and `GpuDirty` updates ONLY AFTER
+         // `backend.submit` returns `Ok(fence)`), so aborted/failed commits never corrupt state.
+-        let is_non_iosurface_host_import = needs_clean
+-            && desc.token.kind != native_metal_schema::ResourceKind::ExternalIoSurface as u16;
++        let is_host_import = desc.visibility.coherency_mode
++            == CoherencyMode::HostImportExplicitMaint as u32
++            || (desc.visibility.capability_flags & visibility_flags::EXTERNAL_SHARED) != 0;
++        use native_metal_schema::ResourceKind;
++        // Limit Clean-state elision to known driver-tracked classes. HES has
++        // no NO_CPU_MAP flag, so writable buffers and heaps stay conservative.
++        let kind = desc.token.kind;
++        let tracked = kind == ResourceKind::DescriptorPool as u16
++            || kind == ResourceKind::ShaderBinary as u16
++            || kind == ResourceKind::Texture2D as u16
++            || (desc.visibility.cpu_access_mask == 0
++                && (kind == ResourceKind::Buffer as u16 || kind == ResourceKind::Heap as u16));
++        let may_have_untracked_cpu_writes = needs_clean
++            && kind != ResourceKind::ExternalIoSurface as u16
++            && (is_host_import || !tracked);
+         let action = if needs_clean
+             && (owner == CacheOwner::CpuDirty
+-                || (is_non_iosurface_host_import
++                || (may_have_untracked_cpu_writes
+                     && owner != CacheOwner::GpuDirty
+                     && (gpu_access & (ACCESS_READ | ACCESS_EXEC)) != 0))
+         {
+@@ -1461,3 +1474,131 @@
+         self.heap_states.values().map(|s| s.written_ranges.len()).sum()
+     }
+ }
++
++#[cfg(test)]
++mod baldur_owned_cache_tests {
++    use super::*;
++    use native_metal_schema::{
++        ImageLayout, NmGpuAddress, NmResourceToken, NmVisibilityContract, PixelFormat, ResourceKind,
++    };
++
++    fn make_desc(
++        id: u64,
++        kind: ResourceKind,
++        coherency_mode: CoherencyMode,
++        cpu_access_mask: u32,
++        capability_flags: u32,
++    ) -> NmResourceDescriptor {
++        NmResourceDescriptor {
++            token: NmResourceToken {
++                id,
++                generation: 1,
++                kind: kind as u16,
++                flags: 0,
++            },
++            gpu_addr: NmGpuAddress {
++                va: 0x1000_0000 + id * 0x10000,
++                address_space_generation: 1,
++                size_bytes: 65536,
++                align_bytes: 4096,
++                flags: 0,
++            },
++            visibility: NmVisibilityContract {
++                cpu_access_mask,
++                gpu_access_mask: 3,
++                coherency_mode: coherency_mode as u32,
++                capability_flags,
++            },
++            layout: ImageLayout::Linear as u16,
++            pixel_format: PixelFormat::None as u16,
++            width: 65536,
++            height: 1,
++            stride_bytes: 65536,
++        }
++    }
++
++    #[test]
++    fn layer1_clean_read_matrix_distinguishes_five_resource_classes() {
++        let mut tracker = CacheOwnershipTracker::default();
++        let req_clean = visibility_flags::REQUIRES_CPU_CLEAN_BEFORE_GPU;
++
++        // 1) Owned Private Buffer (cpu_access_mask=0): Clean read skips clean.
++        let priv_buf_nocpu = make_desc(
++            1,
++            ResourceKind::Buffer,
++            CoherencyMode::NonCoherent,
++            0,
++            req_clean,
++        );
++        assert_eq!(tracker.prepare_for_gpu(&priv_buf_nocpu, ACCESS_READ), CacheAction::None);
++
++        // 2) Owned standalone Texture2D / ShaderBinary / DescriptorPool: Clean skips, CpuDirty cleans once.
++        for (id, kind) in [
++            (3, ResourceKind::Texture2D),
++            (4, ResourceKind::ShaderBinary),
++            (5, ResourceKind::DescriptorPool),
++        ] {
++            let d = make_desc(id, kind, CoherencyMode::NonCoherent, 3, req_clean);
++            assert_eq!(tracker.prepare_for_gpu(&d, ACCESS_READ | ACCESS_EXEC), CacheAction::None);
++            tracker.mark_cpu_written(d.token);
++            assert_eq!(
++                tracker.prepare_for_gpu(&d, ACCESS_READ | ACCESS_EXEC),
++                CacheAction::MakeGpuVisible(d.token)
++            );
++            assert_eq!(tracker.prepare_for_gpu(&d, ACCESS_READ | ACCESS_EXEC), CacheAction::None);
++        }
++
++        // 3) Owned Shared Buffer & Heap (cpu-writable): MUST clean on Clean read
++        //    in fallback non-coherent mode because Metal .contents writes are untracked.
++        for (id, kind) in [(6, ResourceKind::Buffer), (7, ResourceKind::Heap)] {
++            let d = make_desc(id, kind, CoherencyMode::NonCoherent, 3, req_clean);
++            assert_eq!(
++                tracker.prepare_for_gpu(&d, ACCESS_READ),
++                CacheAction::MakeGpuVisible(d.token)
++            );
++        }
++
++        // 4) HostImport Shared Buffer & Texture2D: MUST clean on Clean read.
++        let host_buf = make_desc(
++            8,
++            ResourceKind::Buffer,
++            CoherencyMode::HostImportExplicitMaint,
++            3,
++            req_clean | visibility_flags::EXTERNAL_SHARED,
++        );
++        assert_eq!(
++            tracker.prepare_for_gpu(&host_buf, ACCESS_READ),
++            CacheAction::MakeGpuVisible(host_buf.token)
++        );
++
++        for (id, kind, flags) in [
++            (10, ResourceKind::Texture2D, visibility_flags::EXTERNAL_SHARED),
++            (11, ResourceKind::CommandBufferIb, 0),
++            (12, ResourceKind::ExternalDmaBuf, 0),
++            (13, ResourceKind::TextureView, 0),
++        ] {
++            let d = make_desc(id, kind, CoherencyMode::NonCoherent, 3, req_clean | flags);
++            for _ in 0..2 {
++                assert_eq!(
++                    tracker.prepare_for_gpu(&d, ACCESS_READ | ACCESS_EXEC),
++                    CacheAction::MakeGpuVisible(d.token)
++                );
++            }
++        }
++
++        // 5) ExternalIoSurface: Clean read skips (tracked via explicit CPU write / seed).
++        let ios = make_desc(
++            9,
++            ResourceKind::ExternalIoSurface,
++            CoherencyMode::HostImportExplicitMaint,
++            3,
++            req_clean | visibility_flags::EXTERNAL_SHARED,
++        );
++        assert_eq!(tracker.prepare_for_gpu(&ios, ACCESS_READ), CacheAction::None);
++        tracker.mark_cpu_written(ios.token);
++        assert_eq!(
++            tracker.prepare_for_gpu(&ios, ACCESS_READ),
++            CacheAction::MakeGpuVisible(ios.token)
++        );
++    }
++}
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -535,7 +535,7 @@
+     /// R15-1: Last `root_cpu_write_gen` successfully cleaned via `backend.make_gpu_visible(root)`.
+     /// Updated strictly in Phase 3 AFTER `make_gpu_visible` returns `Ok(())`.
+     root_cleaned_cpu_gen: metal_plan::FxHashMap<u64, u32>,
+-    /// R16-1: Pending dirty byte range on a root BO for range-scoped Managed NoCopy `dc cvac`
++    /// Root-relative ranges for explicitly tracked BOs and Managed NoCopy `dc cvac`
+     /// (`None` = full BO dirty; `Some((start, end))` = union of `didModifyRange:` intervals).
+     root_dirty_byte_range: metal_plan::FxHashMap<u64, Option<(u64, u64)>>,
+     /// R15-1: Reusable Phase 3 set of verified Managed NoCopy root IDs for O(1) lookup.
+@@ -2699,6 +2699,7 @@
+     if layout == ImageLayout::Ubwc4 as u16 {
+         // Backend initialized the 0xFF uncompressed UBWC flag plane via CPU view; mark dirty
+         // so non-coherent backends clean it before first GPU access.
++        g.root_dirty_byte_range.insert(desc.token.id, None);
+         g.cache.mark_cpu_written(desc.token);
+         g.telemetry.ubwc_alloc_count = g.telemetry.ubwc_alloc_count.saturating_add(1);
+     } else if layout == ImageLayout::Tiled6_3 as u16 {
+@@ -3455,6 +3456,7 @@
+                             & native_metal_schema::visibility_flags::REQUIRES_CPU_CLEAN_BEFORE_GPU)
+                             != 0;
+                     if needs_clean {
++                        g.root_dirty_byte_range.insert(root_tok.id, None);
+                         g.cache.mark_cpu_written(sub_tok);
+                         if root_tok != sub_tok {
+                             g.cache.mark_cpu_written(root_tok);
+@@ -4485,6 +4487,7 @@
+             g.last_error = format!("reset_ubwc_flag_plane(tok={}) failed: {:?}", root_tok.id, e);
+             return NM_V2_ERR_BACKEND;
+         }
++        g.root_dirty_byte_range.insert(root_tok.id, None);
+         g.cache.mark_cpu_written(tok);
+         if root_tok != tok {
+             g.cache.mark_cpu_written(root_tok);
+@@ -11172,8 +11175,11 @@
+         clean_roots.clear();
+         let has_views = !g.view_to_root.is_empty();
+         let has_managed = !g.managed_roots_phase3.is_empty();
+-        let mut extra_clean_calls = 0u64;
+-        let mut extra_clean_bytes = 0u64;
++        fn is_explicit_write_kind(kind: u16) -> bool {
++            kind == ResourceKind::DescriptorPool as u16
++                || kind == ResourceKind::ShaderBinary as u16
++                || kind == ResourceKind::Texture2D as u16
++        }
+         if !scratch_guard.deferred_cache_prep.is_empty() {
+             for (desc, access) in scratch_guard.deferred_cache_prep.drain(..) {
+                 let is_managed_nocopy = if !has_managed {
+@@ -11201,8 +11207,6 @@
+                 let act = g.cache.prepare_for_gpu_with_managed(&desc, access, is_managed_nocopy);
+                 match act {
+                     CacheAction::MakeGpuVisible(_) => {
+-                        extra_clean_calls = extra_clean_calls.saturating_add(1);
+-                        extra_clean_bytes = extra_clean_bytes.saturating_add(desc.gpu_addr.size_bytes);
+                         frozen.required_cache_actions.push(act);
+                     }
+                     CacheAction::MakeCpuVisible(_) => {
+@@ -11231,7 +11235,10 @@
+         });
+         let has_imported_views = !g.imported_view_ids.is_empty() && frozen.leases.may_have_imported();
+         let owned_coherent = g.backend.owned_is_coherent();
+-        if has_managed || has_views {
++        // A locked prepare can advance the tracker before PM4 encoding fails.
++        // A pending write is authoritative until the backend clean succeeds.
++        let pending_owned = !owned_coherent && !g.root_dirty_byte_range.is_empty();
++        if has_managed || has_views || pending_owned {
+             if fast_phase3 && !has_managed && owned_coherent {
+                 if used_unlocked && !has_imported_views {
+                     // v411: Phase 1 already captured `written_view_roots` while scanning `registry`;
+@@ -11272,10 +11279,6 @@
+                                     Some(CacheAction::MakeGpuVisible(r)) => {
+                                         if !clean_roots.iter().any(|(x, _)| x.id == r.id) {
+                                             clean_roots.push((r, None));
+-                                            extra_clean_calls = extra_clean_calls.saturating_add(1);
+-                                            extra_clean_bytes = extra_clean_bytes.saturating_add(
+-                                                root_desc.map_or(0, |d| d.gpu_addr.size_bytes),
+-                                            );
+                                         }
+                                     }
+                                     None if (access & metal_plan::ACCESS_WRITE) != 0 => {
+@@ -11294,10 +11297,17 @@
+                     } else {
+                         None
+                     };
++                    let root_tok = mapped_root.unwrap_or(tok);
++                    if pending_owned && is_explicit_write_kind(root_tok.kind)
++                        && g.root_dirty_byte_range.contains_key(&root_tok.id)
++                        && !g.backend.is_imported_id(root_tok.id)
++                        && !clean_roots.iter().any(|(r, _)| r.id == root_tok.id)
++                    {
++                        clean_roots.push((root_tok, None));
++                    }
+                     if mapped_root.is_none() && !has_managed {
+                         continue;
+                     }
+-                    let root_tok = mapped_root.unwrap_or(tok);
+                     let is_managed_nocopy = has_managed && g.managed_roots_phase3.contains(&root_tok.id);
+                     if is_managed_nocopy {
+                         let root_desc = g.registry.get_live(root_tok).ok().map(|m| m.descriptor);
+@@ -11326,10 +11336,6 @@
+                             Some(CacheAction::MakeGpuVisible(r)) => {
+                                 if !clean_roots.iter().any(|(x, _)| x.id == r.id) {
+                                     clean_roots.push((r, None));
+-                                    extra_clean_calls = extra_clean_calls.saturating_add(1);
+-                                    extra_clean_bytes = extra_clean_bytes.saturating_add(
+-                                        root_desc.map_or(0, |d| d.gpu_addr.size_bytes),
+-                                    );
+                                 }
+                             }
+                             None if (access & metal_plan::ACCESS_WRITE) != 0 => {
+@@ -11407,24 +11413,22 @@
+             );
+         }
+         let prof_clean_cnt = clean_roots.len();
+-        let mut prof_clean_bytes = 0u64;
++        // Report actual root bytes, once per successful backend operation even
++        // when several views were leased or the submit later failed.
++        let clean_start = (g.backend.cpu_clean_count, g.backend.cpu_clean_bytes);
+         let mut clean_err: Option<(NmResourceToken, _)> = None;
+         for &(root_tok, managed_info) in &clean_roots {
+-            let (clean_res, cleaned_bytes) = if let Some((_, sz_bytes)) = managed_info {
+-                match g.root_dirty_byte_range.get(&root_tok.id).copied() {
+-                    Some(Some((s, e))) if e > s => (
+-                        g.backend.make_gpu_visible_range(root_tok, s, e - s),
+-                        e - s,
+-                    ),
+-                    _ => (g.backend.make_gpu_visible(root_tok), sz_bytes),
+-                }
+-            } else {
+-                let sz = if prof_ts_va != 0 {
+-                    g.registry.get_live(root_tok).ok().map_or(0, |m| m.descriptor.gpu_addr.size_bytes)
+-                } else { 0 };
+-                (g.backend.make_gpu_visible(root_tok), sz)
++            // An ordinary import or CPU-writable buffer can change without
++            // notification. Only ranged writes with explicit tracking qualify.
++            let tracked = managed_info.is_some()
++                || (is_explicit_write_kind(root_tok.kind) && !g.backend.is_imported_id(root_tok.id));
++            let range = if tracked {
++                g.root_dirty_byte_range.get(&root_tok.id).copied().flatten()
++            } else { None };
++            let clean_res = match range {
++                Some((s, e)) if e > s => g.backend.make_gpu_visible_range(root_tok, s, e - s),
++                _ => g.backend.make_gpu_visible(root_tok),
+             };
+-            prof_clean_bytes = prof_clean_bytes.saturating_add(cleaned_bytes);
+             if let Err(e) = clean_res {
+                 clean_err = Some((root_tok, e));
+                 break;
+@@ -11432,10 +11436,12 @@
+             g.root_dirty_byte_range.remove(&root_tok.id);
+             if let Some((cur_gen, _)) = managed_info {
+                 g.root_cleaned_cpu_gen.insert(root_tok.id, cur_gen);
+-                g.telemetry.cache_clean_calls = g.telemetry.cache_clean_calls.saturating_add(1);
+-                g.telemetry.cache_clean_bytes = g.telemetry.cache_clean_bytes.saturating_add(cleaned_bytes);
+-            }
+-        }
++            }
++        }
++        let calls = g.backend.cpu_clean_count.saturating_sub(clean_start.0);
++        let prof_clean_bytes = g.backend.cpu_clean_bytes.saturating_sub(clean_start.1);
++        g.telemetry.cache_clean_calls = g.telemetry.cache_clean_calls.saturating_add(calls);
++        g.telemetry.cache_clean_bytes = g.telemetry.cache_clean_bytes.saturating_add(prof_clean_bytes);
+         if clean_roots.capacity() <= 1024 {
+             clean_roots.clear();
+             g.clean_roots_scratch = clean_roots;
+@@ -11455,14 +11461,6 @@
+         if dump_commit {
+             eprintln!("[NM-V2-RUST] COMMIT-STEP2 make_gpu_visible done");
+         }
+-        g.telemetry.cache_clean_calls = g
+-            .telemetry
+-            .cache_clean_calls
+-            .saturating_add(extra_clean_calls);
+-        g.telemetry.cache_clean_bytes = g
+-            .telemetry
+-            .cache_clean_bytes
+-            .saturating_add(extra_clean_bytes);
+ 
+         // P0 Fix / R15-3 / R16-4 + Item 5: Pre-validate inflight slot capacity and resource/ancestor
+         // lease liveness IN PLACE on `frozen.leases` reusing `lease_ancestors_scratch` (zero heap
+@@ -11972,14 +11970,6 @@
+             .telemetry
+             .ubwc_pass_count
+             .saturating_add(frozen.telemetry.ubwc_pass_count);
+-        g.telemetry.cache_clean_calls = g
+-            .telemetry
+-            .cache_clean_calls
+-            .saturating_add(frozen.telemetry.cache_clean_calls);
+-        g.telemetry.cache_clean_bytes = g
+-            .telemetry
+-            .cache_clean_bytes
+-            .saturating_add(frozen.telemetry.cache_clean_bytes);
+         #[cfg(any(test, feature = "host-mock"))]
+         {
+             g.last_frozen_batch_bytes.clear();
+@@ -12823,6 +12813,153 @@
+     use super::*;
+ 
+     #[test]
++    fn hes_a840_dirty_texture_and_untracked_buffer() {
++        let mut mock = backend_xnu_adreno::transport::MockXnuTransport::default();
++        mock.params_flags &= !backend_xnu_adreno::abi::params_flags::OWNED_COHERENT;
++        let dev = device_create_with_backend(XnuAdrenoBackend::new(mock, 1).unwrap());
++        let fmt = PixelFormat::Bgra8Unorm as u16;
++        let layout = metal_plan::compute_ubwc4_layout(256, 256, fmt, 1, 1, 1).unwrap();
++        let mut src = NmV2ResourceInfo::default();
++        let mut dst = NmV2ResourceInfo::default();
++        assert_eq!(nm_v2_resource_alloc_with_layout(dev, ResourceKind::Texture2D as u16,
++            layout.total_bo_bytes, 4096, fmt, ImageLayout::Ubwc4 as u16, 256, 256,
++            layout.pixel_pitch, 0, &mut src), NM_V2_OK);
++        assert_eq!(nm_v2_resource_alloc(dev, ResourceKind::Texture2D as u16, 256 * 1024,
++            4096, fmt, 256, 256, 1024, 0, &mut dst), NM_V2_OK);
++        let mark = |t: NmV2ResourceInfo, off| {
++            assert_eq!(unsafe { nm_v2_resource_mark_cpu_written_range(dev, t.token_id,
++                t.token_generation, t.token_kind, t.token_flags, off, 64) }, NM_V2_OK);
++        };
++        let bytes = || unsafe { &*dev }.inner.lock().unwrap().backend.cpu_clean_bytes;
++        let submit = |a: NmV2ResourceInfo, b: NmV2ResourceInfo| {
++            let start = bytes();
++            let mut batch = core::ptr::null_mut();
++            assert_eq!(nm_v2_batch_create(dev, &mut batch), NM_V2_OK);
++            if a.token_kind == ResourceKind::Buffer as u16 {
++                assert_eq!(nm_v2_batch_blit_copy_buffer(batch, a.token_id, a.token_generation,
++                    a.token_kind, a.token_flags, 0, b.token_id, b.token_generation, b.token_kind,
++                    b.token_flags, 0, 4096), NM_V2_OK);
++            } else {
++                assert_eq!(nm_v2_batch_blit_copy_texture(batch, a.token_id, a.token_generation,
++                    a.token_kind, a.token_flags, b.token_id, b.token_generation,
++                    b.token_kind, b.token_flags, 256, 256), NM_V2_OK);
++            }
++            let mut fence = 0;
++            assert_eq!(nm_v2_batch_commit(dev, batch, &mut fence), NM_V2_OK);
++            assert_eq!(nm_v2_wait_fence(dev, fence, 1_000_000_000), NM_V2_OK);
++            nm_v2_batch_destroy(batch);
++            bytes() - start
++        };
++        // Initial flag-plane setup must survive a later, narrower pixel write.
++        mark(src, layout.flag_total_bytes as u64);
++        assert_eq!(submit(src, dst), src.size_bytes);
++        assert_eq!(submit(src, dst), 0);
++        mark(src, layout.flag_total_bytes as u64);
++        assert_eq!(submit(src, dst), 64);
++        assert_eq!(nm_v2_resource_reset_ubwc_flags(dev, src.token_id, src.token_generation,
++            src.token_kind, src.token_flags, 256, 256, fmt, 1, layout.pixel_pitch), NM_V2_OK);
++        mark(src, layout.flag_total_bytes as u64);
++        assert_eq!(submit(src, dst), src.size_bytes);
++        let buffer = || {
++            let mut t = NmV2ResourceInfo::default();
++            assert_eq!(nm_v2_resource_alloc(dev, ResourceKind::Buffer as u16, 8192, 4096,
++                0, 8192, 1, 8192, 0, &mut t), NM_V2_OK);
++            t
++        };
++        let (a, b) = (buffer(), buffer());
++        mark(a, 256);
++        assert_eq!(submit(a, b), 8192);
++        assert_eq!(submit(a, b), 8192);
++        nm_v2_device_destroy(dev);
++    }
++
++    #[test]
++    fn hes_a840_dirty_descriptor_and_shader_ranges() {
++        use core::ptr::{null, null_mut};
++        let mut mock = backend_xnu_adreno::transport::MockXnuTransport::default();
++        mock.params_flags &= !backend_xnu_adreno::abi::params_flags::OWNED_COHERENT;
++        let dev = device_create_with_backend(XnuAdrenoBackend::new(mock, 1).unwrap());
++        let allocate = |kind: ResourceKind, bytes: u32| {
++            let mut r = NmV2ResourceInfo::default();
++            assert_eq!(nm_v2_resource_alloc(dev, kind as u16, bytes as u64, 4096,
++                0, bytes, 1, bytes, 0, &mut r), NM_V2_OK);
++            r
++        };
++        let shader = allocate(ResourceKind::ShaderBinary, 4096);
++        let pool = allocate(ResourceKind::DescriptorPool, 4 << 20);
++        let bytes = || {
++            let g = unsafe { &*dev }.inner.lock().unwrap();
++            assert_eq!(g.telemetry.cache_clean_bytes, g.backend.cpu_clean_bytes);
++            g.backend.cpu_clean_bytes
++        };
++        let submit = || {
++            let start = bytes();
++            let mut b = null_mut();
++            assert_eq!(nm_v2_batch_create(dev, &mut b), NM_V2_OK);
++            assert_eq!(nm_v2_batch_bind_compute_pipeline(b, shader.token_id,
++                shader.token_generation, shader.token_kind, shader.token_flags,
++                0, 8, 1, 1, 0), NM_V2_OK);
++            assert_eq!(nm_v2_batch_set_compute_bindless(b, 0, pool.token_id,
++                pool.token_generation, pool.token_kind, pool.token_flags), NM_V2_OK);
++            assert_eq!(nm_v2_batch_dispatch_compute(b, 1, 1, 1, 64, 1, 1, null(),
++                null(), null(), null(), null(), 0, null(), 0), NM_V2_OK);
++            let mut fence = 0;
++            assert_eq!(nm_v2_batch_commit(dev, b, &mut fence), NM_V2_OK);
++            assert_eq!(nm_v2_wait_fence(dev, fence, 1_000_000_000), NM_V2_OK);
++            nm_v2_batch_destroy(b);
++            bytes() - start
++        };
++        let mark = |r: NmV2ResourceInfo, start: u64, len: u64| {
++            assert_eq!(unsafe { nm_v2_resource_mark_cpu_written_range(dev, r.token_id,
++                r.token_generation, r.token_kind, r.token_flags, start, len) }, NM_V2_OK);
++        };
++        for r in [shader, pool] {
++            assert_eq!(nm_v2_resource_mark_cpu_written(dev, r.token_id, r.token_generation,
++                r.token_kind, r.token_flags), NM_V2_OK);
++        }
++        mark(pool, 1024, 64);
++        assert_eq!(submit(), (4 << 20) + 4096);
++        assert_eq!(submit(), 0);
++        mark(pool, 1024, 64);
++        assert_eq!(submit(), 64);
++        mark(shader, 512, 128);
++        mark(pool, 1152, 64);
++        mark(pool, 1024, 64);
++        assert_eq!(submit(), 128 + 192);
++        mark(pool, (4 << 20) - 32, 64);
++        assert_eq!(submit(), 4 << 20);
++        mark(pool, u64::MAX - 32, 64);
++        assert_eq!(submit(), 4 << 20);
++        let mut view = NmV2ResourceInfo::default();
++        assert_eq!(nm_v2_resource_create_view(dev, shader.token_id, shader.token_generation,
++            shader.token_kind, shader.token_flags, ResourceKind::ShaderBinary as u16, 512, 512,
++            0, 512, 1, 512, &mut view), NM_V2_OK);
++        mark(view, 64, 128);
++        mark(shader, 768, 64);
++        assert_eq!(submit(), 256);
++        mark(view, 480, 64);
++        assert_eq!(submit(), 4096);
++        // Simulate a locked preparation abandoned before a backend clean.
++        mark(pool, 128, 64);
++        {
++            let d = unsafe { &*dev };
++            let mut g = d.inner.lock().unwrap();
++            d.drain_pending_cpu_writes(&mut g);
++            let token = token_from_raw(pool.token_id, pool.token_generation,
++                pool.token_kind, pool.token_flags);
++            let desc = g.registry.get_live(token).unwrap().descriptor;
++            assert!(matches!(g.cache.prepare_for_gpu(&desc, metal_plan::ACCESS_READ),
++                CacheAction::MakeGpuVisible(_)));
++        }
++        assert_eq!(submit(), 64);
++        mark(pool, 0, 0);
++        assert_eq!(submit(), 0);
++        // Only resource maintenance contributes here. PM4 uploads have a separate cost.
++        assert_eq!(unsafe { &*dev }.inner.lock().unwrap().telemetry.cache_clean_calls, 10);
++        nm_v2_device_destroy(dev);
++    }
++
++    #[test]
+     fn hes_a840_aperture_and_gmem_switch() {
+         use native_metal_schema::{batch_flags, ADRENO840_CHIP_ID as chip,
+             ADRENO840_GMEM_BASE as base, ADRENO840_GMEM_BYTES as size};

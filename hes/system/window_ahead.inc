@@ -34,6 +34,15 @@
         if(backgroundDebt_>=512)width=capacity_;
         else if(backgroundDebt_>=256)width/=2;
         unsigned ceiling=hesAheadCeiling();
+#ifdef HES_STAGE_TOUCH
+        // A background callback has its own I/O cost. When less than half
+        // the last reads were useful, let the inline cache handle short
+        // runs. Longer streams can still repay the debt on this volume.
+        if(ceiling<=128 && runPages_<(ceiling<=capacity_?128u:64u) &&
+           (ceiling<=capacity_ || backgroundDebt_>=256)){
+            IOLockUnlock(cacheLock_);return;
+        }
+#endif
         if(width>ceiling)width=ceiling;
         readEnd_=nextRead_;
         target_=readEnd_+(width<left?width:left);

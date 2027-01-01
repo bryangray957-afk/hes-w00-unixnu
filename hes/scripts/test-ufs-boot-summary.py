@@ -30,6 +30,30 @@ with tempfile.TemporaryDirectory() as d:
     assert 'MiB/s' not in next(summarize(path))
 print('Physical and requested page rates, counter reset OK')
 with tempfile.TemporaryDirectory() as d:
+    path=Path(d)/'s1'
+    def sample_s1(t,entry=1,ok=True):
+        return row(t,entry,[dict(tick=t,map_calls=t,release_calls=100,lock_wait_ms=5611823,
+                                 update_us=42,publish_us=10,sync_us=150,validate_us=265)],ok)
+    path.write_text('\n'.join(map(json.dumps,[sample_s1(1),sample_s1(2,ok=False)])))
+    assert ('map_calls=1 release_calls=100 lock_wait_ms=5611823 update_us=42 publish_us=10 '
+            'sync_us=150 validate_us=265') in next(summarize(path))
+    assert 's1_wait_us_per_call=55562603.96 s1_work_us_per_call=4.62' in next(summarize(path))
+    for data in (dict(map_calls=1),dict(map_calls=0,release_calls=0),dict(map_calls=-1,release_calls=4)):
+        record=dict(tick=1,lock_wait_ms=2,update_us=2,publish_us=3,sync_us=5,validate_us=8,**data)
+        path.write_text(json.dumps(row(1,1,[record])))
+        assert 's1_wait_us_per_call' not in next(summarize(path))
+    path.write_text('\n'.join(map(json.dumps,[sample_s1(1),row(2,2,[dict(tick=2)])])))
+    assert 'map_calls' not in next(summarize(path))
+print('S1 milliseconds, disjoint stage times and re-enumeration OK')
+with tempfile.TemporaryDirectory() as d:
+    path=Path(d)/'cq'
+    p=dict(tick=1,cq_mode=1,cq_hz=19200000,cq_timed=32,cq_requested_us=116,
+           cq_elapsed_us=1601,cq_ge44=32,cq_fallbacks=0)
+    path.write_text(json.dumps(row(1,1,[p])))
+    assert 'cq_mean_us=50.03' in next(summarize(path))
+    path.write_text(json.dumps(row(1,1,[dict(p,cq_timed=0)])))
+    assert 'cq_mean_us' not in next(summarize(path))
+with tempfile.TemporaryDirectory() as d:
     path=Path(d)/'samples'
     sample=dict(tick=10,ufs_ticks=100,ufs_commands=1,counter_hz=1000,
                 tx_gear=5,rx_gear=5,tx_lanes=2,rx_lanes=2,surface_transferred=True)
@@ -70,6 +94,24 @@ with tempfile.TemporaryDirectory() as d:
     line=report(io(1,10,1),io(2,50,2,entry=2),io(3,80,5,entry=2,surface=True))
     assert 'ws_to_surface_s=1.00' in line and 'ws_commands=3 ' in line
 print('WindowServer to first surface, gaps, reset, threshold and USB isolation OK')
+with tempfile.TemporaryDirectory() as d:
+    path=Path(d)/'sampled'
+    def packet(t,peak,ws=34,err=0,entry=1,ok=True):
+        return row(t,entry,[dict(tick=t,perf_version=0x40000,perf_error=err,
+                                peak_deci_c=peak,ws_ok=ws,ws_error=0)],ok)
+    samples=[packet(1,841,33),packet(3,800),packet(8,510),packet(11,-1000),
+             packet(14,2048),packet(16,999,err=1)]
+    def end(*extra):
+        path.write_text('\n'.join(map(json.dumps,samples+list(extra))))
+        return list(summarize(path))[-1]
+    assert 'tsens_samples=3 tsens_max_deci_c=841 tsens_max_s=0.00' in end()
+    assert 'ws_ok=34 ws_error=0 ws_unchanged_s=13.00' in end()
+    assert 'ws_unchanged_s=0.00' in end(packet(28,515))
+    assert 'ws_unchanged_s=13.00 ws_last_s=15.00' in end(packet(18,900,ok=False))
+    assert 'ws_unchanged_s=0.00' in end(packet(18,900,ok=False),packet(20,515))
+    assert 'tsens_samples=1 tsens_max_deci_c=510' in end(packet(18,510,entry=2))
+    assert 'ws_unchanged_s=0.00' in end(packet(18,510,entry=2))
+print('Per-USB TSENS maximum, invalid temperatures and unchanged submit counters OK')
 only_entry=runpy.run_path(str(Path(__file__).with_name('ufs-boot-summary.py')))['only_entry']
 with tempfile.TemporaryDirectory() as d:
     one,two=(Path(d)/name for name in ('head','tail'))
@@ -88,3 +130,17 @@ with tempfile.TemporaryDirectory() as d:
     assert list(only_entry([one,two],2,6))[-1].startswith('last 6.0s')
     assert list(only_entry([one,two],2,9))==[a,b,c]
 print('Silent boot, split read-only captures and USB-relative milestones OK')
+with tempfile.TemporaryDirectory() as d:
+    path=Path(d)/'busy'
+    fb=dict(seq=36,tick=1,touch_events=0x700f)
+    eb=dict(seq=96,tick=2,gui_bits=3)
+    samples=[seen(1,1),row(2,1,[fb,dict(eb,seq=97)]),
+             row(3,1,[eb]),row(4,1,[dict(fb,seq=164,tick=3,goodix_stage=3)],False),
+             row(5,1,[dict(fb,seq=292,tick=4,goodix_stage=3)]),
+             row(6,1,[dict(tick=5,exec_seen=['Finder','Dock'],gpu_submitted=True)])]
+    path.write_text('\n'.join(map(json.dumps,samples)))
+    assert next(only_entry([path],1)).startswith('gpu_submitted+Finder+Dock 5.0s')
+    assert [' '.join(s.split()[:2]) for s in only_entry([path],1,gui_flags=True)]==[
+        'WindowServer+loginwindow 2.0s','surface_transferred+swap_retired+Finder+Dock 4.0s',
+        'gpu_submitted 5.0s','last 5.0s']
+print('Opt-in EB/FB v1 milestones, missing DA, legacy and misplaced packets OK')

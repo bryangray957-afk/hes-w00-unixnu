@@ -1,0 +1,47 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -416,6 +416,8 @@
+ 
+ /* XNU uptime, independent of USB queue depth. No argv, document or file path. */
+ uint64_t hes_foreground_exec_tick;
++/* System service selection, daemon execs, BlueTool execs. No identifiers. */
++unsigned hes_bt_services[3];
+ static int hes_settings_pid, hes_safari_pid;
+ extern unsigned hes_health_image(const char *);
+ extern void hes_health_event(unsigned, unsigned, unsigned, unsigned);
+@@ -462,6 +464,11 @@
+ hes_desktop_exec(const char *name, int pid, thread_t initial)
+ {
+ 	unsigned image = hes_health_image(name);
++	if (name[0] == 'b' && !strcmp(name, "bluetoothd")) {
++		__atomic_add_fetch(&hes_bt_services[1], 1u, __ATOMIC_RELAXED);
++	} else if (name[0] == 'B' && !strcmp(name, "BlueTool")) {
++		__atomic_add_fetch(&hes_bt_services[2], 1u, __ATOMIC_RELAXED);
++	}
+ 	if (initial) {
+ 		extern uint64_t hes_click_tid[6];
+ 		static const char * const roles[] = {
+@@ -10007,6 +10014,15 @@
+ static void
+ native_owner_macos_addon_sbin(proc_t p, user_addr_t scratch)
+ {
++#if defined(HES_M6_SYSTEM_BT) && HES_M6_SYSTEM_BT
++	/* On the pinned HES M6 seed these two directories contain only the old
++	 * Bluetooth replacement. Leave /usr/sbin and /usr/lib on the OS volume.
++	 * The GPU bundle and APFS data mounts are independent. */
++	(void)p;
++	(void)scratch;
++	native_owner_addon_sbin_status = 0;
++	__atomic_store_n(&hes_bt_services[0], 1u, __ATOMIC_RELEASE);
++#else
+ 	static const char *const binds[][2] = {{"/private/var/ngpu/lib", "/usr/lib"}, {"/private/var/ngpu/sbin", "/usr/sbin"}};
+ 	int status = 0;
+ 	for (size_t i = 0; i < sizeof(binds) / sizeof(binds[0]); ++i) {
+@@ -10024,6 +10040,7 @@
+ 		if (error && !status) status = error;
+ 	}
+ 	native_owner_addon_sbin_status = status;
++#endif
+ }
+ 
+ /*

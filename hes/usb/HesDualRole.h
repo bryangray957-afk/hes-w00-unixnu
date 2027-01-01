@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#pragma once
+#include "HesRoleCore.h"
+#include "HesHostPages.h"
+#include "../dp/HesAltMode.h"
+extern "C" {
+unsigned hes_dp_state(unsigned);
+bool hes_dp_link_update(unsigned,unsigned,bool);
+bool hes_dp_link_end();
+int hes_host_ready(bool);
+bool hes_host_start(volatile uint32_t *,unsigned);
+void hes_host_observe(volatile uint32_t *,unsigned *);
+bool hes_host_stop();
+int hes_usb_repeater(bool);
+int hes_usb_dpdm(bool);
+extern int hesUsbVmShift __asm__("_page_shift");
+extern uint64_t hesUsbFirst __asm__("_first_avail_phys");
+extern uint64_t hesUsbBase __asm__("_vm_first_phys");
+extern uint64_t hesUsbEnd __asm__("_vm_last_phys");
+int hesUsbManaged(unsigned) __asm__("_pmap_valid_page");
+}
+namespace hesusb {
+struct HostMemory : hesufs::XnuPages {
+    static void clean(uint64_t *table,size_t n){
+        for(uintptr_t p=uintptr_t(table),end=p+n;p<end;p+=64)
+            __asm__ volatile("dc cvac,%0"::"r"(p):"memory");
+        __asm__ volatile("dsb sy":::"memory");
+    }
+};
+inline void logRole(unsigned step,unsigned reason=0,unsigned extra=0){
+    char line[96];
+    snprintf(line,sizeof line,"MARK DAILY USBROLE %u %u %u %u",step,hes_typec_state(),reason,extra);
+    hes_record(line);
+}
+template<class Memory> struct PortManager {
+    using Device=EarlyUsb243<hesufs::XnuPages>;
+    using Gate=hesufs::Usb152;
+    using Page=volatile uint32_t *;
+    inline static HostPages<Memory> pages{};
+    RoleCore core;
+    Page gr,attr,cb;
+    Gate::Handoff handoff;
+    bool superAllowed,hostAllowed;
+    bool initialized=false,usb2=false;
+    unsigned epoch=0;
+    uintptr_t owner() const {return uintptr_t(&pages);}
+    uint64_t epochValue=0;
+    bool held(uintptr_t who,uint64_t generation,unsigned slot,unsigned sid,unsigned bank,unsigned asid){
+        auto &r=Device::registry;
+        return who==owner() && generation==epochValue && generation &&
+            slot==3 && sid==0x40 && bank==3 && asid==3 && pages.published &&
+            r.instance==uintptr_t(&r) && r.usb.provider==r.instance && r.usb.sid==0x40 &&
+            r.usbBank==3 && !r.freePages[3] && r.gr0==gr && r.gr1==attr &&
+            r.exclusive && r.coherent && !r.usbQuarantined && !r.owner &&
+            r.ufs.active!=who && r.ufs.defaultDomain!=who && Device::state==2;
+    }
+    // UsbBank243 takes its own stable cookie when constructed.
+    struct Lease {
+        PortManager &port;
+        uintptr_t owner() const {return port.owner();}
+        uint64_t epoch() const {return port.epochValue;}
+        bool held(uintptr_t id,uint64_t gen,unsigned s,unsigned sid,unsigned bank,unsigned asid){
+            return port.held(id,gen,s,sid,bank,asid);
+        }
+        bool halted(){return port.core.halted();}
+        bool halt(){return port.core.halt();}
+        bool waitUs(unsigned n){IODelay(n);return true;}
+    };
+    bool unplugged() const {
+        return !jointCb && !Device::buffers[0] && !Device::buffers[1] &&
+            !Device::registry.usbQuarantined && !Device::registry.freePages[3] &&
+            Device::registry.usbBank==~0u && !Device::registry.exclusive &&
+            __atomic_load_n(&Device::state,__ATOMIC_ACQUIRE)==2 && core.halted();
+    }
+    bool clean(){
+        if(!unplugged())return false;
+        JointTransition guard;
+        return diskIO.held() && !jointCb && cb[0]==0xe0 && cb[22]==0x400 &&
+            !cb[8] && !cb[9] && !cb[10] && !cb[11];
+    }
+    bool tune(bool allowSS){
+        const bool requested=allowSS && superAllowed;
+        bool ok=core.link.selectSpeed(core.b,requested);
+        logRole(ok?1:2,core.link.error,(core.link.detail<<2)|(unsigned(core.link.reverse)<<1)|core.b.ss);
+        return ok;
+    }
+    unsigned addressFault=0;
+    bool clearAddress(){
+        auto &b=core.b;
+        auto &d=b.d;
+        addressFault=0x1001;
+        if(core.hostMode || !core.halted() || !b.powered() || !b.refsOn())return false;
+        addressFault=0x1002;
+        if((d[523]&0x400) || (d[527]&0x400) || (d[128]>>31) || (d[176]>>31))
+            return false;
+        // A late PHY suspend request may survive RUN_STOP or CSFTRST.
+        // Only the halted UDC can release it, with all four endpoints
+        // inactive and the old event ring already gone.
+        addressFault=0x1003;
+        if(b.parked && (!core.link.set(b,d+128,0x140,0) ||
+                        !core.link.set(b,d+176,0x08020000,0)))return false;
+        addressFault=0x1004;
+        if(!core.halted() || !b.releaseReady())return false;
+        addressFault=0x1005;
+        const unsigned cfg=d[448];
+        if(cfg==~0u)return false;
+        if(cfg&0x3f8u){d[448]=cfg&~0x3f8u;b.sync();}
+        if(!b.postResetIdle(46)){
+            addressFault=0x2000|(b.fault&4095);
+            return false;
+        }
+        addressFault=0;
+        return true;
+    }
+    unsigned parkPort(){
+        // The controller can be clean while the last CC indication is
+        // still active. Withdraw VBUS before releasing the combo lanes.
+        if(!clean() || !core.b.deviceSession(false))return 0xe60b1000;
+        if(!clearAddress())return 0xe60b0000|addressFault;
+        // clearAddress has checked a parked HS-only port already. There
+        // is no SS lease to return or receiver to qualify in that case.
+        if(!core.b.ss)return 0;
+        if(!tune(false)){
+            if(core.link.error==Qmp::Handoff && core.link.detail==14 && core.b.fault)
+                return 0xe60b2000|(core.b.fault&4095);
+            return 0xe60b3000|((core.link.error&15)<<8)|(core.link.detail&255);
+        }
+        return 0;
+    }
+    bool quarantine(unsigned reason){
+        Device::registry.usbQuarantined=true;
+        __atomic_store_n(&Device::state,3u,__ATOMIC_RELEASE);
+        logRole(9,reason,core.failure);
+        return false;
+    }
+    bool finishSignals(){
+        // Restore both independent paths, even if the first failed.
+        int mux=hes_usb_dpdm(false);
+        int rep=hes_usb_repeater(false);
+        if(mux || rep)logRole(13,unsigned(-mux),unsigned(-rep));
+        return !mux && !rep;
+    }
+    // Resolve the stock family before allocating any DMA pages or
+    // changing a PHY. If the cable arrives at boot, driver matching and
+    // the kext loader can lag UCSI. Retry only "not loaded yet". A class
+    // mismatch, a real controller or an interrupted attach is terminal.
+    bool waitHost(unsigned expected,unsigned &watch){
+        watch=0;
+        for(unsigned i=0;i<=320 && hes_typec_state()==expected;++i){
+            const bool ask=i==0 || i==20 || i==100 || i==240;
+            const int ready=hes_host_ready(ask);
+            if(ready!=0)return ready>0 && hes_typec_state()==expected;
+            // A display-only fallback should not wait for late desktop
+            // services. Give a dock two seconds after HPD at most.
+            if(i==320)break;
+            if(i>=20 && hesdp::Alt::connected(hes_dp_state(expected))){
+                watch=i;
+                break;
+            }
+            IOSleep(100);
+        }
+        return false;
+    }
+    bool runHost(unsigned expected){
+        auto &r=Device::registry;
+        if(!clean() || !clearAddress())return quarantine(1);
+        if(!core.host || hes_host_ready(false)!=1){logRole(3);return true;}
+        if(hes_typec_state()!=expected)return true;
+        const unsigned shift=unsigned(hesUsbVmShift);
+        const uint64_t low=hesUsbFirst,high=hesUsbEnd;
+        if(low<hesUsbBase || low>=high || !pages.prepare(low,high,shift,[](unsigned pn){
+            return hesUsbManaged(pn)!=0;
+        })){
+            logRole(4,shift,pages.used);pages.release();return true;
+        }
+        if(hes_typec_state()!=expected){pages.release();return true;}
+        const int rep=hes_usb_repeater(true);
+        if(rep){
+            logRole(5,unsigned(-rep));pages.release();
+            return finishSignals() || quarantine(2);
+        }
+        const int mux=hes_usb_dpdm(true);
+        if(mux)logRole(12,unsigned(-mux));
+        // A busy shared bus leaves the known boot DPDM route alone.
+        // Other muxes or writes with an uncertain result veto this attach.
+        if(mux<-1 || hes_typec_state()!=expected){
+            pages.release();
+            return finishSignals() || quarantine(10);
+        }
+        // Pin C/E gives all four lanes to DP. D/F keeps one USB3
+        // pair in each direction. HPD changes alone never stop xHCI.
+        const unsigned mode=hes_dp_state(expected);
+        if(!tune(hesdp::Alt::lanes(mode)!=4) || !core.resetDevice()){
+            pages.release();(void)finishSignals();return quarantine(3);
+        }
+        const uint64_t previousMask=r.mask;
+        r.mask=decltype(pages)::ceiling-1;
+        r.exclusive=r.coherent=r.quiescent=true;r.freePages[3]=cb;
+        auto reserve=[&](){
+            JointTransition guard;
+            return !jointCb && diskIO.held() && !Gate::missing(r,cb) &&
+                Gate::reserve(r,handoff,[&](){return core.halted();})==Gate::complete;
+        };
+        if(!reserve()){
+            r.freePages[3]=nullptr;r.exclusive=false;
+            pages.release();
+            r.mask=previousMask;
+            if(!finishSignals() || r.usbQuarantined)return quarantine(4);
+            logRole(6);return true;
+        }
+        r.freePages[3]=nullptr;r.usbBank=3;
+        ++epochValue;
+        Lease lease{*this};
+        UsbBank243<Lease> bank(lease,gr,attr,cb);
+        const uint64_t root=pages.root();
+        bool released=true;
+        bool attached=bank.attach(owner(),epochValue,root);
+        logRole(7,bank.step,pages.used);
+        if(attached && hes_typec_state()==expected && core.enter()){
+            r.quiescent=false;
+            if(bank.current(owner(),epochValue,root) && hes_host_start(core.host,expected)){
+                unsigned last[2]={~0u,~0u},pass=0;
+                while(hes_typec_state()==expected && core.isHost() &&
+                      bank.current(owner(),epochValue,root)){
+                    // Only share a dual-mode bank initialized by this worker.
+                    if((!core.b.ss || core.b.comboOwned) &&
+                       !hes_dp_link_update(expected,hes_dp_state(expected),core.b.ss))break;
+                    if(hes_typec_state()!=expected)break;
+                    if(pass++%10==0)hes_host_observe(core.host,last);
+                    IOSleep(50);
+                }
+            }
+            released=hes_dp_link_end();
+            if(!hes_host_stop())return quarantine(5);
+        }
+        if(!bank.haltDetachInvalidate(owner(),epochValue,root))return quarantine(6);
+        // No context references these pages now. Recover only the HES
+        // device role, never reset or reassign any other SID.
+        pages.release();
+        r.mask=previousMask;
+        // Even on a display drain timeout the host has stopped and its
+        // translations are gone. Do not recycle or reset a live DP PHY.
+        if(!released)return quarantine(10);
+        const bool left=core.leave();
+        if(!finishSignals() || !left)return quarantine(7);
+        r.quiescent=true;r.usbBank=~0u;r.freePages[3]=cb;
+        if(!reserve())return quarantine(8);
+        r.freePages[3]=nullptr;r.exclusive=false;
+        logRole(8,core.failure,attached);
+        core.failure=0;
+        return clean() || quarantine(9);
+    }
+    // First boot still goes through Usb151 and the original reservation.
+    // Each subsequent attach starts with a new EP0 queue and fresh tables.
+    template<class Run,class Exclusive> unsigned work(Run run,Exclusive exclusive){
+        unsigned result=run();
+        for(;;){
+            if((result&0xffff0000u)!=0xe6060000u || !initialized || !clean())return result;
+            unsigned state=hes_typec_state();
+            Role role=roleOf(state);
+            unsigned reason=(result>>8)&255;
+            if(role==Role::Host || role==Role::Display || role==Role::Detached){
+                unsigned watch=0;
+                if(role==Role::Host){
+                    IOSleep(50);
+                    if(hes_typec_state()==state && hostAllowed && exclusive()){
+                        if(waitHost(state,watch)){
+                            if(exclusive() && !runHost(state))return 0xe60a0000|core.failure;
+                        }else logRole(3);
+                    }
+                }
+                if(unsigned err=parkPort())return err;
+                if(role!=Role::Detached && hes_typec_state()==state && hes_dp_state(state)){
+                    // Direct DP cable or a dock whose USB host could not
+                    // attach. No USB resources are needed for a DP stream.
+                    // DWC3 has no owner here. The DP driver controls
+                    // DP_COM. Reset the gadget only on a new USB attach.
+                    if(!clean() || !exclusive() || !core.b.parked || core.b.ss ||
+                       !core.b.refsOn() || !core.b.laneReady() || !core.b.idle())
+                        return 0xe60f0001;
+                    // If the dock was already connected at boot, HPD can
+                    // precede the xHCI family. Keep servicing DP while we
+                    // finish the same bounded wait, with no DMA ownership.
+                    // Never restart a real or failed host on this cable.
+                    unsigned pass=0;
+                    bool upgrade=false;
+                    while(hes_typec_state()==state){
+                        if(!hes_dp_link_update(state,hes_dp_state(state),false))break;
+                        if(watch && ++pass==10 && hes_typec_state()==state){
+                            pass=0;
+                            const unsigned old=watch;
+                            watch+=5; // half a second, in 100 ms units
+                            const bool ask=(old<100 && watch>=100) || (old<240 && watch>=240);
+                            const int ready=hes_host_ready(ask);
+                            if(ready>0){upgrade=true;break;}
+                            if(ready<0 || watch>=320)watch=0;
+                        }
+                        IOSleep(50);
+                    }
+                    // No QMP reset, DPDM change or xHCI setup until the DP
+                    // audio, scanout and AUX owners have all drained.
+                    if(!hes_dp_link_end()){quarantine(11);return 0xe60f0002;}
+                    if(upgrade && hes_typec_state()==state){
+                        logRole(14,watch);
+                        continue;
+                    }
+                }
+                while(hes_typec_state()==state)IOSleep(80);
+                state=hes_typec_state();
+                role=roleOf(state);
+                usb2=false;
+            }else if(reason!=0x63){
+                // First failed SS enumeration falls back to the working
+                // USB2 control queue for this cable generation.
+                if(core.b.ss){usb2=true;logRole(10,reason,Device::lastEvent);}
+                else{
+                    logRole(11,reason,Device::lastEvent);
+                    for(unsigned i=0;i<20 && state==hes_typec_state();i++)IOSleep(100);
+                }
+            }
+            if(!clean() || !exclusive())return 0xe60c0000;
+            if(role==Role::Host || role==Role::Display || role==Role::Detached)continue;
+            IOSleep(35);
+            unsigned old=2;
+            if(!__atomic_compare_exchange_n(&Device::state,&old,0u,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
+                return 0xe60d0000;
+            result=run();
+        }
+    }
+};
+using DualRole=PortManager<HostMemory>;
+}

@@ -148,7 +148,7 @@ static void hesReason199(volatile uint32_t *screen){
                     for(unsigned i=0;i<6;i++)if(config[i]!=after[i])mismatch|=1u<<(8+i);
                     if(mismatch)return false;
                     sample=2;
-
+    
                     bool ok=event.runPinned([&](){
                         sync();
                         sample=3;
@@ -361,7 +361,7 @@ static void hesReason199(volatile uint32_t *screen){
                                                 trial199|=params(1,[](){})<<12;
                                             });
                                             trial199|=out<<8;
-
+                                            
                                         }
                                     }
                                 }

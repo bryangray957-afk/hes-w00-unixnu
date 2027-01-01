@@ -2,6 +2,17 @@
 from pathlib import Path
 import sys, subprocess as sp, os, re, shutil, json, struct
 root=Path(__file__).resolve().parents[2]
+async_gmu=os.getenv('HES_ASYNC_GMU')=='1'
+if async_gmu:
+    import deferred
+    import pipeline
+    if os.getenv('HES_HWSCHED_RENDER')!='1' or os.getenv('HES_UI_POWER')!='1':
+        raise ValueError('Async GMU requires HWSCHED and UI votes')
+protected=os.getenv('HES_GUARDED_SCANOUT')=='1'
+if protected:
+    import scanout
+    if os.getenv('HES_HWSCHED_RENDER')!='1':
+        raise ValueError('Protected scanout requires HES HWSCHED')
 os.chdir(root)
 out=root/'private/gpu'
 src=out/'src'
@@ -40,39 +51,99 @@ check(builder.count(entry)==1,'GMU VM accessor')
 builder=builder.replace(entry,"a840_dir / 'NativeAdrenoGmuContext.cpp'")
 offline=len(sys.argv)==1
 if not offline:
+    if os.getenv('HES_BALDUR_DESKTOP')=='1':
+        import cache_lines
+        cpu=(root/'upstream/drivers/Adreno740/NativeAdrenoCpu.cpp').read_text()
+        (out/'NativeAdrenoCpu.cpp').write_text(cache_lines.render(cpu,vm16k=os.getenv('HES_VM16K')=='1'))
+        entry="adreno_dir / 'NativeAdrenoCpu.cpp'"
+        check(builder.count(entry)==1,'HES A840 cache source')
+        builder=builder.replace(entry,"a840_dir.parent / 'NativeAdrenoCpu.cpp'")
     # Keep the scheduler's non-render-client policy. Observe the compositor
     # separately, after releasing the GPU lock, in this HES build only.
     publish=(root/'upstream/drivers/Adreno740/NativeAdrenoPublish.cpp').read_text()
-    # Record first compositor calls before lock acquisition, once per stage.
-    before='        const bool freeing=method==NativeAdrenoMethodBoFree;'
-    check(publish.count(before)==1,'HES WS entry anchor')
-    publish='extern "C" void hes_record(const char *);\n'+publish.replace(before,before+'''
-        static unsigned hesSeen=0;
-        if(!connection->kernel_ && __atomic_load_n(&hesSeen,__ATOMIC_RELAXED)!=3 &&
-           isRenderServer(connection->name_,sizeof(connection->name_))){
-            bool submit=method==NativeAdrenoMethodSubmit || method==NativeAdrenoMethodSubmitManifest || method==NativeAdrenoMethodSubmitManifestFlex;
-            unsigned old=__atomic_fetch_or(&hesSeen,submit?3u:1u,__ATOMIC_RELAXED);
-            if(!(old&1))hes_record("MARK WS FIRST METHOD");
-            if(submit && !(old&2))hes_record("MARK WS SUBMIT BEGIN");
-        }''')
-    anchor='        unlockTimed(lockWait);\n        if(is_submit &&'
-    check(publish.count(anchor)==1,'HES submit observer anchor')
-    publish='extern "C" void hes_ws_submit_observed(unsigned);\n'+publish.replace(anchor,'''        unlockTimed(lockWait);
-        if(is_submit && !connection->kernel_ && isRenderServer(connection->name_,sizeof(connection->name_)))
-            hes_ws_submit_observed(unsigned(status));
-        if(is_submit &&''')
+    import runpy
+    publish=runpy.run_path(str(root/'hes/gpu/ws_activity.py'))['observe'](publish)
+    if os.getenv('HES_BALDUR_DESKTOP')=='1' and os.getenv('HES_DAILY')=='1':
+        from client_lifetime import lifetime
+        publish=lifetime(publish)
+    marker='        const uint32_t value=type&0xffff,slot=native_adreno_metal_diag.marks_total&15;'
+    check(publish.count(marker)==1,'HES plugin progress marker')
+    publish=publish.replace(marker,marker+'\n'+(root/'hes/gpu/texture_observer.inc').read_text())
+    if os.getenv('HES_TILE_BOUNDS')=='1':
+        observer=(root/'hes/gpu/tile_observer.inc').read_text()
+        if os.getenv('HES_SINGLE_RESET')=='1':
+            name='WK31' if os.getenv('HES_DESKTOP_POOL')=='1' else 'WK30' if os.getenv('HES_READY_TEXTURES')=='1' else 'WK29' if os.getenv('HES_PARALLEL_RESET')=='1' else 'WK28'
+            observer=observer.replace('MARK DPU WORK ', 'MARK DPU '+name+' ')
+            costs=(root/'hes/gpu/update_costs.inc').read_text()
+            if name in ('WK29','WK30','WK31'):
+                costs='#define HES_CA_TRAFFIC 1\n'+costs+'\n#undef HES_CA_TRAFFIC\n'
+            if name in ('WK30','WK31'):
+                costs='#define HES_CA_READY 1\n'+costs+'\n#undef HES_CA_READY\n'
+            if name=='WK31':
+                after='        memcpy(&note,input,sizeof(note));'
+                check(publish.count(after)==1,'GPU note dispatch')
+                publish=publish.replace(after,after+'\n'+(root/'hes/gpu/desktop_note.inc').read_text())
+                costs='#define HES_CA_POOL 1\n'+costs+'\n#undef HES_CA_POOL\n'
+            observer=costs+'\n'+observer
+        elif os.getenv('HES_ORDERED_PREFIX')=='1':
+            observer=observer.replace('MARK DPU WORK ', 'MARK DPU WK27 ')
+            observer=(root/'hes/gpu/update_observer.inc').read_text()+'\n'+observer
+        elif os.getenv('HES_FETCH_RUNS')=='1':
+            observer=observer.replace('MARK DPU WORK ', 'MARK DPU WK26 ')
+        elif os.getenv('HES_TILE_ORDER')=='1':
+            observer=observer.replace('MARK DPU WORK ', 'MARK DPU WK25 ')
+        elif os.getenv('HES_PASS_COST')=='1':
+            observer=observer.replace('MARK DPU WORK ', 'MARK DPU WK24 ')
+        elif os.getenv('HES_TURNIP_PASSES')=='1':
+            observer=observer.replace('MARK DPU WORK ', 'MARK DPU WK23 ')
+        elif os.getenv('HES_WIDE_PASSES')=='1':
+            observer=observer.replace('MARK DPU WORK ', 'MARK DPU WK22 ')
+        elif os.getenv('HES_PASS_CHAIN')=='1':
+            observer=observer.replace('MARK DPU WORK ', 'MARK DPU WK21 ')
+        elif os.getenv('HES_SLICE_FENCE')=='1':
+            observer=observer.replace('MARK DPU WORK ', 'MARK DPU WK20 ')
+        elif os.getenv('HES_UI_PASSES')=='1':
+            observer=observer.replace('MARK DPU WORK ', 'MARK DPU WK19 ')
+        publish=publish.replace(marker,marker+'\n'+observer)
     # Publish the HES-only query alongside the upstream interface without
     # altering the ABI or enabling direct scanout for the other callbacks.
     query='extern "C" bool native_adreno_ring_done_lockfree('
     check(publish.count(query)==1,'HES surface state anchor')
-    publish=publish.replace(query,(root/'hes/gpu/surface_state.inc').read_text()+'\n'+query)
+    history='#include "'+str(root/'hes/gpu/HesSurfaceHistory.h')+'"\n'
+    publish=history+publish.replace(query,(root/'hes/gpu/surface_state.inc').read_text()+'\n'+query)
     # A stalled producer can stop presenting entirely. Export the first
     # hangcheck records even when no more display callbacks arrive.
     submit=(root/'upstream/drivers/Adreno740/NativeAdrenoSubmit.cpp').read_text()
+    writes='    recordSurfaceWrites(job->writes,job->write_count,job->writes_complete);'
+    reset='    memset(surface_gen_,0,sizeof(surface_gen_));'
+    check(submit.count(writes)==1 and submit.count(reset)==1,'HES surface writer history')
+    metadata='''    const bool hesComplete=job->writes_complete && !global_imports_.hasPartialAlias();
+    HesDraw hesDraw{};
+'''
+    if os.getenv('HES_HWSCHED_RENDER')=='1':
+        # HWSCHED has acknowledged the job. Handles are still pinned and
+        # the command buffer is still owned by the submitting connection.
+        metadata+='''    if(hesComplete && is_ws && hesSurfaceHistory.trace(job->writes,job->write_count)){
+        hesDraw=hesFirstPass(unsigned(count),words[3],[&](unsigned off,uint32_t *dst,unsigned n){
+            return vm_->headWords(buffers[0].handle,buffers[0].iova+4ull*off,dst,n);
+        });
+    }
+'''
+    submit=history+'HesSurfaceHistory hesSurfaceHistory{};\n'+submit.replace(
+        reset,reset+'\n    hesSurfaceHistory.reset(recovery_epoch_);').replace(
+        writes,writes+'\n'+metadata+'''    hesSurfaceHistory.record(job->writes,job->write_count,hesComplete,
+        job->ring,value,recovery_epoch_,hesDraw);''')
     vm=(root/'upstream/drivers/Adreno740/NativeAdrenoVm.cpp').read_text()
     no_reader='if(!native_adreno_cached_read32 && !native_adreno_dram_read32)return kIOReturnUnsupported;'
     check(vm.count(no_reader)==1 and vm.index('::headWords(')<vm.index(no_reader)<vm.index('::auditRange('),'HES VM read site')
     vm=vm.replace(no_reader,(root/'hes/gpu/ib_descriptor.inc').read_text())
+    if protected:vm=scanout.instrument_vm(vm)
+    if os.getenv('HES_BALDUR_DESKTOP')=='1' and os.getenv('HES_DAILY')=='1':
+        import fast_submit
+        check(protected and async_gmu,'HES desktop submit path')
+        vm=fast_submit.vm(vm)
+        submit=fast_submit.submit(submit)
+        if pipeline.enabled():vm=pipeline.vm(vm)
     (out/'NativeAdrenoVm.cpp').write_text('#include <IOKit/IOBufferMemoryDescriptor.h>\n'+vm)
     entry="adreno_dir / 'NativeAdrenoVm.cpp'"
     check(builder.count(entry)==1,'HES VM source')
@@ -128,24 +199,34 @@ extern "C" void hes_ib_report(unsigned recovery) {
             memset(g_snapshot_chunk,0,hes_ib.size*sizeof(uint32_t));
         }''')
     if os.getenv('HES_HWSCHED_RENDER')=='1':
+        submit=submit.replace(scan,(root/'hes/gpu/surface_draw.inc').read_text()+'\n'+scan)
         # A second render-server connection shares stats row 4 with unrelated clients.
         # Use the role assigned at open. Leave row allocation and access checks intact.
         client=(root/'upstream/drivers/Adreno740/NativeAdrenoUserClient.cpp').read_text()
         hint='submit_->nextIsCompositor(stats_slot_==0);'
         check(client.count(hint)==1,'compositor hint')
         client=client.replace(hint,'submit_->nextIsCompositor(isRenderServer());')
+        if protected:client=scanout.instrument_client(client)
+        if async_gmu and pipeline.enabled():client=pipeline.client(client)
+        if os.getenv('HES_PARALLEL_RESET')=='1':
+            import owned_wc
+            client=owned_wc.client(client)
         (out/'NativeAdrenoUserClient.cpp').write_text(client)
         entry="adreno_dir / 'NativeAdrenoUserClient.cpp'"
         check(builder.count(entry)==1,'HES client source')
         builder=builder.replace(entry,"a840_dir.parent / 'NativeAdrenoUserClient.cpp'")
         issue='    status=preemption()?target->submitFramed('
         check(submit.count(issue)==1,'GMU issue observer')
-        submit=submit.replace(issue,'''    if(number<=16 || !(number&255) || (is_ws && number<=128 && !(number&7))) {
+        submit=submit.replace(issue,'''    if(number<=16 || !(number&255) || (is_ws && !(number&63))) {
         char line[96];
-        snprintf(line,sizeof line,"MARK GMU issue f=%u ws=%u ib=%u dw=%u",number,
-            unsigned(is_ws),unsigned(count),unsigned(words[3]));
-        hes_record(line);
         const bool detailed=hesGmuDrawTrace();
+        // Preserve every startup probe and explicit trace. Leave space on
+        // the bounded diagnostic channel for frame and GPU time summaries.
+        if(detailed || number<=128 || !(number&2047) || (is_ws && !(number&511))){
+            snprintf(line,sizeof line,"MARK GMU issue f=%u ws=%u ib=%u dw=%u",number,
+                unsigned(is_ws),unsigned(count),unsigned(words[3]));
+            hes_record(line);
+        }
         if(detailed && number==4 && count==1 && (!is_ws || !words[3] || words[3]>8192)) {
             unsigned empty[5]={};
             hesGmuPlan(words,empty,!is_ws?12u:11u);
@@ -201,6 +282,9 @@ extern "C" void hes_ib_report(unsigned recovery) {
         }
     }
 '''+issue)
+    if protected:submit=scanout.instrument_submit(submit)
+    if async_gmu:submit=deferred.instrument_submit(submit)
+    if async_gmu and pipeline.enabled():submit=pipeline.submit(submit)
     (out/'NativeAdrenoSubmit.cpp').write_text(submit)
     entry="adreno_dir / 'NativeAdrenoSubmit.cpp'"
     check(builder.count(entry)==1,'HES submit source')
@@ -275,8 +359,25 @@ static_assert(NativeAdrenoRingStallWords==22,"Gen8 snapshot layout");''')
         check('g.context->probeBuffer(' in publish[start:end], 'VM test anchor')
         publish=publish[:start]+(root/'hes/gpu/hwsched_vm.inc').read_text()+publish[end:]
         publish='extern "C" bool hesGmuSwitch(unsigned long long);\n'+publish
+        if os.getenv('HES_UI_POWER')=='1':
+            publish += r"""
+extern "C" bool hesGmuUiVote(unsigned);
+extern "C" bool hes_gpu_ui_vote(unsigned mode){
+    if(!__atomic_load_n(&g.published,__ATOMIC_ACQUIRE) || !g.submit || !g.lock)return false;
+    if(!IOLockTryLock(g.lock))return false;
+    bool done=g.submit->poisoned() || (!g.retire_in_flight && hesGmuUiVote(mode));
+    IOLockUnlock(g.lock);
+    return done;
+}
+"""
         publish=publish.replace('g.wake_by_interrupt=by_interrupt!=0;', 'g.wake_by_interrupt=false;')
     publish='extern "C" void hes_record(const char *);\n'+publish
+    if protected:publish=scanout.instrument_publish(publish)
+    if async_gmu:publish=deferred.instrument_publish(publish)
+    if async_gmu and pipeline.enabled():publish=pipeline.publish(publish)
+    if os.getenv('HES_BALDUR_DESKTOP')=='1' and os.getenv('HES_DAILY')=='1':
+        check(protected and async_gmu, 'GPU presentation needs protected HWSCHED')
+        publish=scanout.private_blit(publish)
     (out/'NativeAdrenoPublish.cpp').write_text(publish)
     entry="adreno_dir / 'NativeAdrenoPublish.cpp'"
     check(builder.count(entry)==1,'HES submit observer source')

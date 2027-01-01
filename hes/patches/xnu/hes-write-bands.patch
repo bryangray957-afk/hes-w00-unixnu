@@ -1,0 +1,46 @@
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -8477,16 +8477,41 @@
+ 		is_external_device = TRUE;
+ 	}
+ 
++	uint64_t hes_before;
+ 	switch (flags) {
+ 	case TASK_WRITE_IMMEDIATE:
+-		OSAddAtomic64(io_size, (SInt64 *)&(writes_counters_to_update->task_immediate_writes));
++		hes_before = (uint64_t)OSAddAtomic64(io_size, (SInt64 *)&(writes_counters_to_update->task_immediate_writes));
++		/* Gross logical traffic per task, device class and write kind.
++		 * Reuse the previous atomic value. No paths or file contents. */
++		if ((hes_before >> 26) != ((hes_before + io_size) >> 26)) {
++			extern void hes_record(const char *);
++			uint64_t ns;
++			char line[96];
++			absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++			snprintf(line, sizeof(line), "MARK WRITE ms=%u pid=%d ext=%u kind=%c mib=%llu %.16s",
++			    (unsigned)(ns / 1000000), task_pid(task), (unsigned)is_external_device,
++			    'i', (unsigned long long)((hes_before + io_size) >> 20), task_best_name(task));
++			hes_record(line);
++		}
+ 		ledger_credit(task->ledger, ledger_to_update, io_size);
+ 		if (!is_external_device) {
+ 			coalition_io_ledger_update(task, FLAVOR_IO_LOGICAL_WRITES, TRUE, io_size);
+ 		}
+ 		break;
+ 	case TASK_WRITE_DEFERRED:
+-		OSAddAtomic64(io_size, (SInt64 *)&(writes_counters_to_update->task_deferred_writes));
++		hes_before = (uint64_t)OSAddAtomic64(io_size, (SInt64 *)&(writes_counters_to_update->task_deferred_writes));
++		/* Gross logical traffic per task, device class and write kind.
++		 * Reuse the previous atomic value. No paths or file contents. */
++		if ((hes_before >> 26) != ((hes_before + io_size) >> 26)) {
++			extern void hes_record(const char *);
++			uint64_t ns;
++			char line[96];
++			absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++			snprintf(line, sizeof(line), "MARK WRITE ms=%u pid=%d ext=%u kind=%c mib=%llu %.16s",
++			    (unsigned)(ns / 1000000), task_pid(task), (unsigned)is_external_device,
++			    'd', (unsigned long long)((hes_before + io_size) >> 20), task_best_name(task));
++			hes_record(line);
++		}
+ 		ledger_credit(task->ledger, ledger_to_update, io_size);
+ 		if (!is_external_device) {
+ 			coalition_io_ledger_update(task, FLAVOR_IO_LOGICAL_WRITES, TRUE, io_size);

@@ -27,3 +27,4 @@ struct Ops {
         return n;
     }
 };
+

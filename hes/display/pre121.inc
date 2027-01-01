@@ -506,7 +506,7 @@ static void hesUfs121(volatile uint32_t *screen
 #endif
         // Repeat read-only sampling even on a fault or stopped task list.
         if((state!=8 && state!=7 && state!=2 && state!=5) || pass==2)break;
-
+        
 #ifdef HES_QUIET_BOOT
         IOSleep(HesBootPoll::routeMs);
 #elif defined(HES_SYSTEM_ROOT)

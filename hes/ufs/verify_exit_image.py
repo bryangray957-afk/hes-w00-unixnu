@@ -50,7 +50,7 @@ active=b'HES ACTIVE UFS batch stage' in k
 assert active == w.name.startswith('ufs-active.') == ('#define HES_ACTIVE_BATCH 1' in (d/'display/HesProbe.cpp').read_text())
 if active:
     assert '#define HES_RANGE_MIN 0xBD220000ULL' in src
-name='HES-W00-D121-UFS-'+('ACTIVE-' if active else 'exit-')+sha(img)[:8]+'.img'
+name='HES-W00-D121-UFS-'+('ACTIVE-' if active else 'exit-')+sha(img)[:8]+'.img' 
 (out/name).write_bytes(img)
 (out/'SHA256SUMS').write_text(sha(img)+'  '+name+'\n')
 print(name,len(img),sha(img))

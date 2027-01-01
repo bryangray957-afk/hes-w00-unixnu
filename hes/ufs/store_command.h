@@ -1,13 +1,20 @@
 #pragma once
 #include "../system/store_window.h"
+#ifdef HES_EXTERNAL_SEED
+#include "../system/external_seed.h"
+#endif
 namespace hesstore {
 // Only builds a command UPIU. No MMIO, DMA submission or device access.
 struct Command {
     uint8_t bytes[32]{};
     bool build(uint64_t lba, unsigned n, bool write, bool fua=true) {
         for (auto &v:bytes) v=0;
-        if (!n || n>8 || lba<first || lba>=end-reserve || n>end-reserve-lba)
-            return false;
+        bool valid=n && n<=8 && lba>=first && lba<end-reserve && n<=end-reserve-lba;
+#ifdef HES_EXTERNAL_SEED
+        static_assert(hesext::start>=begin+17603493888ULL/4096+1024 && hesext::stop<first,"external bounds");
+        valid=valid || (!write && hesext::extent(lba,n));
+#endif
+        if(!valid)return false;
         // Same LUN and tag zero as HES block_probe.inc.
         bytes[0]=1;
         bytes[1]=write ? 0x20 : 0x40;

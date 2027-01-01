@@ -9,15 +9,25 @@ out=private/hes-d$rev
 mkdir -p "$out"
 fw=private/silicium/Build/hesPkg/DEBUG_CLANGPDB/FV
 work=upstream/out/hes/macos-27.3-26C5035r/hes_macos
-clang --target=aarch64-none-elf -c hes/scripts/hes-shim.S -o "$out/shim.o"
+shim_flags=()
+if [[ ${HES_EXTERNAL_SEED:-0} == 1 ]]; then shim_flags+=(-DHES_EXTERNAL_SEED=1); fi
+if [[ "${HES_DAILY:-0}" == 1 ]]; then shim_flags+=(-DHES_DAILY=1); fi
+if [[ "${HES_YK_DAILY:-0}" == 1 || "${HES_ALB_DAILY:-0}" == 1 ]]; then shim_flags+=(-DHES_DIRECT_DAILY=1); fi
+if [[ ${HES_EXTERNAL_ADSP:-0} == 1 ]]; then shim_flags+=(-DHES_EXTERNAL_ADSP=1); fi
+if [[ "${HES_QUIET_BOOT:-0}" == 1 ]]; then shim_flags+=(-DHES_QUIET_BOOT=1); fi
+if [[ "${HES_BOOT_MENU:-0}" == 1 ]]; then shim_flags+=(-DHES_BOOT_MENU=1); fi
+clang --target=aarch64-none-elf "${shim_flags[@]+"${shim_flags[@]}"}" -c hes/scripts/hes-shim.S -o "$out/shim.o"
 ld.lld --image-base=0 -Ttext=0 --oformat=binary "$out/shim.o" -o "$out/shim.bin"
 python3.14 - "$out" <<'PY'
-import sys
+import sys,os
 from pathlib import Path
 rev=Path(sys.argv[1]).name.removeprefix('hes-d')
 d=Path('private/d'+(rev if int(rev) >= 48 else '45')+'-work/packed').read_bytes()
-assert d.startswith(b'HESLZMA1') and len(d)<=0x2600000
-(Path(sys.argv[1])/'packed.pad').write_bytes(d.ljust(0x2600000,bytes(1)))
+sys.path.insert(0,'hes/scripts')
+import hes_lzma
+cap=hes_lzma.stored_bytes(os.getenv('HES_DAILY')=='1')
+assert d.startswith(b'HESLZMA1') and len(d)<=cap,(len(d),cap)
+(Path(sys.argv[1])/'packed.pad').write_bytes(d.ljust(cap,bytes(1)))
 PY
 dd if="$fw/SILICIUM_UEFI.fd" of="$out/fd.prefix" bs=1048576 count=1
 cat "$out/shim.bin" "$out/fd.prefix" "$out/packed.pad" > "$out/Image"
@@ -40,17 +50,33 @@ if os.environ.get('HES_OFFLINE_OD')=='1':
  assert prefix.count(header)==1
  volume=lzma.decompress(prefix[prefix.index(header):],format=lzma.FORMAT_ALONE)
  assert volume[8:]==(f/'FVMAIN.Fv').read_bytes() and volume.count(loader)==1
+ if os.getenv('HES_BOOT_MENU')=='1':
+  menu=(f.parent/'AARCH64/UniXNU.efi').read_bytes()
+  assert volume.count(menu)==1 and b'menu: shown' in menu
+  assert 'DARWINBOOT: boot refused'.encode('utf-16le') in loader
  assert '#define BLOCK_SIZE   SIZE_32MB' in Path('private/silicium/Platforms/Honor/hesPkg/DarwinBoot/DarwinBoot.c').read_text()
  print('Embedded DarwinBoot matches firmware build with 32 MiB alignment',hashlib.sha256(loader).hexdigest())
-assert b[:8]==b'ANDROID!' and len(b)==0x2702000 and len(b)<(Path('private/boot-input/boot_a.img').stat().st_size)
-assert struct.unpack_from('<4I',b,8)==(0x2701000,0,0,1584)
+daily=os.getenv('HES_DAILY')=='1'
+sys.path.insert(0,'hes/scripts')
+import hes_lzma as ramdisk
+image_length=ramdisk.image_bytes(daily)
+assert b[:8]==b'ANDROID!' and len(b)==image_length+4096 and len(b)<(Path('private/boot-input/boot_a.img').stat().st_size)
+assert struct.unpack_from('<4I',b,8)==(image_length,0,0,1584)
 assert struct.unpack_from('<I',b,40)==(4,) and b[4152:4156]==b'ARMd'
 assert b[4096:]==(o/'Image').read_bytes()
 assert b[8192:0x102000]+bytes([255])*0x200000==(f/'SILICIUM_UEFI.fd').read_bytes()
 assert b[0x102000:]==(o/'packed.pad').read_bytes()
-assert b[:4160]==Path('private/hes-d11/hes-w00-d11-debug-v4.img').read_bytes()[:4160]
-sys.path.insert(0,'hes/scripts')
-import hes_lzma as ramdisk
+expected=bytearray(Path('private/hes-d11/hes-w00-d11-debug-v4.img').read_bytes()[:4160])
+struct.pack_into('<I',expected,8,image_length)
+struct.pack_into('<Q',expected,4096+16,image_length)
+assert b[:4160]==expected
+if daily:
+    platform=Path('private/silicium/Platforms/Honor/hesPkg')
+    layout=(platform/'Library/MemoryMapLib/MemoryMapLib.c').read_text()
+    reserved=ramdisk.reserved_bytes(True)
+    for name,base,size in [('HES_Payload',0xab000000,reserved),('HES_DSP_DMA',0xafd00000,0x70000),('HES_WLAN_DMA',0xb0000000,0x8000000)]:
+        assert f'{{"{name}", 0x{base:08X}, 0x{size:08X}, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv,' in layout
+    assert f'UINT64 End = 0x{0xab000000+reserved:08X};' in (platform/'UniXNURamDiskDxe.c').read_text()
 ramdisk.decode(o/'packed.pad',o/'decoded.img')
 fat=(o/'decoded.img').read_bytes()
 assert fat==(w/'payload/payload.img').read_bytes()
@@ -111,7 +137,13 @@ for name in ['com.apple.kernel','com.apple.kec.corecrypto']:
  assert hmac.digest(bytes(1),code,'sha256')==seal,name
  print(name,'HMAC OK')
 config=get('unixnu.toml')
-assert ('HONOR HES-W00 D'+rev).encode() in config and b'use_contiguous_hint=0' in config
+if os.getenv('HES_BOOT_MENU')=='1':
+ assert daily and rev=='121' and b'title = "macOS 27.3 (HES-W00)"' in config
+ subprocess.run(['private/shim-test/bin/python','-B','hes/scripts/test-daily-menu.py',
+                 f.parent,o/'decoded.img'],check=True)
+else:
+ assert ('HONOR HES-W00 D'+rev).encode() in config
+assert b'use_contiguous_hint=0' in config
 import os
 if os.getenv("HES_SYSTEM_ROOT")=="1":
  assert b'rd=md0' not in config and b'offline-apfs-load=1' in config and b'native-ufs-root=1' in config
@@ -126,6 +158,18 @@ if os.getenv("HES_SYSTEM_ROOT")=="1":
   trust=(d/'trust.bin').read_bytes()
   n=struct.unpack_from('<I',base)[0]
   count=2 if b'gpu-metal=1' in config else 1
+  if os.getenv('HES_DAILY')=='1':
+   import hes_daily
+   assert b'Library/Application Support/HES/HesStatus\0' not in addon
+   assert b'Library/LaunchAgents/local.hes.status.plist\0' not in addon
+   assert b'bin/unixnu-absentd\0' in addon
+   mic=hes_daily.mic_enabled()
+   assert (b'Library/Audio/Plug-Ins/HAL/HesMicrophone.driver/Contents/MacOS/HesMicrophone\0' in addon)==mic
+   assert (b'Library/Audio/Plug-Ins/HAL/HesDisplayAudio.driver/Contents/MacOS/HesDisplayAudio\0' in addon)==mic
+   assert (b'bin/hes-usb\0' in addon)==hes_daily.bulk_enabled()
+   assert (b'bin/hes-rgb\0' in addon)==hes_daily.bulk_enabled()
+   assert (b'bin/hes-bluetooth\0' in addon)==hes_daily.bulk_enabled()
+   count+=1+len(hes_daily.code_hashes())+hes_daily.audio_count()+hes_daily.tools_count()
   assert struct.unpack_from('<I',trust)[0]==n+1 and trust[8+4*n:-(24+24*count)]==base[4+4*n:]
   assert struct.unpack_from('<I',trust,len(trust)-24*count-4)[0]==count
  else:
@@ -160,7 +204,22 @@ assert b'TrustCache'.ljust(32,bytes(1)) in get('Payloads/kernel.macho.adt')
 if os.getenv('HES_DATA_ROOT')=='1':
  assert disk==(d/'root.img').read_bytes()
  if os.getenv('HES_OFFLINE_OD')=='1' or json.loads((d/'kernel.json').read_text())['page_size']==16384:
-  odseed=Path('private/hes16/data-hes-quiet.dbr' if os.getenv('HES_DOCK_VISIBLE')=='1' else 'private/hes16/data-hes-awake.dbr' if os.getenv('HES_DESKTOP_AWAKE')=='1' else 'private/hes16/data-hes-login.dbr' if os.getenv('HES_AUTO_LOGIN')=='1' else 'private/hes16/data-od.dbr')
+  odseed=Path('private/hes16/data-hes-usb.dbr' if os.getenv('HES_USB_SSH')=='1' else 'private/hes16/data-hes-bootjobs28.dbr' if os.getenv('HES_APP_BASELINE')=='1' else 'private/hes16/data-hes-bootjobs.dbr' if os.getenv('HES_BOOTJOBS')=='1' else 'private/hes16/data-hes-quiet.dbr' if os.getenv('HES_DOCK_VISIBLE')=='1' else 'private/hes16/data-hes-awake.dbr' if os.getenv('HES_DESKTOP_AWAKE')=='1' else 'private/hes16/data-hes-login.dbr' if os.getenv('HES_AUTO_LOGIN')=='1' else 'private/hes16/data-od.dbr')
+  if os.getenv('HES_QUIET_SYMBOLS')=='1':
+   assert odseed.name=='data-hes-bootjobs28.dbr' and os.getenv('HES_OFFLINE_OD')=='1'
+   odseed=odseed.with_name('data-hes-symbol29.dbr')
+   if os.getenv('HES_LARGE_UI')=='1': odseed=odseed.with_name('data-hes-large.dbr')
+   if os.getenv('HES_NATIVE_UI')=='1': odseed=odseed.with_name('data-hes-native-ui-v2.dbr')
+   if os.getenv('HES_ZH_HANS')=='1': odseed=odseed.with_name('data-hes-zh-hans-v2.dbr')
+   if os.getenv('HES_DISPLAY_RECOVERY')=='1': odseed=odseed.with_name('data-hes-display-recovery-v2.dbr')
+   if os.getenv('HES_RETINA_TRIAL')=='1': odseed=odseed.with_name('data-hes-retina-trial.dbr')
+   if os.getenv('HES_TABLET_UI')=='1': odseed=odseed.with_name('data-hes-tablet-manual.dbr')
+   if os.getenv('HES_READ_METER')=='1':
+    assert odseed.name=='data-hes-tablet-manual.dbr'
+    odseed=odseed.with_name('data-hes-tablet-read-v1.dbr')
+    if os.getenv('HES_DAILY')=='1': odseed=Path(os.environ['HES_DAILY_WORK'])/'data-hes-daily.dbr'
+   if os.getenv('HES_HIDPI')=='1': odseed=odseed.with_name('data-hes-hidpi-zh-v2.dbr')
+  if os.getenv('HES_EXTERNAL_SEED')=='1': odseed=odseed.with_name('external.dbr')
   assert disk==odseed.read_bytes()
   assert hashlib.sha256(disk).hexdigest()==odseed.with_suffix('.sha256').read_text().strip()
  else:

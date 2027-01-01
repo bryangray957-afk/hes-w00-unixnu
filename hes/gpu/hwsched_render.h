@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "hwsched.h"
+#ifdef HES_BALDUR_DVFS
+extern "C" void hes_gpu_posted();
+#endif
+#if defined(HES_BALDUR_DVFS) || defined(HES_BALDUR_DESKTOP)
+extern "C" void hes_gpu_retired();
+#endif
 
 namespace HesSched {
 constexpr uint32_t indirectVA=queueVA+sharedBytes;
 constexpr unsigned maxIBs=160, inlineIBs=(1024-32)/12;
 static_assert(maxIBs*12<=4096 && 8+inlineIBs*3<=255,"issue packet size");
 
-// Single producer under the native submission lock. One job in flight, one
-// firmware context. No page, timestamp or descriptor reuse after an error.
+// Single producer under the native submission lock. Up to three inline packets
+// may share the registered context. Never reuse descriptors after an error.
 struct Render {
     Job job{};
     Report events{};
@@ -16,24 +22,83 @@ struct Render {
     unsigned cursor=0, ts=0, seq=0, stage=0;
     bool active=false;
     static constexpr unsigned size=1012;
+    // Stage 4 also covers a failed idle or TTBR check. Only the successful
+    // path may offer a new context's first issue to the completion worker.
+    static constexpr unsigned switched=11;
     bool intact() const {
         auto q=job.queue;
         return !q[0] && q[1]==queueVA+48 && q[2]==size && !q[4] &&
             q[6]==cursor && cursor<size && !(cursor&3);
     }
+    static constexpr unsigned inlineWords(unsigned count) {
+        return (8+3*(count/4)+3)&~3u;
+    }
+    static constexpr bool packet(unsigned from,unsigned to) {
+        const unsigned span=(to+size-from)%size;
+        return from<size && to<size && !((from|to)&3) &&
+               span>=12 && span<=inlineWords(4*inlineIBs);
+    }
+    struct Path {
+        static constexpr unsigned limit=3;
+        unsigned count=0,starts[limit]{};
+        bool valid(unsigned end) const {
+            if(!count || count>limit)return false;
+            for(unsigned i=0;i<count;++i)
+                if(!packet(starts[i],i+1<count?starts[i+1]:end))return false;
+            return true;
+        }
+        bool boundary(unsigned rd,unsigned end) const {
+            if(rd==end)return true;
+            for(unsigned i=0;i<count && i<limit;++i)if(rd==starts[i])return true;
+            return false;
+        }
+    };
+    bool canFollow(const Path &path) const {
+        if(!active || stage!=10 || ts<path.count || ts==0xffffffffu || !job.queue ||
+           !job.scratch || path.count>=Path::limit || !path.valid(cursor) || !intact() ||
+           events.retired>ts || ts-events.retired>path.count)return false;
+        const unsigned read=job.queue[5],eop=job.scratch[2];
+        acquire();
+        return path.boundary(read,cursor) && eop<=ts && ts-eop<=path.count;
+    }
+    // Firmware can coalesce up to three retire messages. The consumer may
+    // wrap past the head. Require all three witnesses for that exact job:
+    // a valid packet boundary past it, an ordered event and a matching EOP.
+    template<class Port>
+    Result leading(AdrenoHfi &h,Port &p,const Path &path) {
+        if(!active || stage!=10 || ts<path.count || h.poisoned || !h.shared || h.pending_header ||
+           path.count<2 || !path.valid(cursor) || events.retired>ts ||
+           ts-events.retired>path.count)return Invalid;
+        const bool fault=p.fault();
+        const auto rc=checkEvents(h,events,ts);
+        events.consumed=job.queue[5]; events.eop=job.scratch[2]; acquire();
+        if(fault)return Fault;
+        if(rc!=Ack)return rc;
+        if(!intact() || !path.boundary(events.consumed,cursor) ||
+           events.eop>ts || ts-events.eop>path.count)return Invalid;
+        const auto required=ts-path.count+1;
+        if(events.retired<required || events.consumed==path.starts[0] || events.eop<required)
+            return Waiting;
+        return p.clear() && !p.fault() && p.valid(job.ttbr) ? Ack : Fault;
+    }
+    template<class Port>
+    Result poll(AdrenoHfi &h,Port &p) {
+        if (!active || h.poisoned || !h.shared || h.pending_header) return Invalid;
+        const bool fault=p.fault();
+        auto rc=checkEvents(h,events,ts);
+        events.consumed=job.queue[5]; events.eop=job.scratch[2]; acquire();
+        if (fault) return Fault;
+        if (rc!=Ack) return rc;
+        if (!intact() || events.consumed>=size || (events.consumed&3) ||
+            events.eop>ts || ts-events.eop>1) return Invalid;
+        if (events.retired!=ts || events.consumed!=cursor || events.eop!=ts) return Waiting;
+        return p.clear() && !p.fault() && p.valid(job.ttbr) ? Ack : Fault;
+    }
     template<class Port>
     Result drain(AdrenoHfi &h,Port &p) {
-        if (!active || h.poisoned || !h.shared || h.pending_header) return Invalid;
         for (unsigned i=0;i<5000;++i) {
-            const bool fault=p.fault();
-            auto rc=checkEvents(h,events,ts);
-            events.consumed=job.queue[5]; events.eop=job.scratch[2]; acquire();
-            if (fault) return Fault;
-            if (rc!=Ack) return rc;
-            if (!intact() || events.consumed>=size || (events.consumed&3) ||
-                events.eop>ts || ts-events.eop>1) return Invalid;
-            if (events.retired==ts && events.consumed==cursor && events.eop==ts)
-                return p.clear() && !p.fault() && p.valid(job.ttbr) ? Ack : Fault;
+            const auto rc=poll(h,p);
+            if (rc!=Waiting) return rc;
             p.delay();
         }
         return Timeout;
@@ -68,6 +133,7 @@ struct Render {
         if (table!=job.ttbr && !p.change(table)) return Fault;
         if (!p.valid(table)) return Fault;
         job.ttbr=table;
+        stage=switched;
         return Ack;
     }
     template<class Port>
@@ -92,7 +158,12 @@ struct Render {
     }
     template<class Port>
     Result submit(AdrenoHfi &h,Port &p,const uint32_t *words,unsigned count,
-                  uint32_t header,bool reset,unsigned trace=0,const unsigned *cuts=nullptr) {
+                  uint32_t header,bool reset,unsigned trace=0,const unsigned *cuts=nullptr,
+                  bool defer=false,const Path *behind=nullptr) {
+        static_assert(inlineWords(4*inlineIBs)*Path::limit<size,"three inline packets must fit");
+        const bool follow=behind!=nullptr;
+        if(follow && (!defer || reset || trace || cuts || count>4*inlineIBs ||
+           !canFollow(*behind) || !p.valid(job.ttbr) || p.fault()))return Invalid;
         stage=7;
         if (!job.queue || !words || !count || count>maxIBs*4 || (count&3) ||
             !header || h.poisoned || h.pending_header || !h.shared) return Invalid;
@@ -109,7 +180,7 @@ struct Render {
             if (rc!=Ack) return rc;
         }
         stage=8;
-        auto rc=drain(h,p);
+        auto rc=follow?Ack:drain(h,p);
         if (rc!=Ack) return rc;
         if (ts==0xffffffffu) return NoSpace;
         // Boot diagnostics only. Use the same shared scratch page as testJob,
@@ -175,10 +246,25 @@ struct Render {
         cursor=(cursor+pad)%size;
         // A timed-out issue must not inherit SET_CONTEXT_POINTERS' ACK.
         events.rx=events.data=events.status=0;
+#ifdef HES_WS_TIMING
+        hesGpuTimes.post(ts,hes_panel_gpu());
+#endif
         publish(); job.queue[6]=cursor; publish();
         if (!p.dispatch(4)) return Transport;
         stage=10;
-        return drain(h,p);
+#ifdef HES_BALDUR_DVFS
+        // One count per accepted doorbell, regardless of client or whether
+        // this job can use the asynchronous retirement path.
+        hes_gpu_posted();
+#endif
+#if defined(HES_BALDUR_DVFS) || defined(HES_BALDUR_DESKTOP)
+        if(defer)return Waiting;
+        rc=drain(h,p);
+        if(rc==Ack)hes_gpu_retired();
+        return rc;
+#else
+        return defer ? Waiting : drain(h,p);
+#endif
     }
 };
 }

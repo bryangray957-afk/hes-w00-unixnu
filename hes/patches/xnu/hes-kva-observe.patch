@@ -1,0 +1,43 @@
+--- a/osfmk/vm/vm_kern.c
++++ b/osfmk/vm/vm_kern.c
+@@ -467,6 +467,20 @@
+ }
+ 
+ 
++/* Report capacities, never kernel addresses. Called once on HES Data import. */
++void hes_data_map_report(void);
++void
++hes_data_map_report(void)
++{
++	extern void hes_record(const char *);
++	char line[96];
++	snprintf(line, sizeof(line), "MARK DATAMAP physmap=1 ptrMiB=%u dataMiB=%u sharedMiB=%u",
++	    (unsigned)(kmem_range_id_size(KMEM_RANGE_ID_PTR_0) >> 20),
++	    (unsigned)(kmem_range_id_size(KMEM_RANGE_ID_DATA_PRIVATE) >> 20),
++	    (unsigned)(kmem_range_id_size(KMEM_RANGE_ID_DATA_SHARED) >> 20));
++	hes_record(line);
++}
++
+ vm_guard_object_slab_t
+ kmem_slab(vm_map_kernel_flags_t vmk_flags)
+ {
+@@ -1039,6 +1053,19 @@
+ 	vm_map_ilk_unlock(map);
+ 
+ 	if (__improbable(KERN_SUCCESS != kmr.kmr_return)) {
++		if (kmr.kmr_return == KERN_NO_SPACE && map == kernel_map &&
++		    vmk_flags.vmkf_range_id != KMEM_RANGE_ID_NONE) {
++			static unsigned failures;
++			unsigned n = os_atomic_inc_orig(&failures, relaxed) + 1;
++			if (n && !(n & (n - 1))) {
++				extern void hes_record(const char *);
++				char line[96];
++				snprintf(line, sizeof(line), "MARK KVA NOSPACE n=%u range=%u KiB=%llu flags=%x",
++				    n, (unsigned)vmk_flags.vmkf_range_id, (unsigned long long)(map_size >> 10),
++				    (unsigned)flags);
++				hes_record(line);
++			}
++		}
+ 		vm_object_deallocate(object);
+ 		goto out_error;
+ 	}

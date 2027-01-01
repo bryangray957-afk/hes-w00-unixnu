@@ -10,7 +10,7 @@ for name in ('live','running'):
     bootargs=check_output(['fdtget','-ts',dtb,'/chosen','bootargs'],text=True).split()
     assert 'ufshcd_core.poll_queues=8' in bootargs
     assert 'cpufreq.default_governor=performance' in bootargs
-    ufs='/soc/ufshc@1d84000'
+    ufs='/soc/ufshc@1d84000' 
     assert check_output(['fdtget','-ts',dtb,ufs,'interconnect-names'],text=True).split()==['ufs-ddr','cpu-ufs']
     assert len(cells(ufs,'interconnects'))==8
     assert cells(ufs,"iommus")[1:]==(0x60,0)
@@ -41,6 +41,7 @@ for name in ('live','running'):
     assert perf.rsplit('/',1)[0]==scmi and cells(perf,'reg')==(0x13,)
     for i,mpidr in enumerate((0,0x100,0x200,0x300,0x400,0x500,0x10000,0x10100)):
         assert cells(f'/cpus/cpu@{mpidr:x}','clocks')==cells(perf,'phandle')+(int(i>=6),)
+    assert cells(symbol('pdp1'),'reg')==(0,0x1a980000,0,0x300,0,0x17610000,0,0x4c08)
     mbox=symbol('pdp0')
     assert cells(scmi,'mboxes')==sum((cells(mbox,'phandle')+(i,) for i in range(2)),())
     assert cells(mbox,'reg')==(0,0x19980000,0,0x300,0,0x17610000,0,0x4c08)

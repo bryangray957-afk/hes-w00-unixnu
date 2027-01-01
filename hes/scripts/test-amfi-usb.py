@@ -18,6 +18,7 @@ typedef char command_t[17];
 struct proc {char name[17];};
 struct proc fixture={"ExampleDriver"};
 static int have;
+uint64_t hes_kernel_fault;
 char *proc_name_address(void *p){return ((struct proc *)p)->name;}
 static bool panic_get_thread_proc_task(void *t,void *task,struct proc **out){*out=have?&fixture:NULL;return have;}
 #define current_thread() NULL
@@ -39,15 +40,18 @@ int main(void){
  format("AMFI: failed to create OSDictionary copy: 14",0);
  format("other panic",2);
  format("other panic",0);
+ hes_kernel_fault=UINT64_C(0x96000046000000e8);
+ format("Kernel data abort. at pc 0x0000000000000001",2);
 }
 '''
 with tempfile.TemporaryDirectory() as t:
     exe=Path(t)/'test'
     subprocess.run(['clang','-x','c','-Wall','-Werror','-fsanitize=address,undefined','-o',exe,'-'],input=code,text=True,check=True)
     lines=subprocess.check_output([exe],text=True).splitlines()
-assert len(lines)==4 and 'AMFI-COPY proc=ExampleDriver D58 CD 112233445566 PROC ' in lines[0]
+assert len(lines)==5 and 'AMFI-COPY proc=ExampleDriver D58 CD 112233445566 PROC ' in lines[0]
 assert 'AMFI-COPY proc=UNKNOWN' in lines[1] and 'prior abort' not in lines[0]
-assert lines[2:]==['other panic | prior abort','other panic']
+assert lines[2:4]==['other panic | prior abort','other panic']
+assert lines[4].endswith(' | HES FAULT esr=96000046 low=e8') and 'prior abort' not in lines[4]
 summarize=runpy.run_path(str(Path(__file__).with_name('boot-events.py')))['summarize']
 packets=[]
 data=lines[0].encode().ljust(17*24,b'\x00')

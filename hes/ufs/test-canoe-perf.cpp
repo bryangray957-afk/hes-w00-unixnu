@@ -38,26 +38,58 @@ struct Firmware {
     }
 };
 int main(){
+    Interaction hint{};
+    assert(hint.duration(true,0)==260 && hint.duration(false,55)==220);
+    assert(hint.duration(false,54)==180 && !hint.duration(false,24) && !hint.duration(false,101));
+    hint.extend(260);hint.extend(220);
+    assert(hint.active(259) && !hint.active(260));
+    hint.extend(420);
+    assert(hint.active(419) && !hint.active(420));
+    CanoeGovernor ui;
+    Firmware desktop;CanoePerf dvfs;
+    assert(dvfs.probe(desktop));
+    for(unsigned ms=0;ms<=420;ms+=5){
+        unsigned vote=ui.select(0,500,false,true,hint.active(ms));
+        assert(vote==unsigned(ms<420));
+        assert(dvfs.apply(desktop,vote));
+        assert(desktop.writes==(ms<420?2u:4u));
+    }
+    assert(desktop.level[0]==2 && desktop.level[1]==2);
+    assert(!ui.select(90,500,false,true));
+    assert(ui.select(0,500,false,true,true));
+    assert(!ui.select(0,800,false,true,true));
+    assert(!ui.select(0,710,false,false,true));
+    assert(ui.select(0,720,false,true,true));
+    assert(!ui.select(0,-1,false,true,true));
+    assert(!ui.select(0,500,true,true,true));
+    puts("HES touch/GPU deadlines, idle restoration, two-domain writes and thermal veto passed");
     CanoeGovernor g;
-    assert(!g.select(false,0,700,false));
-    assert(g.select(false,1,700,false)==2);
-    for(int i=0;i<4;++i)assert(g.select(false,0,700,false)==2);
-    assert(!g.select(false,0,700,false));
-    assert(g.select(false,1,700,false)==2);
-    assert(!g.select(false,0,700,true) && !g.select(false,0,700,false));
-    assert(g.select(false,1,700,false)==2);
-    assert(!g.select(false,0,850,false) && !g.select(false,0,700,false));
-    assert(g.select(false,1,700,false)==2);
-    assert(!g.select(true,128,700,false));
-    assert(g.select(true,129,700,false)==1);
-    assert(g.select(true,64,700,false)==1);
-    assert(!g.select(true,63,700,false));
-    assert(!g.select(false,1,850,false) && !g.select(false,1,800,false));
-    assert(g.select(false,1,740,false)==2 && !g.select(false,1,-1000,false));
-    assert(!g.select(true,200,700,true));
+    for(unsigned n=0;n<=128;n++)assert(!g.select(n,700,false,true));
+    assert(g.select(129,700,false,true)==1);
+    assert(g.select(64,700,false,true)==1);
+    assert(!g.select(63,700,false,true));
+    assert(g.select(129,799,false,true)==1);
+    assert(!g.select(129,800,false,true));
+    assert(!g.select(129,720,false,false));
+    assert(!g.select(129,721,false,true));
+    assert(g.select(129,720,false,true)==1);
+    assert(!g.select(129,-1000,false,true));
+    assert(!g.select(129,700,false,false));
+    assert(!g.select(200,700,true,true));
+    assert(g.khz(1,0)==2496000 && g.khz(1,1)==2668800);
+    assert(!g.khz(2,0) && !g.khz(2,1));
+    // HyCcrc, ten F1 samples with the previous boot policy in mode 2.
+    // Loads are synthetic: F1 does not carry the individual 5 ms counts.
+    const int peaks[]={525,737,811,834,818,826,733,745,822,841};
+    CanoeGovernor light,busy;
+    for(unsigned i=0;i<sizeof(peaks)/sizeof(peaks[0]);++i){
+        assert(!light.select(1,peaks[i],false,true));
+        assert(busy.select(129,peaks[i],false,true)==unsigned(i<2));
+    }
     Firmware io;CanoePerf p;
     assert(p.probe(io));
-    for(unsigned i=0;i<2;i++)assert(p.update(io,i,g.khz(2,i)));
+    // Exercise clamping and restore independently of the load policy.
+    for(unsigned i=0;i<2;i++)assert(p.update(io,i,4500000));
     assert(io.level[0]==8 && io.level[1]==6);
     for(unsigned i=0;i<2;i++)assert(p.update(io,i,g.khz(1,i)));
     assert(io.level[0]==4 && io.level[1]==5);
@@ -71,7 +103,10 @@ int main(){
         if(i==2)f.ram[1]=0;
         assert(!q.probe(f) && !q.probe(f) && f.rings==(i==2?0:1) && !f.writes);
     }
+    struct Oversized:Firmware {void ring(){Firmware::ring();ram[5]=108;}};
+    Oversized bad;CanoePerf guarded;
+    assert(!guarded.probe(bad) && guarded.error==0x200 && !guarded.words);
     Firmware denied;CanoePerf r;denied.deny=true;
-    assert(r.probe(denied) && !r.apply(denied,2) && r.error==0x307 && denied.writes==2 && denied.level[0]==2);
+    assert(r.probe(denied) && !r.apply(denied,1) && r.error==0x307 && denied.writes==2 && denied.level[0]==2);
     puts("PDP SCMI: both OPP encodings, pagination, limits, restore, hysteresis, thermal guard, denied and lost transfers OK");
 }

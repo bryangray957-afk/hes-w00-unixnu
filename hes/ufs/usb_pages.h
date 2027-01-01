@@ -11,6 +11,9 @@ class UsbPages {
     bool (*verify)(void *,hesusb::Audit157 &,uint8_t *,uint8_t *,uint8_t *)=nullptr;
     bool stale=false;
 public:
+#ifdef HES_USB_BULK
+    const hesusb::BulkPages *bulk=nullptr;
+#endif
     UsbPages()=default;
     UsbPages(const UsbPages &)=delete;
     template<class M> bool bind(M &mem,uintptr_t id,uint64_t expected,uint8_t *table,
@@ -18,6 +21,9 @@ public:
         if(domain || !id || !table || !data || !transfer ||
            ((uintptr_t(table)|uintptr_t(data)|uintptr_t(transfer))&4095))return false;
         hesusb::Audit157 audit{};
+#ifdef HES_USB_BULK
+        audit.bulk=bulk;
+#endif
         if(!audit.verify(mem,table,data,true,transfer) || audit.saved[0]!=expected)return false;
         for(unsigned i=0;i<6;i++)pages[i]=audit.saved[i];
         domain=id;root=table;event=data;trb=transfer;memory=&mem;
@@ -32,6 +38,9 @@ public:
     bool revalidate(uintptr_t id,uint64_t expected){
         if(stale || !domain)return false;
         hesusb::Audit157 audit{};
+#ifdef HES_USB_BULK
+        audit.bulk=bulk;
+#endif
         if(id!=domain || expected!=pages[0] || !verify(memory,audit,root,event,trb)){
             stale=true;return false;
         }
@@ -43,6 +52,9 @@ public:
     bool excludes(uintptr_t id,uint64_t expected,uint64_t pa){
         if(!revalidate(id,expected))return false;
         for(auto pinned:pages)if(pa==pinned)return false;
+#ifdef HES_USB_BULK
+        if(bulk)for(auto pinned:bulk->pa)if(pa==pinned)return false;
+#endif
         return true;
     }
 };

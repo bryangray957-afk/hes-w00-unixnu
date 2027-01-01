@@ -1,0 +1,102 @@
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -175,6 +175,58 @@
+ 	__atomic_store_n(&hes_gate, 0, __ATOMIC_RELEASE);
+ 	return id;
+ }
++/* HES: repeated D4 samples survive event queue overflow. These counts
++ * cover BSD returns, not LaunchServices requests or window visibility.
++ * Never read arguments, pathnames or pointers supplied by a caller. */
++static unsigned hes_spawn_total, hes_spawn_errors, hes_exec_errors;
++static uint64_t hes_launch_failure;
++uint64_t hes_app_started;
++void hes_launch_snapshot(unsigned *);
++void
++hes_launch_snapshot(unsigned *out)
++{
++	uint64_t fail = __atomic_load_n(&hes_launch_failure, __ATOMIC_ACQUIRE);
++	uint64_t app = __atomic_load_n(&hes_app_started, __ATOMIC_ACQUIRE);
++	unsigned procs = (unsigned)__atomic_load_n(&nprocs, __ATOMIC_RELAXED);
++	unsigned limit = (unsigned)__atomic_load_n(&maxproc, __ATOMIC_RELAXED);
++	out[0] = __atomic_load_n(&hes_spawn_total, __ATOMIC_RELAXED);
++	out[1] = __atomic_load_n(&hes_spawn_errors, __ATOMIC_RELAXED);
++	out[2] = __atomic_load_n(&hes_exec_errors, __ATOMIC_RELAXED);
++	out[3] = (unsigned)(fail >> 32);
++	out[4] = ((unsigned)app << 24) | (unsigned)fail;
++	out[5] = (unsigned)(app >> 32);
++	out[6] = (procs < 65535 ? procs : 65535) << 16 | (limit < 65535 ? limit : 65535);
++}
++static void
++hes_launch_return(int pid, unsigned code, int error)
++{
++	bool spawn = code == SYS_posix_spawn;
++	if (spawn) __atomic_fetch_add(&hes_spawn_total, 1u, __ATOMIC_RELAXED);
++	if (error <= 0) return; /* EJUSTRETURN and ERESTART are not errno. */
++	bool image = spawn || code == SYS_execve;
++	if (!image && error != ENOSPC && error != EDQUOT && error != ENFILE &&
++	    error != EMFILE && error != EROFS && error != EIO) return;
++	static unsigned resources[6];
++	unsigned reason = error == ENOSPC ? 0 : error == EDQUOT ? 1 : error == ENFILE ? 2 :
++	    error == EMFILE ? 3 : error == EROFS ? 4 : 5;
++	unsigned *slot = spawn ? &hes_spawn_errors : image ? &hes_exec_errors : &resources[reason];
++	unsigned n = __atomic_add_fetch(slot, 1u, __ATOMIC_RELAXED);
++	if (!image && n > 4 && (n & (n-1))) return;
++	uint64_t ns;
++	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++	unsigned ms = (unsigned)(ns / 1000000);
++	unsigned kind = spawn ? (pid == 1 ? 1 : 2) : image ? 3 : 4;
++	if (image) {
++		uint64_t value = ((uint64_t)ms << 32) | (kind << 16) | ((unsigned)error & 65535u);
++		__atomic_store_n(&hes_launch_failure, value, __ATOMIC_RELEASE);
++	}
++	if (n <= 4 || !(n & (n-1))) {
++		char line[96];
++		snprintf(line, sizeof(line), "MARK APPERR %x %x %x %x %x %x",
++		    ms, kind, (unsigned)pid, code, (unsigned)error, n);
++		hes_record(line);
++	}
++}
+ extern void hes_early_line(unsigned, const char *);
+ extern void hes_user_row(unsigned, const char *);
+ void hes_mach_event(struct proc *, int);
+@@ -641,6 +693,11 @@
+ #if CONFIG_MACF
+ skip_syscall:
+ #endif /* CONFIG_MACF */
++	if (__improbable(code == SYS_posix_spawn || code == SYS_execve ||
++	    error == ENOSPC || error == EDQUOT || error == ENFILE || error == EMFILE ||
++	    error == EROFS || error == EIO)) {
++		hes_launch_return(pid, (unsigned)code, error);
++	}
+ 
+ 	unix_syscall_kprintf("code %d, error %d, results %x, %x (pid %d - %s, tid %lld)\n", code, error,
+ 	    uthread->uu_rval[0], uthread->uu_rval[1],
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -478,6 +478,13 @@
+ 	uint64_t ns;
+ 	char line[96];
+ 	absolutetime_to_nanoseconds(tick, &ns);
++	if (app) {
++		extern uint64_t hes_app_started;
++		unsigned id = !strcmp(name, "System Settings") ? 1 : !strcmp(name, "Safari") ? 2 :
++		    !strcmp(name, "Notes") ? 3 : !strcmp(name, "Calculator") ? 4 :
++		    !strcmp(name, "Preview") ? 5 : 6;
++		__atomic_store_n(&hes_app_started, ((ns / 1000000) << 32) | id, __ATOMIC_RELEASE);
++	}
+ 	snprintf(line, sizeof(line), "MARK GUI exec ms=%u pid=%d %.32s",
+ 	    (unsigned)(ns / 1000000), pid, name);
+ 	hes_record(line);
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1790,7 +1790,9 @@
+ 			"com.apple.WebKit.GPU", "bluetoothd", "BlueTool", "airportd",
+ 			"locationd", "timed", "com.apple.WebKit", "WiFiAgent",
+ 			"SafariLaunchAgent", "SafariBookmarksSyncAgent", "SafariNotificationAgent",
+-			"System Settings", "Network", "ControlCenter", "configd", "clocksyncd"
++			"System Settings", "Network", "ControlCenter", "configd", "clocksyncd",
++			"lsd", "runningboardd", "xpcproxy", "launchservicesd", "syspolicyd",
++			"Notes", "Calculator", "Preview", "TextEdit", "iconservicesd"
+ 		};
+ 		static unsigned events[sizeof(tracked) / sizeof(tracked[0])];
+ 		for (unsigned i = 0; i < sizeof(tracked) / sizeof(tracked[0]); ++i) {

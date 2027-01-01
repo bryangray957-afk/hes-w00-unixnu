@@ -120,6 +120,11 @@ for name,fmt in [('gen8_2_0_ifpc_pwrup_reglist','<I'),('gen8_2_0_pwrup_reglist',
     restore[name]=dict(raw_entries=len(entries),related=[[hex(v) for v in row] for row in entries if row[0] in focus])
 gbif=list(struct.iter_unpack('<II',data(links[0x90])))
 ao=list(struct.iter_unpack('<II',data(links[0x80])))
+clock=(root/'hes/gpu/HesClockGating.h').read_text()
+clock_ao=[(int(word,16),int(value,16)) for word,value in
+          re.findall(r'\{(0x23b\w+),(0x\w+)\}',clock)]
+check(links[0x80]=='gen8_2_0_ao_hwcg_regs' and clock_ao==ao and len(ao)==3,
+      'HES AO clock gating table differs from the active .117 KGSL core')
 gmu=(private/'gpu/src/IcelandGmu.h').read_text()
 # Pinned .117 module. Decode the version register and TBZ bit separately
 # from the staged source so that copying an older board's constants fails.

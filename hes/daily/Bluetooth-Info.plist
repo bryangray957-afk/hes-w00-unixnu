@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>org.unixnu.hes-bluetooth</string>
+<key>CFBundleName</key><string>蓝牙设备</string>
+<key>CFBundleExecutable</key><string>hes-bluetooth</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>在平板上搜索附近的蓝牙设备，并通过系统配对助理连接配件。</string>
+<key>NSBluetoothPeripheralUsageDescription</key><string>显示附近的蓝牙配件，供你选择。</string>
+</dict></plist>

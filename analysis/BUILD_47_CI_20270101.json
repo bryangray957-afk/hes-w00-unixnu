@@ -438,9 +438,46 @@
     "tooling_note": "The first wrapper attempt passed four source checks, then WSL Git could not resolve Windows worktree metadata. That tooling failure was retained in touch47_local_attempt1.json. The final six focused checks passed; git diff --check ran successfully through native Windows Git."
   },
   "source_hashes_match_commit": true,
-  "efi_built": false,
+  "efi_built": true,
   "hardware_booted": false,
   "tablet_fault_root_cause": "undetermined",
   "complete_goal_status": "active",
-  "finalized_local": "2027-01-01T18:37:02+08:00"
+  "finalized_local": "2027-01-01T18:37:02+08:00",
+  "local_ram_candidate": {
+    "kernel_commit": "9e6c13d16f94e79e41487ce1375144b567884587",
+    "bundler_commit": "e3ef70218c852347d4ed3b30794335d2eb49cd20",
+    "source_efi_sha256": "e5da18f795ac63884647618f325898a73629cbd8267712fc5f8911c0cde716ec",
+    "firmware_sha256": "eb08c54d18f709af0f2b74c809541906553eafe059dbc1267f0699daca4420b9",
+    "kernel_manifest": {
+      "device": "hes-w00",
+      "stage": "4a-a840-kernel",
+      "os_profile": "macos-27.3-26C5035r",
+      "commit": "9e6c13d16f94e79e41487ce1375144b567884587",
+      "kernel_raw_bytes": 148832256,
+      "kernel_raw_sha256": "0d1cafe53f9efb307d101861661fd53b0f05aa255a28485bab73118a1db34441",
+      "kernel_lzma_bytes": 24586738,
+      "kernel_lzma_sha256": "4c897eb8a1f8d17ead58992efa88509457fc2b3210a61f04f4fccc017e2c1146"
+    },
+    "efi_name": "hes-chain-stage4c2-v47-daily-check.efi",
+    "efi_bytes": 53472256,
+    "efi_sha256": "759a0504505c4b2ca9bcd21d172c85b37b262b23ee28579b87ab546ed59cf961",
+    "blocks_verified": 188,
+    "menu_entries": 31,
+    "original_entries_preserved": true,
+    "default": "xnu-daily-check",
+    "profile": "daily-check",
+    "profile_argument_bytes": 1020,
+    "longest_entry": "xnu-daily-check",
+    "longest_argument_bytes": 1020,
+    "sleep_disabled": 1,
+    "hardware_booted": false,
+    "files_sha256": {
+      "kernel.macho": "0d1cafe53f9efb307d101861661fd53b0f05aa255a28485bab73118a1db34441",
+      "kernel.macho.adt": "06b8750f20a2fa4cd678e1ed13b0e3c7eb35746d997d897c4ba2654664ac4e7f",
+      "kernel.macho.vroot": "19b108512e4fbdb2f5f59f820572dbf0492db3a5455775c7224df32c5c4e4d40",
+      "kernel.macho.trustcache": "2f3eb416ced2585557ad2672e04d6f033624f29fa2d3b39928f372e09afdd478",
+      "kernel.macho.gpuaddon": "4263a2fab72bf164ac30e1ec1cbfea75576afdcf2d52d1b5482781c79d9debd6",
+      "scratch-data.img": "5a9daa4c392cdac8ed466f3bb1408204211111c3a18e61238450237ea94d6fde"
+    }
+  }
 }

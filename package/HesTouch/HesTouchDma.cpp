@@ -9,10 +9,10 @@
  *
  * All transfers come from the touch worker thread; there is no locking here.
  *
- * QcomGeniSpi revision: the UniXNU gitlink names d73c35b while components.toml
- * pins eac47ba. The submodule is empty in our local UniXNU checkout, so the API
- * was checked against the eac47ba copy carried by UniXNU-fairlady. The
- * static_asserts below turn a different signature into a compile error.
+ * QcomGeniSpi contract: the pinned UniXNU gitlink is
+ * d73c35bae52f2404477c352239920ca5df8fba01. It returns after both DMA DONE
+ * flags, before necessarily observing master idle. Its timeout/IO path issues
+ * both DMA FSM resets without waiting for reset completion; we drain below.
  */
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -51,6 +51,7 @@ constexpr size_t   kAllocBytes      = 0x4000U; /* one 16 KiB logical page; three
 constexpr uint64_t kPhysicalMask    = 0x0000000FFFFFF000ULL; /* 36-bit output addresses */
 constexpr uint32_t kSpiDelayReg     = 0x278U;  /* SE_SPI_PRE_POST_CMD_DLY */
 constexpr unsigned kPollLimit       = 100000U; /* at least 100 ms of 1 us polls */
+constexpr unsigned kSettlePolls     = 1000U; /* at most 1 ms of extra 1 us delays */
 
 /* Global register space */
 constexpr uint32_t smrReg(uint32_t i)   { return 0x800U + 4U * i; }
@@ -110,6 +111,7 @@ struct DmaState {
 	uint32_t ttbr0 = 0U;
 	bool routed = false;
 	bool ready = false;
+	bool drained = true; /* no outstanding transfer before the first start */
 	volatile bool halted = false;
 	struct geni_spi spi = {};
 	struct hes_touch_clock clock = {};
@@ -123,6 +125,10 @@ struct DmaState {
 	int lastRc = 0;
 	uint32_t lastWanted = 0U;
 	uint32_t lastMoved = 0U;
+	unsigned settlePolls = 0U;
+	uint32_t lastEngineStatus = 0U;
+	uint32_t lastTxReset = 0U;
+	uint32_t lastRxReset = 0U;
 };
 
 DmaState gDma;
@@ -366,6 +372,40 @@ engineIdle()
 	return (rd(gDma.engine, SE_GENI_STATUS) & GENI_STATUS_M_ACTIVE) == 0U;
 }
 
+/* DONE and master-idle are separate observations. After a known upstream
+ * error, idle alone also says nothing about the two DMA resets it issued.
+ * Status bits remain latched here: no GIC handler clears them, and the pinned
+ * transfer clears stale TX/RX status before every new command. */
+bool
+settleTransfer(int rc)
+{
+	gDma.settlePolls = 0U;
+	gDma.lastEngineStatus = 0U;
+	gDma.lastTxReset = 0U;
+	gDma.lastRxReset = 0U;
+	if (rc != 0 && rc != GENI_ERR_TIMEOUT && rc != GENI_ERR_IO) {
+		return false; /* an unknown path provides no DMA completion proof */
+	}
+	for (;;) {
+		gDma.lastEngineStatus = rd(gDma.engine, SE_GENI_STATUS);
+		if (rc != 0) {
+			gDma.lastTxReset = rd(gDma.engine, SE_DMA_TX_IRQ_STAT);
+			gDma.lastRxReset = rd(gDma.engine, SE_DMA_RX_IRQ_STAT);
+		}
+		const bool resetsDone = rc == 0 ||
+		    ((gDma.lastTxReset & gDma.lastRxReset & GENI_DMA_RESET_DONE) != 0U);
+		if ((gDma.lastEngineStatus & GENI_STATUS_M_ACTIVE) == 0U && resetsDone) {
+			gDma.drained = true;
+			return true;
+		}
+		if (gDma.settlePolls == kSettlePolls) {
+			return false;
+		}
+		IODelay(1);
+		++gDma.settlePolls;
+	}
+}
+
 void
 planSleep(unsigned bytes)
 {
@@ -396,6 +436,11 @@ transfer(unsigned bytes)
 		gDma.phase = "context-lost";
 		return -ENXIO;
 	}
+	/* SET preserves the driver's other status enables; its GIC line remains
+	 * disabled. Arm reset completion before any error recovery can start. */
+	wr(gDma.engine, SE_DMA_TX_IRQ_EN_SET, GENI_DMA_RESET_DONE);
+	wr(gDma.engine, SE_DMA_RX_IRQ_EN_SET, GENI_DMA_RESET_DONE);
+	gDma.drained = false;
 	planSleep(bytes);
 	const int rc = geni_spi_transfer(&gDma.spi, gDma.tx.va, gDma.rx.va, bytes, 0);
 	gDma.sleepUntil = 0ULL;
@@ -406,7 +451,7 @@ transfer(unsigned bytes)
 	         : rc == GENI_ERR_TIMEOUT ? HES_TOUCH_DMA_STATUS_TIMEOUT : HES_TOUCH_DMA_STATUS_BUS_ERROR;
 	r.wanted = bytes;
 	r.moved = gDma.spi.last_rx_in;
-	r.engine_idle = engineIdle();
+	r.engine_idle = settleTransfer(rc); /* includes DMA completion/reset proof */
 	r.context_ok = contextHealthy();
 	gDma.lastRc = rc;
 	gDma.lastWanted = r.wanted;
@@ -424,9 +469,11 @@ transfer(unsigned bytes)
 	 * stop can then only write into its own window. */
 	gDma.halted = true;
 	gDma.phase = "halted";
-	printf("HES TOUCH: DMA halted rc=%d moved=%u/%u idle=%d ctx=%d fsr=%08x far=%08x m_irq=%08x\n",
+	printf("HES TOUCH: DMA halted rc=%d moved=%u/%u idle=%d ctx=%d fsr=%08x far=%08x m_irq=%08x "
+	       "drain=%u wait=%u se=%08x reset=%08x/%08x\n",
 	       rc, r.moved, r.wanted, r.engine_idle ? 1 : 0, r.context_ok ? 1 : 0,
-	       gDma.lastFsr, gDma.lastFar, gDma.spi.snap_irq);
+	       gDma.lastFsr, gDma.lastFar, gDma.spi.snap_irq, gDma.drained ? 1U : 0U,
+	       gDma.settlePolls, gDma.lastEngineStatus, gDma.lastTxReset, gDma.lastRxReset);
 	return -ENXIO;
 }
 
@@ -518,6 +565,9 @@ hes_touch_dma_read(uint32_t address, unsigned bytes, const uint8_t **payload)
 	if (!payload || !gDma.ready) {
 		return -EINVAL;
 	}
+	if (gDma.halted) {
+		return -ENXIO; /* do not modify a window that DMA may still own */
+	}
 	const unsigned wire = hes_touch_build_read(gDma.tx.va, HES_TOUCH_DMA_BYTES, address, bytes);
 	if (wire == 0U) {
 		return -EINVAL;
@@ -534,6 +584,9 @@ hes_touch_dma_write(uint32_t address, const uint8_t mailbox[HES_TOUCH_MAILBOX_BY
 {
 	if (!mailbox || !gDma.ready) {
 		return -EINVAL;
+	}
+	if (gDma.halted) {
+		return -ENXIO;
 	}
 	const unsigned wire = hes_touch_build_write(gDma.tx.va, HES_TOUCH_DMA_BYTES, address, mailbox);
 	return wire == 0U ? -EINVAL : transfer(wire);
@@ -553,7 +606,7 @@ hes_touch_dma_stop(void)
 	}
 	gDma.ready = false;
 	/* Give the context back only when nothing can still be using it. */
-	if (engineIdle() && contextOurs()) {
+	if (gDma.drained && engineIdle() && contextOurs()) {
 		unrouteStream();
 		if (!gDma.halted) {
 			gDma.phase = "off";
@@ -568,9 +621,11 @@ hes_touch_dma_format(char *buf, size_t cap)
 		return 0U;
 	}
 	const int n = snprintf(buf, cap,
-	    "dma=%s cb=%u smr=%u clk=%u->%uHz xfer=%u recov=%u last=%d:%u/%u fsr=%x far=%x",
+	    "dma=%s cb=%u smr=%u clk=%u->%uHz xfer=%u recov=%u last=%d:%u/%u fsr=%x far=%x "
+	    "drain=%u wait=%u se=%x reset=%x/%x",
 	    gDma.phase, gDma.plan.bank, gDma.plan.stream, gDma.clock.source_hz, gDma.clock.actual_hz,
 	    gDma.transfers, gDma.recovered, gDma.lastRc, gDma.lastMoved, gDma.lastWanted,
-	    gDma.lastFsr, gDma.lastFar);
+	    gDma.lastFsr, gDma.lastFar, gDma.drained ? 1U : 0U, gDma.settlePolls,
+	    gDma.lastEngineStatus, gDma.lastTxReset, gDma.lastRxReset);
 	return n <= 0 ? 0U : (static_cast<size_t>(n) < cap ? static_cast<size_t>(n) : cap - 1U);
 }

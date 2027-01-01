@@ -24,6 +24,13 @@ jobs:
           ref: 114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197
           path: UniXNU
 
+      - name: checkout pinned SPI dependency for production-path tests
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/QcomGeniSpi
+          ref: d73c35bae52f2404477c352239920ca5df8fba01
+          path: QcomGeniSpi
+
       - name: install dtc
         run: sudo apt-get update && sudo apt-get install -y device-tree-compiler
 
@@ -87,6 +94,12 @@ jobs:
       - name: host-test production ArmCpu interrupt entry and LPI routes
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_armcpu_irq.py' -v
+
+      - name: host-test production touch DMA settling and buffer lifetime
+        working-directory: device
+        env:
+          HES_QCOM_GENI_SPI_DIR: ${{ github.workspace }}/QcomGeniSpi
+        run: python3 -m unittest discover -s tests -p 'test_hes_touch_dma*.py' -v
 
       - name: host-test display, touch, and stage4c2 protocol code
         working-directory: device

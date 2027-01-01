@@ -859,7 +859,7 @@ run()
 		return;
 	}
 	gAddressesOk = checkInfo();
-	char dma[192];
+	char dma[256];
 	(void)hes_touch_dma_format(dma, sizeof(dma));
 	printf("HES TOUCH: THESCI1500 variant=%u frame=0x%x cmd=0x%x info=%s %s\n", gVersion.variant,
 	       gVersion.frame_address, gVersion.command_address, gAddressesOk ? "ok" : "mismatch", dma);

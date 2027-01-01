@@ -1,6 +1,32 @@
 #include "usb148.h"
 #include <cassert>
 int main(){
+ // Pre-powered handoff. Check every single-bit departure in all five
+ // registers, a torn snapshot, and a late transition from an invalid state.
+ for(unsigned k=0;k<164;k++){
+    unsigned g[64]={},a[8]={};
+    g[1]=0xfa22f800;a[6]=0xfa222800;g[6]=g[36]=g[37]=0x08000001;
+    unsigned *regs[]={g+1,a+6,g+6,g+36,g+37};
+    if(k<160)*regs[k/32]^=1u<<(k%32);
+    if(k==163)g[6]=0x88000001;
+    unsigned old=g[1],waits=0,samples=0;
+    Usb148 u;u.waitForClocks=true;u.jointStartup=k!=162;
+    u.probe([&](unsigned pa){return pa==0x139000?g:a;},[&](){
+        if(k==161 && !samples++)g[36]=0;
+    },[&](unsigned ms){
+        assert(ms==10 && !u.polls && g[1]==old);
+        if(k==163 && !waits)g[6]=0x08000001;
+        ++waits;
+    });
+    assert(g[1]==old && !u.polls);
+    if(k==160 || k==163){
+        assert(u.state==8 && u.inherited && u.after==old && !u.mismatch);
+        assert(waits==(k==163));
+    }else{
+        assert(u.state==2 && !u.inherited && u.mismatch);
+        if(k==162)assert(u.mismatch==5 && waits==3);
+    }
+ }
  for(unsigned mode=0;mode<4;++mode){
     unsigned g[64]={},a[8]={};
     g[1]=0x0222f801;a[6]=0xfa222800;g[6]=0x88000001;g[36]=g[37]=1;

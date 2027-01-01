@@ -31,31 +31,33 @@ static NSString *bytes(uint64_t n){
     BOOL stopping;
 #ifdef HES_USB_GUEST
     NSTextField *cable,*ports,*screen;
-    NSData *last;
+    NSData *last,*lastClocks;
 #endif
 }
 #ifdef HES_USB_GUEST
 - (void)readPort:(NSTimer *)timer {
     if(timer && !window.visible)return;
     io_service_t s=IOServiceGetMatchingService(kIOMainPortDefault,IOServiceMatching("HesBacklight"));
-    NSData *sample=nil;
+    NSData *sample=nil,*clocks=nil;
+    HesConnectorInfo info={0};
     if(s){
         sample=CFBridgingRelease(IORegistryEntryCreateCFProperty(s,CFSTR(HES_CONNECTOR_PROPERTY),kCFAllocatorDefault,0));
+        if(hesConnectorRead(sample,&info) && (info.result&0xffff00ffu)==0xd9010002u)
+            clocks=CFBridgingRelease(IORegistryEntryCreateCFProperty(s,CFSTR("HESUSBClocks"),kCFAllocatorDefault,0));
         IOObjectRelease(s);
     }
-    HesConnectorInfo info={0};
     if(!hesConnectorRead(sample,&info)){
         cable.stringValue=@"暂未收到 USB-C 状态";
         ports.stringValue=@"可继续使用下方的文件传输功能。";
         screen.stringValue=@"";
-        last=nil;
+        last=nil;lastClocks=nil;
         return;
     }
-    if([sample isEqualToData:last])return;
-    last=sample;
+    if([sample isEqualToData:last] && (lastClocks==clocks || [clocks isEqual:lastClocks]))return;
+    last=sample;lastClocks=clocks;
     cable.stringValue=hesConnectorCable(info);
     ports.stringValue=hesConnectorDevices(info);
-    screen.stringValue=hesConnectorDisplay(info);
+    screen.stringValue=hesConnectorClocks(info,clocks) ?: hesConnectorDisplay(info);
 }
 #endif
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {

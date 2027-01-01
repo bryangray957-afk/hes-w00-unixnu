@@ -19,6 +19,8 @@ extern "C" void hes_smmu_release(){IOLockUnlock(streamLock);}
 
 extern "C" {
 void hes_record(const char *);
+extern unsigned hes_irq_slow,hes_irq_handlers,hes_preempt_slow,hes_preempt_first[12];
+extern uint64_t hes_irq_peak;
 int sheng_fw_open(const char *,void **,uint64_t *);
 void sheng_fw_close(void *);
 bool iceland_adsp_start(unsigned);
@@ -186,6 +188,21 @@ void btSnapshot(unsigned sec){
 // can precede enumeration or overrun the small non-blocking event queue.
 void snapshot(unsigned second){
     btSnapshot(second);
+    // F6 and F8 keep the unslid call sites. Report only durations and
+    // counts here, outside the interrupt path, on the existing service tick.
+    if(second%5==1){
+        const auto n=[](unsigned *v){return __atomic_load_n(v,__ATOMIC_ACQUIRE);};
+        const unsigned irq=n(&hes_irq_slow),pre=n(&hes_preempt_slow);
+        static unsigned oldIrq,oldPre;
+        if(second%30==1 || oldIrq!=irq || oldPre!=pre){
+            char row[112];
+            const auto peak=__atomic_load_n(&hes_irq_peak,__ATOMIC_ACQUIRE);
+            snprintf(row,sizeof row,"MARK DAILY KGUARD %u %u %u %u %u %u",irq,n(&hes_irq_handlers),
+                unsigned(peak>>32),pre,n(hes_preempt_first),n(hes_preempt_first+6));
+            hes_record(row);
+            oldIrq=irq;oldPre=pre;
+        }
+    }
 #ifdef HES_VIDEO
     if(second%5==2){
         char line[152];

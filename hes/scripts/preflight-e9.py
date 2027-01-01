@@ -528,6 +528,9 @@ if desktop:
             print('Pageout starvation snapshot format linked',flush=True)
         assert not any(a.partition('=')[0] in ('interrupt-masked-debug-mode','sched_preemption_disable_debug_mode','wdt') for a in args)
         assert all(n in symbols for n in ('_hes_irq_peak','_hes_irq_slow'))
+        if os.getenv('HES_DAILY')=='1':
+            assert all(n in symbols for n in ('_hes_daily_guard','_hes_irq_handlers'))
+            assert b'hes-daily-guard\0' in kernel.read_bytes()
         assert b'hes-irq-trace\0' in kernel.read_bytes()
         subprocess.run([shim_python,'-B',root/'hes/scripts/test-hes-irq.py',kernel],check=True)
         print('Desktop IRQ/preemption timing: '+('diagnostic hooks enabled' if hes_hygiene.tracing()

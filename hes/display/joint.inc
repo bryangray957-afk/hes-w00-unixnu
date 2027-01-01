@@ -13,6 +13,7 @@ extern "C" unsigned hes_ws_activity[7],hes_present_counts[7];
 #ifdef HES_DAILY_ROUTES
 extern "C" void hes_launch_snapshot(unsigned *);
 extern "C" void hes_health_snapshot(unsigned *,unsigned);
+extern "C" unsigned hes_usb_clock_snapshot[6];
 #endif
 #ifdef HES_DPU
 extern "C" unsigned hes_dpu_counts[7];
@@ -231,6 +232,23 @@ static unsigned jointStart(){
         if(pa==0xa60c000)dwc=p;
         return p;
     },sync,[](unsigned ms){IOSleep(ms);},[](){},arg);
+#ifdef HES_DAILY_ROUTES
+    // Keep the failed handoff visible locally when no USB log can leave
+    // the tablet. Publish one immutable snapshot, never reread dead MMIO.
+    {
+        const auto &p=u.base.base.power;
+        hes_usb_clock_snapshot[0]=p.before;
+        hes_usb_clock_snapshot[1]=p.master;
+        hes_usb_clock_snapshot[2]=p.phy;
+        hes_usb_clock_snapshot[3]=p.cfg;
+        hes_usb_clock_snapshot[4]=p.agg;
+        __atomic_store_n(hes_usb_clock_snapshot+5,1u,__ATOMIC_RELEASE);
+        char info[108];
+        snprintf(info,sizeof info,"MARK DAILY USBGCC %u %u %u %u %u %u %u",u.state,
+            unsigned(p.inherited),p.before,p.master,p.phy,p.cfg,p.agg);
+        hes_record(info);
+    }
+#endif
     // Usb151 has now checked the clock state and controller signature.
     if(u.state==2)return 0xd9010002u|(u.base.base.power.mismatch<<8);
     if(u.state!=0x37)return 0xd9010000u|u.state;

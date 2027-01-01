@@ -5,6 +5,7 @@
 struct Usb148 {
     bool waitForClocks=false;
     bool jointStartup=false;
+    bool inherited=false;
     unsigned mismatch=0;
     unsigned state=0,polls=0,before=~0u,after=~0u,phy=~0u,master=~0u,cfg=~0u,agg=~0u;
     template<class Map,class Sync,class Delay> void probe(Map map,Sync sync,Delay delay){
@@ -15,16 +16,29 @@ struct Usb148 {
             phy=aux[6];master=gcc[6];cfg=gcc[0x90/4];agg=gcc[0x94/4];
             sync();
         };
-        // Recheck only the passive signature. Never repeat a vote or a failed power-up.
+        // D147 was sampled with the rail collapsed. D148/D149 confirmed the
+        // exact post-vote signature below. On bootloader handoff it can
+        // already be present. Never pulse SW_COLLAPSE to manufacture D147.
+        // Recheck every field before adopting it. The DWC3 halt, endpoint
+        // and CB3 ownership gates in Usb149..151 still apply.
+        const auto stable=[&](){
+            return gcc[1]==before && aux[6]==phy && gcc[6]==master &&
+                gcc[0x90/4]==cfg && gcc[0x94/4]==agg;
+        };
         for(unsigned i=0;;i++){
             before=gcc[1];
             sample();
+            const bool active=jointStartup && before==0xfa22f800u && phy==0xfa222800u &&
+                master==0x08000001u && cfg==0x08000001u && agg==0x08000001u;
             mismatch=(before!=0x0222f801u) | ((phy!=0xfa222800u)<<1) |
                      ((master!=0x88000001u)<<2) | (((cfg&0x80000001u)!=1)<<3) |
                      (((agg&0x80000001u)!=1)<<4);
-            if(mismatch)state=2;
-            else if(gcc[1]!=before||aux[6]!=phy||gcc[6]!=master||
-                    gcc[0x90/4]!=cfg||gcc[0x94/4]!=agg)state=3;
+            if(mismatch && !active)state=2;
+            else if(!stable())state=3;
+            else if(active){
+                inherited=true;after=before;mismatch=0;state=8;
+                return;
+            }
             else break;
             // Joint boot can race the platform clock handoff. Wait longer
             // only before the first write, with both pages already mapped.

@@ -214,7 +214,10 @@ long_trace=no_sites.replace('171840','292464').replace('176675','295296').replac
 for output in (timeline([no_sites,long_trace]),irq_report(None,[no_sites,long_trace])):
     rows='\n'.join(output)
     assert '12.186' in rows and '7.160' in rows and '12.304' in rows
-assert not list(timeline([long_trace.replace('292464','360000').replace('295296','360001')]))
+for n,band in ((360000,'15–25'),(600000,'25–35'),(839999,'25–35')):
+    row=long_trace.replace('292464',str(n)).replace('295296',str(n+1))
+    for result in (timeline([row]),irq_report(None,[row])):assert band in '\n'.join(result)
+assert not list(timeline([long_trace.replace('292464','840000').replace('295296','840001')]))
 
 detail=run_path(str(Path(__file__).with_name('login-display-report.py')))['boot_marker']
 for msg,expected in (

@@ -1088,7 +1088,7 @@ template<class Current> struct ControlPort243 {
                     }else if(!panicking && (delivered&127)==4 &&
                              (__atomic_load_n(&hes_preempt_first[6],__ATOMIC_ACQUIRE) ||
                               __atomic_load_n(&hes_preempt_first[0],__ATOMIC_ACQUIRE))){
-                        // Prefer the 10–15 ms record once published. Each band
+                        // Prefer the upper band once published. Each band
                         // is immutable. Do not consume a slot on quiet boots.
                         unsigned offset=__atomic_load_n(&hes_preempt_first[6],__ATOMIC_ACQUIRE)?6:0;
                         live[0]=0xf8000243;

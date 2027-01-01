@@ -26,6 +26,7 @@ unsigned hes_panel_status,hes_panel_request,hes_panel_position=2560;
 extern unsigned hes_wifi_session,hes_join_state,hes_net_rate[5];
 extern unsigned hes_touch_stage,hes_touch_reason,hes_diag_touch[5];
 unsigned hes_usb_state();
+unsigned hes_usb_clock_snapshot[6];
 unsigned hes_goodix_frames();
 extern volatile int32_t native_audio_stats[16];
 extern volatile uint32_t native_wifi_stats[29],native_bt_stats[16];
@@ -37,6 +38,7 @@ class HesBacklight : public IOService {
     unsigned lastJoin=~0u,lastPaired=~0u,lastUp=~0u;
     unsigned lastStage=~0u,lastReason=~0u,lastFrames=~0u,lastEvents=~0u,lastUSB=~0u;
     unsigned lastRate[5]={};
+    bool clocksPublished=false;
 #ifdef HES_DFPS
     uint64_t lastRefresh=~0ull;
 #endif
@@ -86,6 +88,8 @@ public:
         metric("HESInputPaired",__atomic_load_n(&hes_diag_touch[1],__ATOMIC_RELAXED),lastPaired);
         metric("HESInputUp",__atomic_load_n(&hes_diag_touch[3],__ATOMIC_RELAXED),lastUp);
         metric("HESUSBResult",hes_usb_state(),lastUSB);
+        if(!clocksPublished && __atomic_load_n(hes_usb_clock_snapshot+5,__ATOMIC_ACQUIRE))
+            clocksPublished=setProperty("HESUSBClocks",static_cast<void *>(hes_usb_clock_snapshot),5*sizeof(uint32_t));
     }
     IOReturn setProperties(OSObject *obj) override {
         auto *dict=OSDynamicCast(OSDictionary,obj);

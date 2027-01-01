@@ -42,6 +42,9 @@ for edge in (False,True):
             assert 'machine-timeouts' not in chosen
             reject(h.verify_tree,args,{**tree,h.NODE:{}},edge,trace)
         h.verify_tree(args,tree,edge,trace)
+        assert (h.GUARD in defaults)==(not trace)
+        reject(h.verify,args,{**defaults,h.GUARD:bytes(4)},edge,trace)
+        reject(h.verify,args+[h.GUARD+'=1'],defaults,edge,trace)
         reject(h.verify_tree,args,{**tree,('machine-timeouts',):{}},edge,trace)
         assert ('validation_disables=0x1000' if trace else 'validation_disables=0x1400') in args
         assert ('ml-timeout-interrupt-masked-b=8000000000' in args)==trace

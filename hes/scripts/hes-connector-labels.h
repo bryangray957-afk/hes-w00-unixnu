@@ -61,6 +61,14 @@ static NSString *hesConnectorCable(HesConnectorInfo s){
     }
     return @"正在识别 USB-C 连接…";
 }
+static inline NSString *hesConnectorClocks(HesConnectorInfo s,NSData *sample){
+    uint32_t words[5]={};
+    if((s.result&0xffff00ffu)!=0xd9010002u || ![sample isKindOfClass:NSData.class] ||
+        sample.length!=sizeof words)return nil;
+    [sample getBytes:words length:sizeof words];
+    return [NSString stringWithFormat:@"时钟读数  %08X  %08X  %08X  %08X  %08X",
+        words[0],words[1],words[2],words[3],words[4]];
+}
 static NSString *hesConnectorDevices(HesConnectorInfo s){
     if(s.result!=~0u && s.result!=~1u){
         NSString *why=@"控制器未能启动";
@@ -84,6 +92,11 @@ static NSString *hesConnectorDevices(HesConnectorInfo s){
             }
         }
         switch(s.result>>16){
+            case 0xd901:
+                if((s.result&255)==2)why=@"启动时 USB 电源或时钟未就绪";
+                else if((s.result&255)==3)why=@"启动时 USB 时钟状态变化";
+                else why=@"启动时 USB 硬件交接未完成";
+                break;
             case 0xe606:why=(s.result&0x80)?@"设备通道清理未完成":@"设备会话已结束";break;
             case 0xe607:case 0xe608:why=@"控制器复位未完成";break;
             case 0xe60a:why=@"OTG 通道已停止";break;

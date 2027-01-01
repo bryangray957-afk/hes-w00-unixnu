@@ -29,7 +29,7 @@ struct Mock151 {
     }
 };
 int main(){
- for(unsigned m=0;m<23;m++){
+ for(unsigned warm=0;warm<2;warm++)for(unsigned m=0;m<23;m++){
     unsigned g[1024]={},a[1024]={},d[1024]={},s[1024]={},attr[1024]={};
     alignas(8) unsigned cb[1024]={};
     g[1]=0x0222f801;a[6]=0xfa222800;g[6]=0x88000001;g[36]=g[37]=0x08000001;
@@ -45,6 +45,10 @@ int main(){
     Mock151::fail=m==7?4096:m==8?16384:0;
     unsigned delays=0;
     Usb151 u;
+    if(warm){
+        u.base.base.power.jointStartup=true;
+        g[1]=0xfa22f800;g[6]=0x08000001;
+    }
     u.probe<Mock151>([&](unsigned pa)->unsigned*{
         switch(pa){
         case 0x139000:return g;
@@ -86,6 +90,8 @@ int main(){
                          0x26,0x36,0x36,0x36,0x36,0x36};
     if(u.state!=expected[m])fprintf(stderr,"mode %u stage %x bank %x event %x\n",m,u.state,u.bank.stage,u.event.step);
     assert(u.state==expected[m]&&!Mock151::live);
+    assert(u.base.base.power.inherited==bool(warm));
+    assert(u.base.base.power.polls==!warm);
     if(m==6)assert(u.words[0]==0xa0000000&&u.words[2]==4096);
     if(u.state==0x37)assert(u.bank.stage==8&&u.event.step==5);
  }

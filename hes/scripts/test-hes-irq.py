@@ -79,6 +79,20 @@ def preempt(cpu,addr,thread,stack,slide,load,write,read,preempt_offset):
     run(370000,10000,True,threshold=360000,enabled=False)
     if traced:
         assert not read('hes_preempt_slow',4)
+        if 'hes_daily_guard' in addr:
+            write('hes_daily_guard',1,4)
+            run(360000,0,True,threshold=360000,enabled=True)
+            run(360000,0,True,threshold=350000,enabled=False)
+            for n in (359999,360000,599999,600000,839999,840000):
+                run(n+8,8,n==840000,threshold=360000,enabled=False)
+            assert read('hes_preempt_slow',4)==4
+            assert read(first,4)==360000
+            assert int.from_bytes(cpu.mem_read(addr[first]+24,4),'little')==600000
+            write('hes_daily_guard',0,4)
+            write('hes_preempt_slow',0,4)
+            write('hes_preempt_claimed',0,4)
+            write(first,0,48)
+            print('Daily preemption: 15/25 ms events, 35 ms hard ceiling and mismatched policy OK')
         run(gross,gross-net,False)
         record=struct.pack('<6I',net,gross,0,0x08114000-slide,0x08f07c0c-slide,0x0bcac410-slide)
         assert cpu.mem_read(addr[first],24)==record,cpu.mem_read(addr[first],24).hex()
@@ -210,6 +224,23 @@ def replay(path, legacy, events=None):
     if legacy:
         print('Original image reproduced masked interrupt timeout at 13170 ticks')
         return
+    if 'hes_daily_guard' in addr:
+        write('hes_daily_guard',1,4)
+        write('hes_irq_handlers',0,4)
+        run(192000,panic,limit=192000)
+        run(192000,panic,trace=False,limit=191999)
+        run(0xf9999,('timeout',2),trace=False,limit=192000,stackshot=True)
+        for handler in (False,True):
+            for n in (191999,192000,839999,840000):
+                run(n,resume if n<840000 else ('timeout',int(handler)),
+                    trace=False,limit=192000,handler=handler)
+            run(840000,('timeout',int(handler)),trace=False,limit=840000,handler=handler)
+        assert read('hes_irq_slow',4)==4 and read('hes_irq_handlers',4)==2
+        assert read('hes_irq_peak')>>32==839999
+        write('hes_irq_slow',0,4)
+        write('hes_irq_peak',0)
+        write('hes_daily_guard',0,4)
+        print('Daily IRQ: 8 ms event, ordinary + handler 35 ms hard ceiling and stackshot OK')
     run(12000,resume)
     assert read('hes_irq_slow',4)==1
     run(real,resume,site=0x08110004)

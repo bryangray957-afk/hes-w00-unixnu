@@ -4,6 +4,7 @@ import struct
 
 IRQ='hes-irq-trace'
 PREEMPT='hes-preempt-trace'
+GUARD='hes-daily-guard'
 TIMEOUT='ml-timeout-interrupt-masked-b'
 # osfmk/kern/debug.h. Never disable either duration check. Skip only the
 # auxiliary PMCs on daily builds and keep the separate MADVISE_FREE choice.
@@ -13,7 +14,8 @@ LIMIT='8000000000'
 NODE=('chosen','machine-timeouts')
 # machine_timeout_bsd_init() starts again from the built-in defaults.
 # Supply both runs, in picoseconds. The boot IRQ ceiling stays below the
-# desktop 0xd0000 ticks. The steady-state ceiling matches Ub36HZ.
+# desktop 0xd0000 ticks. Steady-state sampling starts at 8/15 ms, with
+# an explicit board guard retaining a 35 ms upper bound for both.
 DAILY={'interrupt-masked':35_000_000_000,'interrupt-masked-b':8_000_000_000,
        'sched-preemption':15_000_000_000,'sched-preemption-b':15_000_000_000}
 
@@ -34,6 +36,7 @@ def verify(args,defaults,edge,trace):
         'validation_disables':[mask(trace)],
         IRQ:[IRQ+'=1'] if trace else [],
         PREEMPT:[PREEMPT+'=1'] if trace and not placed else [],
+        GUARD:[],
         TIMEOUT:[TIMEOUT+'='+LIMIT] if trace else [],
         'wdt':[], 'interrupt-masked-debug-mode':[], 'sched_preemption_disable_debug_mode':[],
         'serverperfmode':[], '-enable_kprintf_spam':[],
@@ -47,7 +50,7 @@ def verify(args,defaults,edge,trace):
         if actual!=values:
             raise ValueError(f'Unexpected desktop timing setting: {key}')
         if defaults is not None:
-            dt=struct.pack('<I',1) if placed and key==PREEMPT else None
+            dt=struct.pack('<I',1) if ((placed and key==PREEMPT) or (not trace and key==GUARD)) else None
             if defaults.get(key)!=dt:
                 raise ValueError(f'Unexpected timing default: {key}')
 

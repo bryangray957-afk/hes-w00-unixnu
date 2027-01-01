@@ -17,11 +17,11 @@ flags=(-std=c++17 -Ihes/usb -I"$tmp" -O1 -Wall -Wextra -Werror -fsanitize=addres
 sed '/^#include "HesGeniWire.h"/d' hes/usb/HesWcdSwitch.cpp > "$tmp/wcd-wire.inc"
 "$CXX" "${flags[@]}" -Isheng/package hes/tests/wcd-retire.cpp -o "$tmp/wcd-retire"
 "$tmp/wcd-retire"
-for test in display/test-usb151 usb/test-hs243; do
+for test in display/test-usb148 display/test-usb149 display/test-usb150 display/test-usb151 usb/test-hs243; do
     "$CXX" "${flags[@]}" -DHES_USB_DUAL_ROLE=1 "hes/$test.cpp" -o "$tmp/cold"
     "$tmp/cold"
 done
-echo 'HES cold handoff, SOFFN rollover and disabled event ring checks OK'
+echo 'HES cold and pre-powered handoff, SOFFN rollover and disabled event ring checks OK'
 echo 'HES cold EP0/EP1: 312 profiles, stock clocks before reset, completion, ownership and timeout OK'
 "$CXX" "${flags[@]}" hes/usb/test-stock243.cpp -o "$tmp/after-reset"
 "$tmp/after-reset"

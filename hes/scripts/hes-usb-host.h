@@ -40,6 +40,31 @@ static int is_device(IOUSBDeviceInterface500 **dev){
     }
     return 1;
 }
+// SetAlternateInterface can return as soon as the status packet is on
+// the wire. HES commits that change in the EP0 completion handler and
+// programs the two bulk endpoints before serving the next SETUP. Read
+// the live interface (not the host stack's cached alternate) before
+// issuing the first OUT. No timer, interface seizure or device reset.
+static int confirm_control(IOUSBInterfaceInterface500 **p,UInt8 type,UInt8 request,
+                           UInt16 index,UInt16 size,UInt8 expected){
+    UInt8 reply[2]={0xff,0xff};
+    IOUSBDevRequestTO q={0};
+    q.bmRequestType=type;q.bRequest=request;q.wIndex=index;
+    q.pData=reply;q.wLength=size;
+    q.noDataTimeout=1000;q.completionTimeout=1500;
+    IOReturn rc=(*p)->ControlRequestTO(p,0,&q);
+    if(rc || q.wLenDone!=size || reply[0]!=expected || (size==2 && reply[1])){
+        fprintf(stderr,"USB 接口未就绪，请求 0x%02x，端点 0x%02x，返回 0x%08x，收到 %u 字节\n",
+                request,index,rc,(unsigned)q.wLenDone);
+        return 0;
+    }
+    return 1;
+}
+static int confirm_endpoints(IOUSBInterfaceInterface500 **p){
+    return confirm_control(p,0x81,10,0,1,HES_BULK_ALT) &&
+           confirm_control(p,0x82,0,HES_BULK_OUT,2,0) &&
+           confirm_control(p,0x82,0,HES_BULK_IN,2,0);
+}
 static int acquire(IOUSBDeviceInterface500 **dev){
     IOUSBFindInterfaceRequest req={255,0xffff,0xffff,0xffff};
     io_iterator_t it=0;
@@ -69,7 +94,7 @@ static int acquire(IOUSBDeviceInterface500 **dev){
            (max!=64 && max!=512 && max!=1024))return 0;
         pipes[dir]=r;
     }
-    return pipes[0] && pipes[1];
+    return pipes[0] && pipes[1] && confirm_endpoints(p);
 }
 static int connect_link(void){
     CFMutableDictionaryRef match=IOServiceMatching("IOUSBHostDevice");
@@ -117,7 +142,8 @@ static int exchange_block(int sending,void *block){
     IOReturn result=sending?(*p)->WritePipeTO(p,pipes[0],block,n,45000,50000):
                             (*p)->ReadPipeTO(p,pipes[1],block,&n,45000,50000);
     if(result || n!=HES_BULK_BLOCK){
-        fprintf(stderr,"USB 传输失败 0x%08x，完成 %u 字节\n",result,result?0:n);
+        fprintf(stderr,"USB %s 端点传输失败 0x%08x，完成 %u 字节\n",
+                sending?"OUT":"IN",result,result?0:n);
         return 0;
     }
     return 1;

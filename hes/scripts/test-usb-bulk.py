@@ -47,6 +47,12 @@ with tempfile.TemporaryDirectory() as work:
                     '-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all',
                     src.parents[1]/'tests/connector.mm','-framework','Foundation','-o',tool],check=True)
     subprocess.run([tool],check=True)
+    subprocess.run(['xcrun','clang','-std=gnu17','-Wall','-Wextra','-Werror',
+                    '-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                    src.parents[1]/'tests/usb-host-ready.c','-framework','IOKit',
+                    '-framework','CoreFoundation','-o',tool],check=True)
+    mock=subprocess.run([tool],stderr=subprocess.PIPE,check=True)
+    assert mock.stderr.count('USB 接口未就绪'.encode())==11
     window=['-DHES_USB_WINDOW','-fobjc-arc','-Wno-unused-parameter',src.with_name('hes-usb-window.m'),'-framework','AppKit']
     for flags in ([*window,'-DHES_USB_GUEST','-framework','IOKit','-target','arm64e-apple-macos27.0'],
                   [*window,'-framework','IOKit','-framework','CoreFoundation'],

@@ -2,6 +2,12 @@ import runpy
 from pathlib import Path
 parse=runpy.run_path(str(Path(__file__).with_name('daily-report.py')))['parse']
 def marker(entry,msg):return f'{entry} tick=23 #critical-4 MARK {msg}\n'
+regs=' '.join(map(str,(0xfa22f800,0x08000001,0xfa222800,0x08000001,0x08000001)))
+sample=parse([marker(4,'DAILY USBGCC 55 1 '+regs),marker(4,'DAILY USBGCC 55 1 0 0 0 0 0'),
+              marker(4,'DAILY KGUARD 1 1 192000 2 360000 600000'),
+              marker(4,'DAILY KGUARD 1 3 192000 2 360000 600000')])['4']
+assert len(sample.usb)==1 and 'inherited=1 GDSC=0xfa22f800 MASTER=0x08000001' in sample.usb[0]
+assert any('peak_ms=8.000 preemption=2 first_ms=15.000/25.000' in s for s in sample.report())
 rows=[marker(1,'VM4K ms=7700 free=1 goal=2 avail=3 wire=4 comp=5'),
       marker(1,'DAILY NET 6 0 5785 -48 8722 3 2 4'),
       marker(2,'DAILY NET 2 0 0 0 0 0 0 0'),

@@ -88,6 +88,7 @@ def settings(env,domain,digest,trust):
     else:
         if 'machine-timeouts' in chosen:raise ValueError('conflicting timeout profile')
         chosen['machine-timeouts']={'u64':dict(hes_hygiene.DAILY)}
+        defaults[hes_hygiene.GUARD]=1
     if on('EDGE'):args.append('armcpu-edge=1')
     if on('C4'):require('ALB_DAILY','EDGE','IDLE_POWER')
     else:args.append('armcpu-spi-ipi=1')

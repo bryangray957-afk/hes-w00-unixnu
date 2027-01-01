@@ -4,9 +4,11 @@
 
 This experimental UniXNU port boots macOS 27.3 (26C5035r) on the HES-W00 (SM8850P, Adreno 840). Finder and Dock have appeared on hardware. Landscape touch, manual brightness and Wi-Fi have worked across test builds. The 2304 × 1440 panel has switched between 60 and 165 Hz, though transitions can fail and scrolling can stall.
 
-On the Qs8sRT test build, touch and both haptic actuators responded. The standalone Bluetooth panel found the test accessory, while System Settings did not. USB negotiated 480 Mb/s. Hardware video decoding produced output alongside firmware errors. Chassis lighting and fan speed remain unconfirmed.
+On F5YoQz, both the tablet running macOS and the connected Mac reported a **5 Gb/s USB link**. File transfer throughput remains unmeasured. The fan returned multiple tachometer readings, and the panel switched between 60 and 165 Hz in both directions. An earlier build, qWxOkF, rebooted after the desktop went black. The cause remains unknown.
 
-The [January 1 audit](hes/AUDIT-61b17e2.md) covers 64 findings. The team changed code for 60, implemented a temporary solution for one and found insufficient evidence for three. Changes to USB reset, video recovery, fan readback and kernel timeout handling still need on-device validation. See [desktop history](hes/BALDUR.md) and [daily board configuration](hes/board-daily.toml).
+On the Qs8sRT test build, touch and both haptic actuators responded. The standalone Bluetooth panel found the test accessory, while System Settings did not. Hardware video decoding produced output alongside firmware errors. Chassis lighting did not turn on.
+
+The [January 1 audit](hes/AUDIT-61b17e2.md) covers 64 findings. The team changed code for 60, implemented a temporary solution for one and found insufficient evidence for three. The source update covers USB connection detection, display diagnostics and [XNU timeout handling](hes/patches/xnu/PATCHES.md). See [desktop history](hes/BALDUR.md) and [daily board configuration](hes/board-daily.toml).
 
 > This is a source release. It excludes boot images, proprietary firmware and macOS files. The experimental Data volume is temporary. Reusing another device’s disk layout can cause data loss or prevent booting.
 

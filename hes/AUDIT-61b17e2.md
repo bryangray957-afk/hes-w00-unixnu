@@ -11,7 +11,7 @@
 
 “已改”只描述源码中列出的缺陷，依据是编译、回放、故障注入或真机记录。不能据此认定外设已全部可用。H1yw8V 时有 25 项已改、3 项与证据不符、36 项尚在查。当前有 1 项采用报告允许的过渡实现，OTG 仍需做逐次 DMA 隔离。没有按报告中三处与平台实现矛盾的建议改动硬件。
 
-最近一次上机是 [Qs8sRT](DRIVERS.md)。触摸、左右振动、60 与 165 Hz 双向切换有实测。USB 最后为 480 Mb/s，蓝牙独立窗口能看到用户的配件，系统页看不到。背灯未亮，风扇未证实转速。视频有硬件输出也有固件报错。下述 USB RESET、风扇读回、视频恢复、内核超时保护和源码整理包含上机后的修改。持久 Data 仍停用。
+最近一次上机是 [F5YoQz](DRIVERS.md)。客端 macOS 与 Mac 都记录到 5 Gb/s，风扇有测速反馈，面板 60 与 165 Hz 双向切换。上一版 qWxOkF 进入桌面后黑屏重启，原因未定。Qs8sRT 的左右振动有用户确认，蓝牙独立窗口能看到配件，系统页看不到，背灯未亮。旧版视频既有硬件输出也有固件报错。详见[分版记录](DRIVERS.md)。持久 Data 仍停用。
 
 ## 内核、设备所有权与数据完整性
 
@@ -29,7 +29,7 @@
 | P0-10 | 已改 | [MCQ](ufs/canoe_mcq.h) 校验标志、状态、标签与大端残量，只有明确整笔未执行的忙请求可重试。隔离 Data CHECK，拒绝不完整的成功响应，修正 256 页计数回绕。[故障注入](ufs/test-canoe-data.py)。未写盘复测。 |
 | P0-11 | 已改 | [DRV2 TCS0](daily/HesRsc.inc) 共用事务锁与独立短 IRQ 锁，核对空闲和迟到应答。[共享投票](daily/HesRsc.h) 对电平取高、带宽分量分别取高、使能位合并，拒绝未知或全零基线。[测试](tests/rsc.cpp)。 |
 | P0-12 | 已改 | [快速重启](patches/xnu/hes-fb-arbiter.patch) 与系统共用 SPMI 仲裁，映射成功后缓存，失败可恢复。USB 与桌面入口均覆盖。 |
-| P0-13 | 已改 | [时限配置](scripts/hes_hygiene.py) 恢复日用两项检查，0x1400 仅保留原 MADVISE_FREE 选项并关闭额外 PMC 采样。早期关中断 35 ms，BSD 初始化后 8 ms，禁止抢占净时长均为 15 ms。诊断采样独立启用。[成品 ARM64 回放](scripts/test-hes-irq.py)与[配置破坏测试](scripts/test-hes-hygiene.py)。这两种检查在恢复中断或抢占时判定，不替代硬件看门狗。 |
+| P0-13 | 已改 | [时限配置](scripts/hes_hygiene.py) 恢复日用两项检查，0x1400 仅保留原 MADVISE_FREE 选项并关闭额外 PMC 采样。早期关中断限值 35 ms，BSD 初始化后从 8 ms 开始记录，禁止抢占净时长从 15 ms 开始记录。[日用保护](patches/xnu/hes-duration-guard.patch)保留 35 ms 硬上限，诊断采样独立启用。[成品 ARM64 回放](scripts/test-hes-irq.py)与[配置破坏测试](scripts/test-hes-hygiene.py)。这两种检查在恢复中断或抢占时判定，不替代硬件看门狗。 |
 
 ## 驱动、恢复和构建
 
@@ -46,7 +46,7 @@
 | P1-9 | 已改 | [GENI UART](daily/HesBtUart.inc) 超时先取消再中止，仍忙时不重发。另做切速重查、共享供电和固件迟到恢复。[回放](tests/bt-stock-transport.py)。 |
 | P1-10 | 已改 | [RGB 发现](daily/HesRgb.h) 订阅空回复、非默认实例及迟到 SUID，长期低频再查。[QRTR](daily/HesSensorRoutes.h) 注册失败可重试并回滚，灯具缺席不阻断 IMU。 |
 | P1-11 | 已改 | [RGB 协议](daily/HesRgbWire.h) 按 protobuf 默认值处理缺失的序号 0，接受多个合法 SUID，跳过未知字段和事件，单项异常不丢弃整批。[原厂回放](tests/rgb-stock.py)。 |
-| P1-12 | 已改 | [风扇](daily/HesFan.h) 区分采样忙、失速和过速，冷启稳定期 4 秒。确认断电后仅恢复可重试故障。LPG 子型 11 允许已证实的 0xa4 写、0x80 读，送电前复核占空比。[模拟](tests/fan.cpp)。 |
+| P1-12 | 已改 | [风扇](daily/HesFan.h) 区分采样忙、失速和过速，冷启稳定期 4 秒。确认断电后仅恢复可重试故障。LPG 子型 11 允许已证实的 0xa4 写、0x80 读，送电前复核占空比。F5YoQz 目标 7,000 rpm，收到多次真实转速。[模拟](tests/fan.cpp)。 |
 | P1-13 | 已改 | [双侧振动](daily/HesHaptics.cpp) 按归属申请 EGPIO，支持非 XO 分频，GCC 投票串行化。按[原厂回放](tests/haptics-stock.py)补模拟参数，增益限 64/128、15 ms、保留旁路不强开升压。用户确认有振动。 |
 | P1-14 | 已改 | [功放总线](daily/HesAmpBus.inc) 复用已建立的映射并串行化 GCC 投票。[工作线程](daily/HesAudioWorker.inc) 可等待 ADSP 和重试启动、功放读取及服务发布，避免重复构造已注册对象。[模拟](tests/amp-bus.cpp)。 |
 | P1-15 | 已改 | [麦克风 HAL](daily/HesMicHal.inc) 用 epoch 校验读回，失步先清零再重新同步。[PRM](daily/HesMicPower.inc) 在 DSP 仍在线时清理投票。[测试](tests/mic-hal.c)。 |
@@ -90,7 +90,7 @@
 | P2-10 | 已改 | [触控看门狗](package/HesGoodixIRQ.cpp) 清理过期轨迹和方向状态。[SE DMA](package/HesSeDma.h) 使用外共享域同步。[测试](tests/se_dma.cpp)。 |
 | P2-11 | 已改 | [ArmCpu](patches/deps/armcpu.patch) 使用设备树 GIC 地址，SPI 仅接受 32 至 1019，移除日用测试符号。模拟遍历 1,024 个 ID。 |
 | P2-12 | 已改 | [客端安装](scripts/hes-checked-install.h) 先在私有目录取得对象再验身份和摘要，精简子进程环境。[重启请求](patches/xnu/hes-desktop-fastboot.patch) 由受信工具提交限时单次票据。[USB 文件工具](scripts/hes-usb.c) 检查测试描述符，HSB2 用双向随机数和 HMAC 认证。传输内容仍是明文，主客端需配套。 |
-| P2-13 | 已改 | [日用导出](scripts/hes_sources.py) 使用源码清单和独立归档，[XNU](patches/xnu/PATCHES.md) 从 123 份合并为 24 份，合并时源码树一致。[UEFI](scripts/prepare-uefi.py) 分离板级模块和模板，24 种配置逐文件对照。保留完整开发目录中的历史版本。 |
+| P2-13 | 已改 | [日用导出](scripts/hes_sources.py) 使用源码清单和独立归档，[XNU](patches/xnu/PATCHES.md) 从 123 份合并为 24 份，[独立回放](tests/xnu-series.py)所得树一致。合并后另加 1 份时限补丁。[UEFI](scripts/prepare-uefi.py) 分离板级模块和模板，24 种配置逐文件对照。保留完整开发目录中的历史版本。 |
 
 ## 如何复核
 

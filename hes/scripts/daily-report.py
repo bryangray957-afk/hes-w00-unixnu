@@ -11,7 +11,7 @@ WIDTH=dict(NET=8,RATE=6,JOIN=3,WIFI=3,WLANUI=7,SCAN=8,SCANWAIT=1,EDGE=3,BAT=3,PO
            HAPTICPROBE=4,HAPTICPLAY=4,RGBRAIL=3,RGBIDS=3,FANBUSY=3,
            BTBOARD=3,BTRECOVER=6,PANELRATE=6,VTFLOW=14,VTRECOVER=8,VIDEO=14,USBRESET=8,
            MOTION=6,RGB=7,RGBLINK=9,RGBQUERY=4,SENSORFS=8,FAN=7,FANROUTE=6,FANCTRL=7,RGBPOWER=3,PSCI=3,SENSORPD=6,HAPTIC=7,HAPTICERR=3,MIC=3,DPAUDIO=3,DPAHIST=4,TYPEC=5,UCSI=8,USBROLE=4,USBHALT=3,USBSPEED=2,USBPIPE=4,XHCI=4,OTG=5,
-           DPALT=4,DPLINK=9,DPHEAD=4,DPDPU=7,DPHIST=9,DPTRACE=9,USBBOOT=2,USBCLOCK=3)
+           DPALT=4,DPLINK=9,DPHEAD=4,DPDPU=7,DPHIST=9,DPTRACE=9,USBBOOT=2,USBCLOCK=3,USBGCC=7,KGUARD=6)
 LINE=re.compile(r'(\d+) (?:tick=\d+ #(?:priority-|critical-|frame-)?\d+ )?MARK (.*)')
 SAMPLE=re.compile(r'DAILY ([A-Z]+[01]?)((?: -?\d{1,10}){1,14})')
 PMIC=re.compile(r'PMIC n=(\d{1,10}) rc=(\d{1,10}) retry=(\d{1,2}) peak_ms=(\d{1,10})')
@@ -131,6 +131,12 @@ def usb_event(key,value):
         role,_,seq,version,err=value
         if role in USB_ROLES:
             return f'Type-C role={USB_ROLES[role]} generation={seq} UCSI=0x{version:x} errors={err}'
+    elif key=='USBGCC':
+        stage,active,gdsc,master,phy,cfg,agg=value
+        if stage>0x37 or active>1:return
+        if active and (gdsc,master,phy,cfg,agg)!=(0xfa22f800,0x08000001,0xfa222800,0x08000001,0x08000001):return
+        return (f'USB clock handoff stage={stage:#x} inherited={active} GDSC={gdsc:#010x} '
+                f'MASTER={master:#010x} PHY={phy:#010x} CFG={cfg:#010x} AGG={agg:#010x}')
     elif key=='USBCLOCK':
         pair,pipe,reset=value
         if pair in (0,1,2,3) and pipe in (0,1) and reset in (0,1):
@@ -309,7 +315,11 @@ class Device:
                 if not step and (not chip or (key=='HAPTICPLAY' and detail!=7)):return
                 self.last[key+str(side)]=value
                 return
-            if key in ('TYPEC','UCSI','USBBOOT','USBCLOCK','USBSPEED','USBRESET','USBPIPE','USBROLE','USBHALT','XHCI','OTG','DPALT','DPLINK','DPHEAD','DPDPU','DPHIST','DPTRACE','DPAHIST'):
+            if key=='KGUARD':
+                irq,handlers,peak,pre,a,b=value
+                if (min(value)<0 or max(value)>0xffffffff or handlers>irq or peak>=0xd0000 or
+                    (a and not 120000<=a<840000) or (b and not 240000<=b<840000)):return
+            if key in ('TYPEC','UCSI','USBBOOT','USBCLOCK','USBGCC','USBSPEED','USBRESET','USBPIPE','USBROLE','USBHALT','XHCI','OTG','DPALT','DPLINK','DPHEAD','DPDPU','DPHIST','DPTRACE','DPAHIST'):
                 event=usb_event(key,value)
                 if event and (not self.usb or self.usb[-1]!=event):
                     self.usb.append(event)
@@ -512,6 +522,10 @@ class Device:
             yield (f'Iris stage={st}/{rc} mmu={mmu} paravirt={driver} clients={clients} messages={msgs} '
                    f'refused={refused} opened={opened} closed={closed} decoded={decoded} '
                    f'frame_errors={bad} firmware_errors={fw} pas={pas} clock={clock}')
+        if 'KGUARD' in self.last:
+            irq,handlers,peak,pre,a,b=self.last['KGUARD']
+            yield (f'Kernel overruns IRQ={irq} in_handler={handlers} peak_ms={peak/24000:.3f} '
+                   f'preemption={pre} first_ms={a/24000:.3f}/{b/24000:.3f}')
         if 'VTRECOVER' in self.last:
             faults,skips,restarts,restored,fmt,w,h,streak=self.last['VTRECOVER']
             codec={int.from_bytes(f,'big'): f.decode() for f in (b'avc1',b'hvc1',b'hev1',b'vp09',b'av01')}

@@ -1,0 +1,71 @@
+--- a/osfmk/arm/machine_routines_common.c
++++ b/osfmk/arm/machine_routines_common.c
+@@ -909,6 +909,12 @@
+  * sample point, but use the arm_init.c desktop ceiling for ordinary
+  * masked sections. No printing, allocations or locks while masked. */
+ TUNABLE(bool, hes_irq_trace, "hes-irq-trace", false);
++/* HES 24 MHz only. Keep XNU's panic path for stackshots, boot,
++ * foreign thresholds and the desktop hard ceiling. A brief late overrun
++ * records evidence directly, without calling the logger with DAIF set. */
++TUNABLE_DT(uint32_t, hes_daily_guard, "/defaults", "hes-daily-guard",
++    "hes-daily-guard", 0, TUNABLE_DT_NONE);
++unsigned hes_irq_handlers;
+ uint64_t hes_irq_peak;
+ unsigned hes_irq_slow;
+ 
+@@ -916,10 +922,17 @@
+ hes_irq_observe(uint64_t elapsed, uint64_t limit, int_mask_hygiene_flags_t flags,
+     uintptr_t site)
+ {
+-	if (!hes_irq_trace || flags != INT_MASK_BASE || limit != 12000 ||
+-	    interrupt_masked_debug_mode != SCHED_HYGIENE_MODE_PANIC ||
+-	    elapsed < limit || elapsed >= 0xd0000) {
++	const bool daily = hes_daily_guard == 1 && !hes_irq_trace &&
++	    limit == 192000 && elapsed < 840000 &&
++	    (flags == INT_MASK_BASE || flags == INT_MASK_FROM_HANDLER);
++	const bool trace = hes_daily_guard == 0 && hes_irq_trace &&
++	    flags == INT_MASK_BASE && limit == 12000 && elapsed < 0xd0000;
++	if ((!daily && !trace) || elapsed < limit ||
++	    interrupt_masked_debug_mode != SCHED_HYGIENE_MODE_PANIC) {
+ 		return false;
++	}
++	if (flags == INT_MASK_FROM_HANDLER) {
++		__atomic_add_fetch(&hes_irq_handlers, 1u, __ATOMIC_RELAXED);
+ 	}
+ 	/* Only the low word of an unslid instruction in this kernel. */
+ 	uintptr_t pc = VM_KERNEL_UNSLIDE(site);
+--- a/osfmk/arm/preemption_disable.c
++++ b/osfmk/arm/preemption_disable.c
+@@ -362,6 +362,7 @@
+  * No new stack walk, allocation, console output or lock in this path.
+  */
+ TUNABLE_DT(uint32_t, hes_preempt_trace, "/defaults", "hes-preempt-trace", "hes-preempt-trace", 0, TUNABLE_DT_NONE);
++extern uint32_t hes_daily_guard;
+ unsigned hes_preempt_slow;
+ unsigned hes_preempt_first[12];
+ static unsigned hes_preempt_claimed;
+@@ -377,15 +378,21 @@
+ hes_preempt_observe(const kern_timeout_t *to, uint64_t gross, uint64_t net,
+     uint64_t threshold, uintptr_t restore)
+ {
+-	if (!hes_preempt_trace || threshold != 120000 || net < threshold ||
+-	    net >= 3 * threshold || gross < net || gross > UINT32_MAX) {
++	/* Two independent policies. The daily profile records the first
++	 * [15,25) and [25,35) ms events. Anything longer keeps the original
++	 * action, as do unknown or inconsistent configurations. */
++	const bool daily = hes_daily_guard == 1 && !hes_preempt_trace &&
++	    threshold == 360000 && net < 840000;
++	const bool trace = hes_daily_guard == 0 && hes_preempt_trace == 1 &&
++	    threshold == 120000 && net < 360000;
++	if ((!daily && !trace) || net < threshold || gross < net || gross > UINT32_MAX) {
+ 		return false;
+ 	}
+ 
+ 	/* Only the first writer publishes the immutable six-word record.
+ 	 * A reader observing nonzero net time can read all the other words. */
+ 	__atomic_fetch_add(&hes_preempt_slow, 1u, __ATOMIC_RELAXED);
+-	unsigned band = net >= 2 * threshold;
++	unsigned band = net >= (daily ? 600000 : 240000);
+ 	unsigned *record = hes_preempt_first + 6 * band;
+ 	unsigned mask = 1u << band;
+ 	if (!(__atomic_fetch_or(&hes_preempt_claimed, mask, __ATOMIC_RELAXED) & mask)) {

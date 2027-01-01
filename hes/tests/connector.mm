@@ -16,6 +16,16 @@ int main(){
             assert(!hesConnectorRead([NSData dataWithBytes:&info length:n],&info));
         }
         accept(info,NO);
+        info.result=0xd9010502;
+        const uint32_t raw[]={0xfa22f800,0x08000001,0xfa222800,0x08000001,0x08000001};
+        NSData *sample=[NSData dataWithBytes:raw length:sizeof raw];
+        assert([hesConnectorDevices(info) containsString:@"D9010502"]);
+        assert([hesConnectorDevices(info) containsString:@"时钟"]);
+        assert([hesConnectorClocks(info,sample) containsString:@"FA22F800  08000001"]);
+        for(unsigned n=0;n<sizeof raw;n++)
+            assert(!hesConnectorClocks(info,[NSData dataWithBytes:raw length:n]));
+        info.result=0xe6080117;
+        assert(!hesConnectorClocks(info,sample));
         info.version=3;info.session=3;info.result=~0u;
         info.phase=1;accept(info,NO);info.phase=0;
         hesusb::ObservedDevice device{};

@@ -159,6 +159,7 @@ def write(w, board, rev, manifest):
             else:
                 text=text.replace('"smp=1"', '"smp=1","hes-irq-trace=1","hes-preempt-trace=1"')
         else:
+            text=text.replace('[adt.defaults.u32]', '[adt.defaults.u32]\nhes-daily-guard = 1')
             text+='\n[adt.chosen.machine-timeouts.u64]\n'
             text+=''.join(f'{name} = {raw}\n' for name,raw in hes_hygiene.DAILY.items())
         # Keep the userspace timebase and reclaim the staged addon's memory.

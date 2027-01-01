@@ -8,7 +8,8 @@ from runpy import run_path
 
 frames=run_path(str(Path(__file__).with_name('frame-report.py')))
 texture_event=run_path(str(Path(__file__).with_name('hes_texture_events.py')))['decode']
-preemption=run_path(str(Path(__file__).with_name('hes_irq_site.py')))['preemption']
+irq_sites=run_path(str(Path(__file__).with_name('hes_irq_site.py')))
+preemption=irq_sites['preemption']
 stage_name=run_path(str(Path(__file__).with_name('hes_touch_stage.py')))['stage_name']
 line_re=re.compile(r'(\d+) tick=(\d+) (.*)')
 process=re.compile(r'#(?:priority-|critical-)?\d+ (EXEC|EXIT|REASON) (\d+) (WindowServer|loginwindow|Finder|Dock|usermanagerd)(?: (.*))?')
@@ -318,11 +319,11 @@ def timeline(lines):
             continue
         if record:=preemption(body):
             count,net,gross,pcs=record
-            key=('preempt',net>=240000)
+            band=irq_sites['band_name'](net)
+            key=('preempt',band)
             old=state.get(key)
             if old and (count<=old[0] or old[1:]!=record[1:]):continue
             state[key]=record
-            band='10–15 毫秒区间' if net>=240000 else ''
             where=f'，恢复点 0x{pcs[-1]:08x}' if pcs[-1] else ''
             rows.append(prefix+f'禁止抢占超限 {count} 次，{band}首次净时长 {net/24000:.3f} 毫秒，总时长 {gross/24000:.3f} 毫秒'+where)
             continue

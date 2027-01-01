@@ -207,6 +207,18 @@ static void test_find_and_rw(void)
 	assert(ch.apid == 2U && ch.local_apid == 2U && ch.owner == 0U);
 	assert(hes_spmi_find_channel(&io, &info, 0U, HES_SPMI_PON_PPID, true, &ch) == HES_SPMI_OK);
 
+	/* Honor .117: last AP-owned duplicate wins, even without IRQ bit31.
+	 * A later foreign duplicate must never override the AP write owner. */
+	f.map[7] = HES_SPMI_PON_PPID;
+	f.owner0[7] = 0U;
+	f.map[8] = 0x80000000U | HES_SPMI_PON_PPID;
+	f.owner0[8] = 2U;
+	assert(hes_spmi_find_channel(&io, &info, 0U, HES_SPMI_PON_PPID, true, &ch) == HES_SPMI_OK);
+	assert(ch.apid == 7U && ch.local_apid == 7U && ch.owner == 0U);
+	assert(hes_spmi_find_channel(&io, &info, 0U, HES_SPMI_PON_PPID, false, &ch) == HES_SPMI_OK);
+	assert(ch.apid == 7U);
+	f.map[7] = f.map[8] = 0U;
+
 	/* Non-EE0 channel allowed for read, refused for EE0 write */
 	assert(hes_spmi_find_channel(&io, &info, 0U, HES_SPMI_FLASH_PPID, false, &ch) == HES_SPMI_OK);
 	assert(ch.apid == 4U && ch.owner == 3U);

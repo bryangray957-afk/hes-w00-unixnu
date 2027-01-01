@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
 # #51 风扇 30% 单次实测
 
+> 复核更正：旧 FG/RPM 来自 STATUS1 0x08 bit0，参考实现使用 INT_RT_STS 0x10 bit0。旧数值仅保留为软件输出，不再作为机械转速或物理转动证据；用户反馈与关闭回读不变。
+
 2027-01-01T22:09:06+08:00，用户已授权并确认回到 MagicOS、数据线连接。仅一次 RAM 启动，保留 efisp，分区写入为零。此前 FAN_51_CANDIDATE 文档描述的是启动前快照，由本记录补充实际结果。
 
 硬件身份核对 matched，TSENS 为 55/55 有效，试转前最高约 43.8°C。日志 begin=68.049s、apply rc=0；共 16 条有效 FG 采样，起转阶段有 0/1200 RPM，随后估算约 7200–7800 RPM。数值按现有 PPR=2 从边沿换算，没有外部转速计校验。72.857s 主关闭 rc=0、verified=0xf、output=1，距 begin 4808 ms；四项关闭回读全通过，无备用关闭记录。

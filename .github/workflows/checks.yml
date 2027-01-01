@@ -83,6 +83,24 @@ jobs:
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_fan_*analysis.py' -v
 
+      - name: verify pinned Honor fan and real-time GPIO adapter
+        working-directory: device
+        run: |
+          set -euo pipefail
+          for unit in upstream_hes_fan test_hes_fan_tach; do
+            g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
+              -Ipackage/HesPower tests/$unit.cpp -o /tmp/$unit
+            /tmp/$unit
+          done
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -Ipackage/HesPower -Ipackage/HesSpmi -c package/HesPower/HesFanHwProto.c -o /tmp/hes-fan-hw.o
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -Ipackage/HesPower -c package/HesPower/HesFanTrialProto.c -o /tmp/hes-fan-gate.o
+          g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -Ipackage/HesPower tests/test_hes_fan_reference.cpp /tmp/hes-fan-hw.o /tmp/hes-fan-gate.o \
+            -o /tmp/test_hes_fan_reference
+          /tmp/test_hes_fan_reference
+
       - name: verify RAM boot menus and joint acceptance profile
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_ram_menu.py' -v

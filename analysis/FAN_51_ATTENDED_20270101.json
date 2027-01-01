@@ -221,5 +221,11 @@
   "full_speed_tested": false,
   "automatic_thermal_control_tested": false,
   "partition_writes": 0,
-  "scope": "One 30% transaction; no claim of long-term fan or system stability"
+  "scope": "One 30% transaction; no claim of long-term fan or system stability",
+  "tach_evidence_review": {
+    "source_register": "STATUS1 0x08 bit0",
+    "reference_register": "INT_RT_STS 0x10 bit0",
+    "mechanical_rpm_verified": false,
+    "note": "复核更正：旧 FG/RPM 来自 STATUS1 0x08 bit0，参考实现使用 INT_RT_STS 0x10 bit0。旧数值仅保留为软件输出，不再作为机械转速或物理转动证据；用户反馈与关闭回读不变。"
+  }
 }

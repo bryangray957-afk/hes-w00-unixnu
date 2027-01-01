@@ -15,6 +15,8 @@
 #include "HesFanProto.h"
 #include "HesFanHwProto.h"
 #include "HesFanTrialProto.h"
+#include "HesFanTach.h"
+#include "HesUpstreamFanTrial.h"
 #include "HesSpmiHw.h"
 #include "HesSpmiProto.h"
 
@@ -239,7 +241,7 @@ uint32_t sampleFgEdges(uint32_t windowMs, uint64_t *endMsOut, unsigned *samples,
 	bool prevHigh = false;
 	while (nowMs() - start < windowMs) {
 		if (baldur_spmi_read8(HES_FAN_FG_GPIO_BUS, HES_FAN_FG_GPIO_PPID,
-		                      HES_PMIC_REG_STATUS1, &sts) == 0) {
+		                      HES_PMIC_REG_INT_RT_STS, &sts) == 0) {
 			if (samples)
 				++*samples;
 			const bool high = hes_pmic_gpio_input_high(sts);
@@ -262,6 +264,18 @@ uint32_t sampleFgEdges(uint32_t windowMs, uint64_t *endMsOut, unsigned *samples,
 	if (elapsedMsOut)
 		*elapsedMsOut = static_cast<uint32_t>(end - start);
 	return edges;
+}
+
+HesFanTachReadout sampleUpstreamFan(bool requireStill = false)
+{
+	return hes_fan_tach_gpio_capture([](unsigned reg, uint8_t &status) {
+		return baldur_spmi_read8 && baldur_spmi_read8(HES_FAN_FG_GPIO_BUS,
+		    HES_FAN_FG_GPIO_PPID, static_cast<uint8_t>(reg), &status) == 0;
+	}, []() {
+		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+		return ns / 1000ULL;
+	}, [](unsigned us) { IODelay(us); }, requireStill);
 }
 
 bool dumpFanPeriph(const char *label, uint32_t bus, uint32_t ppid, uint8_t *typeOut,
@@ -600,8 +614,24 @@ void runFanTrial()
 		printf("HES POWER: fan one-shot refused: census/arguments/temperature/transport\n");
 		return;
 	}
+	// Read-only preflight precedes arming either writer. A firmware-owned
+	// moving rotor must never be stopped merely because we refused entry.
+	const auto baseline = sampleUpstreamFan(true);
+	printf("HES POWER: fan one-shot RT pre rpm=%d samples=%u periods=%u elapsed_us=%llu observed_us=%llu\n",
+	       baseline.rpm, baseline.samples, baseline.periods,
+	       static_cast<unsigned long long>(baseline.elapsed_us),
+	       static_cast<unsigned long long>(baseline.observed_us));
+	if (baseline.rpm != 0) {
+		printf("HES POWER: fan one-shot refused: RT baseline not confirmed still\n");
+		return;
+	}
 	fanTrialLock = IOLockAlloc();
 	if (!fanTrialLock) return;
+	HesUpstreamFanPort upstream(fanTrialIo);
+	if (!upstream.entryReady()) {
+		printf("HES POWER: fan reference refused: inherited state/owner/identity\n");
+		return;
+	}
 	// Published before worker creation and never changed during the transaction.
 	fanTrialProfile = profile;
 	thread_t guard = THREAD_NULL;
@@ -615,7 +645,7 @@ void runFanTrial()
 		IOSleep(10);
 	IOLockLock(fanTrialLock);
 	const bool opened = __atomic_load_n(&fanTrialWatchdogReady, __ATOMIC_ACQUIRE) &&
-	    hes_fan_trial_begin_for_pct(&fanTrialGate, nowMs(), profile->pct);
+	    hes_fan_trial_begin_reference(&fanTrialGate, nowMs(), profile->pct);
 	IOLockUnlock(fanTrialLock);
 	if (!opened) {
 		__atomic_store_n(&fanTrialDone, 1U, __ATOMIC_RELEASE);
@@ -625,27 +655,35 @@ void runFanTrial()
 	__atomic_store_n(&fanTrialArmed, 1U, __ATOMIC_RELEASE);
 	printf("HES POWER: fan one-shot begin pct=%u window_ms=%u backup_ms=%u\n",
 	       profile->pct, profile->run_ms, profile->backup_ms);
-	hes_fan_hw_state state = {};
-	int rc = hes_fan_hw_candidate_prepare(&fanTrialIo, &state);
-	if (rc == 0) rc = hes_fan_hw_candidate_apply(&fanTrialIo, &state, profile->pct);
-	printf("HES POWER: fan one-shot apply rc=%d recovery=%d output=%u\n",
-	       rc, state.recovery_error, static_cast<unsigned>(state.output));
-	// Leave time for one 200-ms FG window and the 100-ms inter-sample sleep.
+	hes::chassis::Check check;
+	const int rc = upstream.start(profile->pct, check) ? 0 : HES_SPMI_EIO;
+	printf("HES POWER: fan reference apply rc=%d line=%u reg=%u step=%u want=%u got=%u\n",
+	       rc, check.line, check.offset, check.step, check.want, check.got);
+	// Leave room for the bounded capture and the inter-sample sleep.
 	while (rc == 0 && !fanTrialDue(profile->run_ms - 300U)) {
-		uint64_t endMs = 0U;
-		uint32_t elapsedMs = 0U, rpm = 0U;
-		unsigned samples = 0U;
-		const uint32_t edges = sampleFgEdges(200U, &endMs, &samples, &elapsedMs);
-		const bool valid = samples >= 2U && elapsedMs > 0U &&
-		    hes_fan_rpm(edges, elapsedMs, fanPpr, &rpm);
-		printf("HES POWER: fan one-shot FG valid=%d edges=%u samples=%u elapsed_ms=%u rpm=%u\n",
-		       valid ? 1 : 0, edges, samples, elapsedMs, rpm);
-		if (!valid || rpm > HES_FAN_RPM_UPPER_BOUND) break;
+		const auto sample = sampleUpstreamFan();
+		printf("HES POWER: fan one-shot RT run rpm=%d samples=%u periods=%u elapsed_us=%llu observed_us=%llu\n",
+		       sample.rpm, sample.samples, sample.periods,
+		       static_cast<unsigned long long>(sample.elapsed_us),
+		       static_cast<unsigned long long>(sample.observed_us));
+		if (sample.rpm < 0 || static_cast<unsigned>(sample.rpm) > HES_FAN_RPM_UPPER_BOUND) break;
 		sweep(false);
 		if (fan.thermal_fault || baldur_cpu_temp_dc() >= 650) break;
 		IOSleep(100);
 	}
 	if (fanTrialStop("primary")) __atomic_store_n(&fanTrialDone, 1U, __ATOMIC_RELEASE);
+	// Passive coast-down observations, after closing the write gate. Never
+	// delay either output-off transaction to obtain a mechanical sample.
+	if (__atomic_load_n(&fanTrialDone, __ATOMIC_ACQUIRE)) {
+		for (unsigned i = 0; i < 6; ++i) {
+			IOSleep(250);
+			const auto after = sampleUpstreamFan();
+			printf("HES POWER: fan one-shot RT post rpm=%d samples=%u periods=%u elapsed_us=%llu observed_us=%llu\n",
+			       after.rpm, after.samples, after.periods,
+			       static_cast<unsigned long long>(after.elapsed_us),
+			       static_cast<unsigned long long>(after.observed_us));
+		}
+	}
 	// A failed primary readback leaves the separate profile backup worker armed.
 }
 

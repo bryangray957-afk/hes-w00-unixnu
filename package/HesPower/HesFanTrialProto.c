@@ -21,6 +21,14 @@ bool hes_fan_trial_begin_for_pct(struct hes_fan_trial_gate *gate, uint64_t now_m
 	gate->started_ms = now_ms;
 	gate->pct = pct;
 	gate->used = true;
+	gate->reference_gpio = false;
+	return true;
+}
+
+bool hes_fan_trial_begin_reference(struct hes_fan_trial_gate *gate, uint64_t now_ms, uint32_t pct)
+{
+	if (!hes_fan_trial_begin_for_pct(gate, now_ms, pct)) return false;
+	gate->reference_gpio = true;
 	return true;
 }
 
@@ -72,7 +80,11 @@ bool hes_fan_trial_write_allowed(struct hes_fan_trial_gate *gate, uint64_t now_m
 		       (value == cfg[reg - 0x40U] || (reg == 0x44U && value == 0x82U) ||
 		        (reg == 0x46U && value == 0U));
 	}
-	const uint8_t cfg[] = { 2U, 0U, 4U, 0U, 0U, 1U, 0x80U };
+	/* Pinned Honor gpio(Power): mode=output, VIN1, pull-down, drive2.
+	 * The former mode2/VIN0 handoff is read-only input to entryReady(). */
+	const uint8_t reference[] = { 1U, 1U, 5U, 0U, 0U, 2U, 0x80U };
+	const uint8_t legacy[] = { 2U, 0U, 4U, 0U, 0U, 1U, 0x80U };
+	const uint8_t *cfg = gate->reference_gpio ? reference : legacy;
 	return reg >= 0x40U && reg <= 0x46U &&
 	       (value == cfg[reg - 0x40U] || (reg == 0x44U && value == 0x80U) ||
 	        (reg == 0x46U && value == 0U));

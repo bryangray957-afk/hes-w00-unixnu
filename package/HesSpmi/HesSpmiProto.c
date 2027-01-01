@@ -86,8 +86,9 @@ int hes_spmi_find_channel(const struct hes_spmi_mmio *io,
 			best.owner      = owner;
 			found           = true;
 		}
-		if (owner == HES_SPMI_OWNER_EE0)
-			break;
+		/* HES .117 pmic_arb_init_apid_v8 and the pinned Honor reference
+		 * use the last AP write owner for duplicate PPIDs. IRQ routing
+		 * does not grant write ownership. Keep scanning after an EE0 hit. */
 	}
 
 	if (!found)

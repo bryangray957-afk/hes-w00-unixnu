@@ -25,9 +25,11 @@ struct hes_fan_trial_gate {
 	uint32_t pct;
 	bool used;
 	bool closed;
+	bool reference_gpio;
 };
 bool hes_fan_trial_begin(struct hes_fan_trial_gate *gate, uint64_t now_ms);
 bool hes_fan_trial_begin_for_pct(struct hes_fan_trial_gate *gate, uint64_t now_ms, uint32_t pct);
+bool hes_fan_trial_begin_reference(struct hes_fan_trial_gate *gate, uint64_t now_ms, uint32_t pct);
 void hes_fan_trial_close(struct hes_fan_trial_gate *gate);
 bool hes_fan_trial_due(const struct hes_fan_trial_gate *gate, uint64_t now_ms, uint32_t delay_ms);
 bool hes_fan_trial_write_allowed(struct hes_fan_trial_gate *gate, uint64_t now_ms,

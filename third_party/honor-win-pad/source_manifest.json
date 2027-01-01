@@ -1,0 +1,28 @@
+{
+  "repository": "xiangyongjun/UniXNU-Honor-Win-Pad",
+  "commit": "8f78c3a0de1e1c803d7ae1dc0eb5a20ac06dc9f0",
+  "files": {
+    "package/HesPower/UpstreamHesFan.h": {
+      "source_path": "hes/daily/HesFan.h",
+      "source_sha256": "031129dfc0de669d9b730ce76e65469243c3dc87e49322beedf82420ed4c86fb",
+      "imported_sha256": "031129dfc0de669d9b730ce76e65469243c3dc87e49322beedf82420ed4c86fb"
+    },
+    "tests/upstream_hes_fan.cpp": {
+      "source_path": "hes/tests/fan.cpp",
+      "source_sha256": "d08d2bda5c9eab6c846eb6b0b6fe70079ef9ae905fa48ce580100bc0708ef9fd",
+      "imported_sha256": "c1a3b58a2d27b5638ed4af63e74a504e9fabb249a4d4a6f03f3ef2ced94a6821"
+    },
+    "third_party/honor-win-pad/LICENSE": {
+      "source_path": "LICENSE",
+      "source_sha256": "5b1d3d911103cb0f41641ec0964c5ac1f7e229f57aa072b6ac38bae913a1307b",
+      "imported_sha256": "5b1d3d911103cb0f41641ec0964c5ac1f7e229f57aa072b6ac38bae913a1307b"
+    }
+  },
+  "local_changes": [
+    "Fan header byte-identical; test include path changed.",
+    "Local adapter has no lamp route or retry; fixed deadlines and independent stop.",
+    "Accept exact observed low Power mode2 handoff, then program reference mode1/VIN1/pull5/drive2.",
+    "Read-only baseline before arming; tach uses INT_RT_STS."
+  ],
+  "scope": "Pinned fan control/capture imported. Trial adapter uses real production SPMI; USB3 and Wi-Fi are not yet activated."
+}

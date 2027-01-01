@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
 # #52 风扇 100% PWM 单次在场测试
 
+> 复核更正：旧 FG/RPM 来自 STATUS1 0x08 bit0，参考实现使用 INT_RT_STS 0x10 bit0。旧数值仅保留为软件输出，不再作为机械转速或物理转动证据；用户反馈与关闭回读不变。
+
 2027-01-01T22:46:23+08:00，使用已验包的 xnu-f4，仅一次 RAM 启动，保留 efisp，分区写入为零。源码 596cf2653b125ba4bf8d642b79a8cce345d66244。用户已要求满速，并确认回到 MagicOS、保存工作、数据线连接。
 
 硬件身份 census=matched；begin=68.480s，100% PWM（六位计数63），主窗口3000ms、备用关闭5000ms。apply rc=0、recovery=0。共 9 条有效 FG 采样，后半段正值范围约 10800–16950 RPM；数值按 PPR=2 换算，没有外部转速计校验，也不由此推断风扇额定最高转速。

@@ -1,0 +1,453 @@
+{
+  "source_commit": "91252b2dd87f35c7532c0ccca30c7762f46ce2fd",
+  "hardware_booted": false,
+  "reviewed_local": "2027-01-01T08:31:44+08:00",
+  "runs": [
+    {
+      "id": 53059219960,
+      "run_number": 87,
+      "run_attempt": 1,
+      "name": "checks",
+      "head_sha": "91252b2dd87f35c7532c0ccca30c7762f46ce2fd",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53059219960",
+      "logs": [
+        {
+          "job_id": 164299794442,
+          "job_name": "validate",
+          "bytes": 45693,
+          "sha256": "9cb9293663d56f39be0409d3b31e7b34ff22a5388dc53866b055e41d4e178de7",
+          "proof": {
+            "WCN QRTR: v1/v2 wire fixtures, 256 extension lengths and control ports passed": true,
+            "WCN transport: compact, legacy and mixed RX handshakes passed (146 requests each)": true,
+            "WCN transport: 39 startup/I/O/clock fault cases": true,
+            "WCN SMMU tables: 74 complete independent tree walks, 8192 sizes and invalid/overlap/40-bit boundaries passed": true,
+            "ArmCpu IRQ: all 24-bit IDs, route limits and four concurrent readers passed": true,
+            "ArmCpu IRQ: eight production entry/EOI/registration cases passed": true,
+            "Ran 15 tests": true,
+            "Ran 11 tests": true,
+            "test_hes_fan_hw_proto: all tests passed (simulation only)": true,
+            "test_hes_spmi_proto: all tests passed": true,
+            "HES-W00 power, TSENS and fan tests passed": true,
+            "AUDIT RESULT: PASSED": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 53059224236,
+      "run_number": 88,
+      "run_attempt": 1,
+      "name": "checks",
+      "head_sha": "91252b2dd87f35c7532c0ccca30c7762f46ce2fd",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53059224236",
+      "logs": [
+        {
+          "job_id": 164299810157,
+          "job_name": "validate",
+          "bytes": 46290,
+          "sha256": "30ce078e3d219110fd0a9de654d654b87a6e83bba810bf43fd83a11f077774d1",
+          "proof": {
+            "WCN QRTR: v1/v2 wire fixtures, 256 extension lengths and control ports passed": true,
+            "WCN transport: compact, legacy and mixed RX handshakes passed (146 requests each)": true,
+            "WCN transport: 39 startup/I/O/clock fault cases": true,
+            "WCN SMMU tables: 74 complete independent tree walks, 8192 sizes and invalid/overlap/40-bit boundaries passed": true,
+            "ArmCpu IRQ: all 24-bit IDs, route limits and four concurrent readers passed": true,
+            "ArmCpu IRQ: eight production entry/EOI/registration cases passed": true,
+            "Ran 15 tests": true,
+            "Ran 11 tests": true,
+            "test_hes_fan_hw_proto: all tests passed (simulation only)": true,
+            "test_hes_spmi_proto: all tests passed": true,
+            "HES-W00 power, TSENS and fan tests passed": true,
+            "AUDIT RESULT: PASSED": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 53059262487,
+      "run_number": 45,
+      "run_attempt": 2,
+      "name": "stage4a-a840",
+      "head_sha": "91252b2dd87f35c7532c0ccca30c7762f46ce2fd",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53059262487",
+      "logs": [
+        {
+          "job_id": 164305310708,
+          "job_name": "build-kernel",
+          "bytes": 142259,
+          "sha256": "e7e3bd67d380da18b95b8c10e2ae327e2187ae8331062f8202acc9797e8a6d02",
+          "proof": {
+            "wireless_archive_recipe_finished": true,
+            "prelink_finished": true,
+            "manifest_source_matches": true,
+            "kernel_hash_recorded": true
+          }
+        }
+      ]
+    }
+  ],
+  "manifest": {
+    "device": "hes-w00",
+    "stage": "4a-a840-kernel",
+    "os_profile": "macos-27.3-26C5035r",
+    "commit": "91252b2dd87f35c7532c0ccca30c7762f46ce2fd",
+    "kernel_raw_bytes": 148832256,
+    "kernel_raw_sha256": "a1fa61cea254e68a202d0722112f76954d78974e894663eba2b2512332c91fe1",
+    "kernel_lzma_bytes": 24547689,
+    "kernel_lzma_sha256": "5dbbc6773cf01e58f707140b3526f33d96a29715f562f2305a495f7b3198a0ad"
+  },
+  "kernel_artifact": {
+    "id": 18368649544,
+    "name": "hes-w00-stage4a-kernel",
+    "size_in_bytes": 24594674,
+    "digest": "sha256:c0a054792f7233d5ebc430f4e4f054c2b53b679578198cdfc09f85904f21e924",
+    "created_at": "2027-01-01T00:30:52Z",
+    "expires_at": "2027-01-08T00:30:50Z",
+    "kernel_commit": "91252b2dd87f35c7532c0ccca30c7762f46ce2fd"
+  },
+  "linked_symbols": {
+    "kernel_raw_sha256": "a1fa61cea254e68a202d0722112f76954d78974e894663eba2b2512332c91fe1",
+    "symbols": {
+      "_armcpu_irq_classify": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "b7143cb58e0b3d7284c052d5832bcba55b434d1becf277f119ec03985b5aae59"
+      },
+      "_armcpu_irq_needs_eoi": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "b7143cb58e0b3d7284c052d5832bcba55b434d1becf277f119ec03985b5aae59"
+      },
+      "_armcpu_lpi_attach": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "e58e6e62f87724375de6685c1396826806d06a01171f1f68baf7709d730bee3d"
+      },
+      "_armcpu_lpi_count": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "67e18296f7565854e56595f61f1d9fc9847d176f4f0f798c7942c874c4681c04"
+      },
+      "_armcpu_lpi_route_add": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "27f06b11d8d13606b686c14dd67a99ef7decb692840eb1ea79bf335630bdc403"
+      },
+      "_armcpu_lpi_route_count": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "acf54db7a28a777cdbfd3a944a09630251d8f945e40391ddd871d65b0eb9908d"
+      },
+      "_armcpu_lpi_route_dispatch": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "125644749db959933dc1fff32de52dc1b75da625e8592eb789f1071b369da399"
+      },
+      "_armcpu_lpi_route_used": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "5102fc595ecfb9c983620a7aa821c3e1bb67800d192fe0821da40edb6384d885"
+      },
+      "_hes_wcn_fw_event": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "1c78f5e58c214392b17765288c2adb5d9817016a7283f51421256cff5c371dc5"
+      },
+      "_hes_wcn_qrtr_decode": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "9f2563be66f5082e186e229ae8d903ffc0419ea18b45592a1f5b124123332347"
+      },
+      "_hes_wcn_qrtr_encode": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "0eaf5c046d203b221c39552a52892c502fe910bb8a8fd23fe0645dc92a6f3aff"
+      },
+      "_hes_wcn_smmu_table_bytes": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "3f18667e58f76a9b0470f9d01b3069d8714406a3b70b130a4eedbc6bc19f4178"
+      },
+      "_hes_wcn_smmu_tables_build": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "d0594ac478c8ba554d59ef82a7531ed10ea284c80b65ba71d0e541908e92196f"
+      },
+      "_hes_wcn_transport_exchange": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "43168d85f41c51da031e4523edad78cf4f554165a599d3eb65e0b76a25c9c2b0"
+      },
+      "_hes_wcn_transport_init": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "9bc360af9609829ba81f19a0290972f1123b464e012c5eeabf712c8c89218dd0"
+      },
+      "_hes_wcn_transport_open": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "d9f3cb8ca77ad82dd1c9568e4c7a0968e498da6453351a613d6a90fd8af3f033"
+      }
+    },
+    "source_commit": "91252b2dd87f35c7532c0ccca30c7762f46ce2fd"
+  },
+  "arm64_dma_barriers": {
+    "source_commit": "91252b2dd87f35c7532c0ccca30c7762f46ce2fd",
+    "kernel_raw_sha256": "a1fa61cea254e68a202d0722112f76954d78974e894663eba2b2512332c91fe1",
+    "callbacks": {
+      "stageClaim": {
+        "symbol": "__ZN12_GLOBAL__N_110stageClaimEPv",
+        "bytes": 900,
+        "dsb_sy_offsets": [
+          580
+        ]
+      },
+      "stageBoot": {
+        "symbol": "__ZN12_GLOBAL__N_19stageBootEPvPK15hes_wcn_fw_planP15hes_wcn_runtime",
+        "bytes": 512,
+        "dsb_sy_offsets": [
+          336
+        ]
+      },
+      "stageDoorbell": {
+        "symbol": "__ZN12_GLOBAL__N_113stageDoorbellEPv15hes_wcn_ring_idy",
+        "bytes": 52,
+        "dsb_sy_offsets": [
+          32
+        ]
+      },
+      "stageProducer": {
+        "symbol": "__ZN12_GLOBAL__N_113stageProducerEPv15hes_wcn_ring_idPy",
+        "bytes": 96,
+        "dsb_sy_offsets": [
+          68
+        ]
+      }
+    },
+    "hardware_dma_verified": false
+  },
+  "arm64_irq_calls": {
+    "source_commit": "91252b2dd87f35c7532c0ccca30c7762f46ce2fd",
+    "kernel_raw_sha256": "a1fa61cea254e68a202d0722112f76954d78974e894663eba2b2512332c91fe1",
+    "function": "__ZN6ArmCpu9interruptEv",
+    "bytes": 1360,
+    "direct_bl_offsets": {
+      "_armcpu_irq_classify": [
+        88,
+        224
+      ],
+      "_armcpu_lpi_route_dispatch": [
+        884
+      ]
+    },
+    "hardware_interrupt_verified": false
+  },
+  "local_checks": {
+    "local_checks": [
+      {
+        "command": [
+          "wsl",
+          "--exec",
+          "python3",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "/mnt/d/Documents/ChatGPT/\u8363\u8000\u5e73\u677f/build/fan-next/github-checkout/tests",
+          "-p",
+          "test_hes_armcpu_irq.py",
+          "-v"
+        ],
+        "exit_code": 0,
+        "output": "ArmCpu IRQ: all 24-bit IDs, route limits and four concurrent readers passed\nArmCpu IRQ: eight production entry/EOI/registration cases passed\ntest_classification_and_publication (test_hes_armcpu_irq.ArmCpuIrqTest.test_classification_and_publication) ... ok\ntest_production_entry (test_hes_armcpu_irq.ArmCpuIrqTest.test_production_entry) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 1.443s\n\nOK\n"
+      },
+      {
+        "command": [
+          "wsl",
+          "--exec",
+          "env",
+          "CXX=clang++",
+          "HES_IRQ_FLAGS=-O2",
+          "python3",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "/mnt/d/Documents/ChatGPT/\u8363\u8000\u5e73\u677f/build/fan-next/github-checkout/tests",
+          "-p",
+          "test_hes_armcpu_irq.py",
+          "-v"
+        ],
+        "exit_code": 0,
+        "output": "ArmCpu IRQ: all 24-bit IDs, route limits and four concurrent readers passed\nArmCpu IRQ: eight production entry/EOI/registration cases passed\ntest_classification_and_publication (test_hes_armcpu_irq.ArmCpuIrqTest.test_classification_and_publication) ... ok\ntest_production_entry (test_hes_armcpu_irq.ArmCpuIrqTest.test_production_entry) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 0.948s\n\nOK\n"
+      },
+      {
+        "command": [
+          "wsl",
+          "--exec",
+          "python3",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "/mnt/d/Documents/ChatGPT/\u8363\u8000\u5e73\u677f/build/fan-next/github-checkout/tests",
+          "-p",
+          "test_hes_wcn7850_stage.py",
+          "-v"
+        ],
+        "exit_code": 0,
+        "output": "test_failed_shutdown_retains_dma (test_hes_wcn7850_stage.StageLifetime.test_failed_shutdown_retains_dma) ... ok\ntest_invalid_grant_quarantine (test_hes_wcn7850_stage.StageLifetime.test_invalid_grant_quarantine) ... ok\ntest_invalid_grant_shutdown (test_hes_wcn7850_stage.StageLifetime.test_invalid_grant_shutdown) ... ok\ntest_launch_failed (test_hes_wcn7850_stage.StageLifetime.test_launch_failed) ... ok\ntest_normal_claim_release (test_hes_wcn7850_stage.StageLifetime.test_normal_claim_release) ... ok\ntest_prepare_failed (test_hes_wcn7850_stage.StageLifetime.test_prepare_failed) ... ok\ntest_producer_failed (test_hes_wcn7850_stage.StageLifetime.test_producer_failed) ... ok\ntest_ready_failed (test_hes_wcn7850_stage.StageLifetime.test_ready_failed) ... ok\ntest_reservation_refused (test_hes_wcn7850_stage.StageLifetime.test_reservation_refused) ... ok\ntest_table_allocation_failed (test_hes_wcn7850_stage.StageLifetime.test_table_allocation_failed) ... ok\ntest_table_physical_overlap (test_hes_wcn7850_stage.StageLifetime.test_table_physical_overlap) ... ok\ntest_table_prepare_failed (test_hes_wcn7850_stage.StageLifetime.test_table_prepare_failed) ... ok\ntest_table_segment_truncated (test_hes_wcn7850_stage.StageLifetime.test_table_segment_truncated) ... ok\ntest_wrong_root_quarantine (test_hes_wcn7850_stage.StageLifetime.test_wrong_root_quarantine) ... ok\ntest_wrong_root_shutdown (test_hes_wcn7850_stage.StageLifetime.test_wrong_root_shutdown) ... ok\n\n----------------------------------------------------------------------\nRan 15 tests in 1.322s\n\nOK\n"
+      }
+    ],
+    "sources": [
+      {
+        "url": "https://raw.githubusercontent.com/ARM-software/arm-trusted-firmware/v2.12.0/include/drivers/arm/gic_common.h",
+        "sha256": "37d80ed678425f810c8fad091126bc7171cb9fe64498a7d1d953733c074ed43d",
+        "definitions": [
+          "#define MAX_SPI_ID\t\tU(1019)",
+          "#define GIC_SPURIOUS_INTERRUPT\t\tU(1023)"
+        ]
+      },
+      {
+        "url": "https://raw.githubusercontent.com/ARM-software/arm-trusted-firmware/v2.12.0/include/drivers/arm/gicv3.h",
+        "sha256": "511a8ea00e9aa2ca0f29aeac98a79f389586e87188384631af743815d7c9414d",
+        "definitions": [
+          "#define PENDING_G1S_INTID\tU(1020)",
+          "#define PENDING_G1NS_INTID\tU(1021)",
+          "#define MIN_LPI_ID\t\tU(8192)",
+          "#define MIN_EPPI_ID\t\tU(1056)",
+          "#define MAX_EPPI_ID\t\tU(1119)",
+          "#define MIN_ESPI_ID\t\tU(4096)",
+          "#define MAX_ESPI_ID\t\tU(5119)"
+        ]
+      }
+    ],
+    "tsan": {
+      "status": "unavailable",
+      "reason": "WSL ThreadSanitizer unexpected memory mapping; no race-free claim"
+    },
+    "hardware_booted": false,
+    "source_files": {
+      "package/BaldurArmCpu/ArmCpu.cpp": "a67a77a0f43839eea7d209e4e57537c6524f1e9038b57ed0c7b520d13fad6020",
+      "package/BaldurArmCpu/ArmCpuIrq.cpp": "cd45a86ccd8d2c9a6ab3e00cc7661995f0e6118c64eead5843c2e2c679eeaf4d",
+      "package/BaldurArmCpu/ArmCpuIrq.h": "db078b5ed4dbbd03fb9b3ce60e5b2e01d86d4683f8d413f4797d65b3bc026d98",
+      "scripts/build-baldur-armcpu.py": "c9adb1f3eeaca800df74f8e6a011b71d1ff191082d4edd4387d6967d7a30ee0a",
+      "tests/test_hes_armcpu_irq.cpp": "f66a5fc188e4c74318226c59bfb7bd6dbef5ff8538a6727e3fef6abeef7eeeea",
+      "tests/test_hes_armcpu_irq.py": "9ff7da528fc405fef9cac48c3fb99b1d9eea86caf36f8866d34fdd89a444a949",
+      ".github/workflows/checks.yml": "cb6b8fb2ea2ca69dadb155345f044ac48feee0f2377e7b2c176fba51c1c773eb"
+    }
+  },
+  "arm64e_module_cross_compile": {
+    "commands": [
+      [
+        "wsl",
+        "--exec",
+        "clang++",
+        "--target=arm64e-apple-ios27.0",
+        "-ffreestanding",
+        "-fno-exceptions",
+        "-fno-rtti",
+        "-mgeneral-regs-only",
+        "-std=c++14",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-O2",
+        "-c",
+        "/mnt/d/Documents/ChatGPT/\u8363\u8000\u5e73\u677f/build/fan-next/github-checkout/package/BaldurArmCpu/ArmCpuIrq.cpp",
+        "-o",
+        "/tmp/hes-armcpu-irq45.o"
+      ],
+      [
+        "wsl",
+        "--exec",
+        "clang++",
+        "--target=arm64e-apple-ios27.0",
+        "-ffreestanding",
+        "-fno-exceptions",
+        "-fno-rtti",
+        "-mgeneral-regs-only",
+        "-std=c++14",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-O2",
+        "-S",
+        "/mnt/d/Documents/ChatGPT/\u8363\u8000\u5e73\u677f/build/fan-next/github-checkout/package/BaldurArmCpu/ArmCpuIrq.cpp",
+        "-o",
+        "/tmp/hes-armcpu-irq45.s"
+      ]
+    ],
+    "module_source_sha256_lf": "cd45a86ccd8d2c9a6ab3e00cc7661995f0e6118c64eead5843c2e2c679eeaf4d",
+    "object_sha256": "1073b7195670807821ba2b1d1917ed0810602d75512794ce04f1d79b71a6fff9",
+    "object_bytes": 1200,
+    "assembly_sha256": "b451f3e32ad6721d170d28b78098a9ff1ac579adbd557f7cfc0d942f4efc313d",
+    "instructions": {
+      "ldar": 0,
+      "ldapr": 4,
+      "stlr": 1,
+      "ldxr": 0,
+      "stxr": 0,
+      "ldadd": 1,
+      "blraa": 0,
+      "blraaz": 0,
+      "blr": 1
+    },
+    "out_of_line_atomic_helpers": false,
+    "scope": "freestanding arm64e module compile only; not the IOKit/XNU build or hardware execution"
+  },
+  "efi_built": false,
+  "complete_goal_status": "active",
+  "network_retry": {
+    "run_id": 53059262487,
+    "run_number": 45,
+    "source_commit": "91252b2dd87f35c7532c0ccca30c7762f46ce2fd",
+    "failed_attempt": 1,
+    "failed_job_id": 164299949220,
+    "log_bytes": 86787,
+    "log_sha256": "c3ea6792cb999636ee0282d025bafe8cb72adba9579dc0d10c82332ff33afa8f",
+    "reason": "Runner failed to connect to github.com:443 while fetching pinned Apple XNU source; compilation never started.",
+    "failure_marker": "fatal: unable to access 'https://github.com/apple-oss-distributions/xnu.git/': Failed to connect to github.com port 443",
+    "kernel_compile_started": false,
+    "retry_requested_local": "2027-01-01T08:16:45+08:00",
+    "request": "rerun-failed-jobs on existing run, unchanged source; no workflow dispatch"
+  }
+}

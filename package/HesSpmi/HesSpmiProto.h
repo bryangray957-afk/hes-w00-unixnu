@@ -68,6 +68,13 @@ int hes_spmi_find_channel(const struct hes_spmi_mmio *io,
                           uint32_t bus, uint32_t ppid, bool require_ee0,
                           struct hes_spmi_channel *out);
 
+/* Recheck a cached APID against the current map and owner registers, without
+ * silently choosing another channel. The caller must serialize with I/O. */
+int hes_spmi_check_channel(const struct hes_spmi_mmio *io,
+                           const struct hes_spmi_info *info,
+                           uint32_t bus, uint32_t ppid, uint32_t apid,
+                           bool require_ee0, struct hes_spmi_channel *out);
+
 int hes_spmi_obs_read8(const struct hes_spmi_mmio *io,
                        const struct hes_spmi_info *info,
                        uint32_t apid, uint8_t reg, uint8_t *val_out);
@@ -79,6 +86,13 @@ int hes_spmi_chnl_read8(const struct hes_spmi_mmio *io,
 int hes_spmi_chnl_write8(const struct hes_spmi_mmio *io,
                          const struct hes_spmi_info *info,
                          uint32_t apid, uint8_t reg, uint8_t val);
+
+/* Exactly one two-byte EXT_WRITEL transaction, low byte at reg. Reject
+ * reg=0xFF before any I/O; a transfer must not cross its peripheral.
+ * The caller serializes WDATA/CMD/status and verifies EE0 and identity. */
+int hes_spmi_chnl_write16le(const struct hes_spmi_mmio *io,
+                            const struct hes_spmi_info *info,
+                            uint32_t apid, uint8_t reg, uint16_t val);
 
 int hes_spmi_verify_channel_identity(const struct hes_spmi_mmio *io,
                                      const struct hes_spmi_info *info,

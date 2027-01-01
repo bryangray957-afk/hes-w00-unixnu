@@ -101,6 +101,7 @@ size_t hes_wcn_bhie_vectors(uint8_t *dst, size_t cap, uint64_t dma,
                             uint64_t image_bytes);
 
 #define HES_QRTR_HEADER_BYTES 32U
+#define HES_QRTR_V2_HEADER_BYTES 16U
 #define HES_QRTR_CTRL_PORT    UINT32_C(0xfffffffe)
 enum hes_wcn_qrtr_type {
 	HES_QRTR_DATA = 1, HES_QRTR_HELLO, HES_QRTR_BYE, HES_QRTR_NEW_SERVER,
@@ -113,8 +114,10 @@ struct hes_wcn_qrtr {
 	const uint8_t *payload;
 	size_t len;
 };
-/* QRTR v1. Exactly one datagram including four-byte padding. Decode borrows
- * the unpadded payload. Encode returns total padded length. A payload
+/* Transmit v1; receive v1 or the compact v2 header (wire version byte 3),
+ * including bounded optional header bytes and legacy destination control
+ * ports. Exactly one datagram including four-byte payload padding. Decode
+ * borrows the unpadded payload. Encode returns total padded length. A payload
  * already at dst + HES_QRTR_HEADER_BYTES is permitted for in-place framing. */
 size_t hes_wcn_qrtr_encode(uint8_t *dst, size_t cap, const struct hes_wcn_qrtr *pkt);
 bool hes_wcn_qrtr_decode(const uint8_t *src, size_t len, struct hes_wcn_qrtr *out);

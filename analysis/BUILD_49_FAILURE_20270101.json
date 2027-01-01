@@ -1,0 +1,126 @@
+{
+  "source_commit": "9b43ac09c0b01b7d299f6a2d5ab70a4d5c0df5e5",
+  "run": {
+    "id": 53137680618,
+    "status": "completed",
+    "conclusion": "failure",
+    "run_attempt": 1
+  },
+  "log_artifact": {
+    "id": 18400474155,
+    "name": "hes-w00-stage4a-kernel-logs",
+    "size_in_bytes": 416202,
+    "digest": "sha256:33d21a7ac6e37153223a5cd3d1c1cbd3a96a7c0b09998ab8d5ee095c221c50cf"
+  },
+  "compiler_log": {
+    "name": "macos-27.3-26C5035r/hes-w00_macos/tree/build/hes-power/HesPowerBattery.log",
+    "bytes": 617,
+    "sha256": "ca3b2eff815549e1b0e76cfdecaa910e4488dfc1e586907b6a0539fcad386852",
+    "error_context": [
+      [
+        "/Users/runner/work/hes-w00-unixnu/hes-w00-unixnu/device/package/HesPower/HesPowerBattery.cpp:67:10: error: use of undeclared identifier 'isChargingKey'; did you mean 'chargingKey'?",
+        "   67 |                 forget(isChargingKey);",
+        "      |                        ^~~~~~~~~~~~~",
+        "      |                        chargingKey",
+        "/Users/runner/work/hes-w00-unixnu/hes-w00-unixnu/UniXNU/out/hes-w00/macos-27.3-26C5035r/hes-w00_macos/tree/.cache/xnu-work/iokit/IOKit/pwr_mgt/IOPMPowerSource.h:194:18: note: 'chargingKey' declared here"
+      ]
+    ]
+  },
+  "checks": [
+    {
+      "id": 53137644820,
+      "run_number": 108,
+      "run_attempt": 1,
+      "name": "checks",
+      "head_sha": "9b43ac09c0b01b7d299f6a2d5ab70a4d5c0df5e5",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53137644820",
+      "logs": [
+        {
+          "job_id": 164548013089,
+          "bytes": 68637,
+          "sha256": "362389195ab5084ac5a5bd1ab73ca1ab3110f4ebd43f08cadfc49af89d2d55d7",
+          "proof": {
+            "test_invalid_battery_does_not_disable_usb_expiry (test_hes_battery_publication.": true,
+            "test_expiry_boundary (test_hes_battery_publication.": true,
+            "test_charger_unplug (test_hes_battery_publication.": true,
+            "test_fresh_recovery (test_hes_battery_publication.": true,
+            "Ran 12 tests": true,
+            "WCN production stack: maximum static frame": true,
+            "Bluetooth patch+NVM setup transaction passed": true,
+            "30000 bounded synthetic QMI/BT envelope mutations passed": true,
+            "WCN transport: strict independent peer accepted Linux startup order and refused old order": true,
+            "negative replies with pending early indications never apply them or release grants": true,
+            "test_failed_shutdown_retains_qmi_grants": true,
+            "Ran 42 tests": true,
+            "test_delayed_master (test_hes_touch_dma.": true,
+            "test_stale_rx_reset (test_hes_touch_dma_upstream.": true,
+            "test_cancel_master_stuck (test_hes_touch_dma_upstream.": true,
+            "test_hes_touch_proto: all 26 test groups passed": true,
+            "test_hes_fan_hw_proto: all tests passed (simulation only)": true,
+            "WCN SMMU tables: 148 complete independent tree walks": true,
+            "WCN transport: 39 startup/I/O/clock fault cases": true,
+            "Ran 31 tests": true,
+            "Ran 11 tests": true,
+            "AUDIT RESULT: PASSED": true
+          }
+        }
+      ],
+      "current": [],
+      "battery_step_verified": true
+    },
+    {
+      "id": 53137640168,
+      "run_number": 107,
+      "run_attempt": 1,
+      "name": "checks",
+      "head_sha": "9b43ac09c0b01b7d299f6a2d5ab70a4d5c0df5e5",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53137640168",
+      "logs": [
+        {
+          "job_id": 164547998487,
+          "bytes": 67742,
+          "sha256": "0f225d6b5b686d5432ef99619dd9d2d0351b140b25409d9d24e528d982886bb5",
+          "proof": {
+            "test_invalid_battery_does_not_disable_usb_expiry (test_hes_battery_publication.": true,
+            "test_expiry_boundary (test_hes_battery_publication.": true,
+            "test_charger_unplug (test_hes_battery_publication.": true,
+            "test_fresh_recovery (test_hes_battery_publication.": true,
+            "Ran 12 tests": true,
+            "WCN production stack: maximum static frame": true,
+            "Bluetooth patch+NVM setup transaction passed": true,
+            "30000 bounded synthetic QMI/BT envelope mutations passed": true,
+            "WCN transport: strict independent peer accepted Linux startup order and refused old order": true,
+            "negative replies with pending early indications never apply them or release grants": true,
+            "test_failed_shutdown_retains_qmi_grants": true,
+            "Ran 42 tests": true,
+            "test_delayed_master (test_hes_touch_dma.": true,
+            "test_stale_rx_reset (test_hes_touch_dma_upstream.": true,
+            "test_cancel_master_stuck (test_hes_touch_dma_upstream.": true,
+            "test_hes_touch_proto: all 26 test groups passed": true,
+            "test_hes_fan_hw_proto: all tests passed (simulation only)": true,
+            "WCN SMMU tables: 148 complete independent tree walks": true,
+            "WCN transport: 39 startup/I/O/clock fault cases": true,
+            "Ran 31 tests": true,
+            "Ran 11 tests": true,
+            "AUDIT RESULT: PASSED": true
+          }
+        }
+      ],
+      "current": [],
+      "battery_step_verified": true
+    }
+  ],
+  "kernel_artifact_created": false,
+  "failure": "HesPowerBattery.cpp uses nonexistent protected isChargingKey; actual member is chargingKey.",
+  "host_shim_issue": "The original IOKit model repeated the nonexistent member and hid the API mismatch.",
+  "corrected_shim_red_test": {
+    "expected_compile_failure": true,
+    "sha256": "2e001c526468b9081b1ea30ffd680e2518e2d60e79b4fd0e6508d7ea5c7f6dca"
+  },
+  "device_actions": 0,
+  "project_goals": "active"
+}

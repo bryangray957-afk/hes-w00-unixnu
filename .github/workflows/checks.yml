@@ -24,6 +24,13 @@ jobs:
           ref: 114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197
           path: UniXNU
 
+      - name: checkout pinned SPI dependency for production-path tests
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/QcomGeniSpi
+          ref: d73c35bae52f2404477c352239920ca5df8fba01
+          path: QcomGeniSpi
+
       - name: install dtc
         run: sudo apt-get update && sudo apt-get install -y device-tree-compiler
 
@@ -46,6 +53,9 @@ jobs:
             device/scripts/build-hes-audio-haptics.py \
             device/scripts/build-hes-wireless.py \
             device/scripts/build-hes-camera.py \
+            device/scripts/build-baldur-armcpu.py \
+            device/scripts/analyze-hes-fan-clock.py \
+            device/scripts/analyze-hes-fan-trace.py \
             device/scripts/make-hes-w00-adt.py \
             device/probe/audit-probe.py
           python3 - <<'PY'
@@ -69,6 +79,141 @@ jobs:
           print('YAML checks passed')
           PY
 
+      - name: verify offline fan evidence analysis
+        working-directory: device
+        run: python3 -m unittest discover -s tests -p 'test_hes_fan_*analysis.py' -v
+
+      - name: verify pinned Honor fan and real-time GPIO adapter
+        working-directory: device
+        run: |
+          set -euo pipefail
+          for unit in upstream_hes_fan test_hes_fan_tach; do
+            g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
+              -Ipackage/HesPower tests/$unit.cpp -o /tmp/$unit
+            /tmp/$unit
+          done
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -Ipackage/HesPower -Ipackage/HesSpmi -c package/HesPower/HesFanHwProto.c -o /tmp/hes-fan-hw.o
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -Ipackage/HesPower -c package/HesPower/HesFanTrialProto.c -o /tmp/hes-fan-gate.o
+          g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -Ipackage/HesPower tests/test_hes_fan_reference.cpp /tmp/hes-fan-hw.o /tmp/hes-fan-gate.o \
+            -o /tmp/test_hes_fan_reference
+          /tmp/test_hes_fan_reference
+
+      - name: verify pinned Honor USB3 policy and bounded MMIO
+        # USB policy runs with synthetic input; stock tuning is kept local.
+        working-directory: device
+        run: |
+          set -euo pipefail
+          flags="-std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage/HesUsbHost"
+          g++ $flags tests/upstream_hes_usb_qmp.cpp tests/hes_usb_qmp_fixture.cpp -o /tmp/hes-honor-qmp
+          /tmp/hes-honor-qmp
+          g++ $flags tests/test_hes_honor_usb.cpp -o /tmp/hes-honor-usb
+          /tmp/hes-honor-usb
+          gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/test_hes_usb_tuning_cache.c package/HesUsbHost/HesHonorUsbCache.c -o /tmp/hes-honor-usb-cache
+          /tmp/hes-honor-usb-cache
+
+      - name: verify RAM boot menus and joint acceptance profile
+        working-directory: device
+        run: python3 -m unittest discover -s tests -p 'test_hes_ram_menu.py' -v
+
+      - name: verify local firmware injection preserves existing addon entries
+        working-directory: device
+        run: python3 -m unittest discover -s tests -p 'test_hes_firmware_injection.py' -v
+
+      - name: host-test production wireless Stage lifetime and DMA retention
+        working-directory: device
+        run: python3 -m unittest discover -s tests -p 'test_hes_wcn7850_stage.py' -v
+
+      - name: verify shared Apps SMMU lock
+        working-directory: device
+        run: |
+          python3 -m unittest discover -s tests -p 'test_hes_apps_smmu.py' -v
+          python3 -m unittest discover -s tests -p 'test_hes_touch_smmu_owner.py' -v
+
+      - name: verify shared Apps RSC request lifetime and runtime
+        working-directory: device
+        run: |
+          set -euo pipefail
+          gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -fno-omit-frame-pointer -Wframe-larger-than=2048 -Ipackage/HesTouch \
+            tests/test_hes_apps_rsc.c package/HesTouch/HesAppsRscProto.c \
+            package/HesTouch/HesQcomRpmh.c -o /tmp/hes-apps-rsc
+          /tmp/hes-apps-rsc
+          python3 -m unittest discover -s tests -p 'test_hes_apps_rsc_runtime.py' -v
+
+      - name: verify owned Honor Wi-Fi memory and immutable translation tables
+        working-directory: device
+        run: |
+          set -euo pipefail
+          for unit in test_owned_wifi_pool test_owned_wifi_tables; do
+            g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+              -fno-omit-frame-pointer -Ipackage/HesWireless tests/$unit.cpp -o /tmp/$unit
+            /tmp/$unit
+          done
+          python3 -m unittest discover -s tests -p 'test_hes_owned_wifi_arena.py' -v
+          gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -Ipackage/HesWireless tests/test_hes_honor_wifi_firmware.c \
+            package/HesWireless/HesHonorWifiFirmware.c -o /tmp/hes-honor-wifi-firmware
+          /tmp/hes-honor-wifi-firmware
+
+      - name: verify Honor WCN supply sequencing and runtime
+        working-directory: device
+        run: |
+          set -euo pipefail
+          gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -fno-omit-frame-pointer -Wframe-larger-than=2048 -Ipackage/HesWireless -Ipackage/HesTouch \
+            tests/test_hes_honor_wcn_power.c package/HesWireless/HesHonorWcnPowerProto.c \
+            package/HesTouch/HesQcomRpmh.c -o /tmp/hes-honor-wcn-power
+          /tmp/hes-honor-wcn-power
+          python3 -m unittest discover -s tests -p 'test_hes_honor_wcn_power_runtime.py' -v
+
+      - name: host-test production battery freshness and cable state
+        working-directory: device
+        run: python3 -m unittest discover -s tests -p 'test_hes_battery_publication.py' -v
+
+      - name: verify Honor Wi-Fi physical link sequence
+        working-directory: device
+        run: |
+          set -euo pipefail
+          flags='-O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer'
+          gcc -std=c11 $flags -Ipackage/HesWireless -c package/HesWireless/HesHonorWifiLinkProto.c -o /tmp/hes-wifi-link.o
+          gcc -std=c11 $flags -Ipackage/HesWireless -c package/HesWireless/HesHonorWifiFirmware.c -o /tmp/hes-wifi-link-fw.o
+          g++ -std=c++17 $flags -Ipackage/HesWireless tests/test_hes_honor_wifi_link.cpp /tmp/hes-wifi-link.o /tmp/hes-wifi-link-fw.o -o /tmp/hes-wifi-link
+          /tmp/hes-wifi-link
+          python3 -m unittest discover -s tests -p 'test_hes_honor_wifi_link_runtime.py' -v
+          python3 -m unittest discover -s tests -p 'test_hes_apps_gcc.py' -v
+
+      - name: bound optimized production wireless C stack frames
+        working-directory: device
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/hes-wcn-stack
+          for unit in Proto Pcie BtUart BtFw Qmi Fw Transport StageProto Tables; do
+            gcc -std=c11 -O2 -Wall -Wextra -Werror -fstack-usage -Wframe-larger-than=2048 \
+              -Ipackage/HesWireless -c "package/HesWireless/HesWcn7850$unit.c" \
+              -o "/tmp/hes-wcn-stack/$unit.o"
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          frames = [int(line.split(chr(9))[1])
+                    for path in Path('/tmp/hes-wcn-stack').glob('*.su')
+                    for line in path.read_text().splitlines()]
+          assert frames and max(frames) <= 2048, frames
+          print('WCN production stack: maximum static frame', max(frames), 'bytes')
+          PY
+
+      - name: host-test production ArmCpu interrupt entry and LPI routes
+        working-directory: device
+        run: python3 -m unittest discover -s tests -p 'test_hes_armcpu_irq.py' -v
+
+      - name: host-test production touch DMA settling and buffer lifetime
+        working-directory: device
+        env:
+          HES_QCOM_GENI_SPI_DIR: ${{ github.workspace }}/QcomGeniSpi
+        run: python3 -m unittest discover -s tests -p 'test_hes_touch_dma*.py' -v
+
       - name: host-test display, touch, and stage4c2 protocol code
         working-directory: device
         run: |
@@ -80,6 +225,10 @@ jobs:
           gcc $flags -Ipackage/HesSpmi tests/test_hes_spmi_proto.c \
             package/HesSpmi/HesSpmiProto.c -o /tmp/test_hes_spmi_proto
           /tmp/test_hes_spmi_proto
+          gcc $flags -Ipackage/HesPower -Ipackage/HesSpmi tests/test_hes_fan_hw_proto.c \
+            package/HesPower/HesFanHwProto.c package/HesPower/HesFanTrialProto.c package/HesSpmi/HesSpmiProto.c \
+            -o /tmp/test_hes_fan_hw_proto
+          /tmp/test_hes_fan_hw_proto
           gcc $flags tests/test_hes_touch_proto.c package/HesTouch/HesTouchProto.c \
             package/HesTouch/HesTouchTrack.c package/HesTouch/HesButtonsProto.c \
             -o /tmp/test_hes_touch_proto
@@ -91,6 +240,23 @@ jobs:
             package/HesWireless/HesWcn7850StageProto.c \
             -o /tmp/test_hes_wcn7850_proto
           /tmp/test_hes_wcn7850_proto
+          gcc $flags -Ipackage/HesWireless tests/test_hes_wcn7850_uart.c \
+            package/HesWireless/HesWcn7850BtUart.c package/HesWireless/HesWcn7850Proto.c \
+            -o /tmp/test_hes_wcn7850_uart
+          /tmp/test_hes_wcn7850_uart
+          gcc $flags -Ipackage/HesWireless tests/test_hes_wcn7850_envelopes.c \
+            package/HesWireless/HesWcn7850Proto.c package/HesWireless/HesWcn7850Pcie.c \
+            package/HesWireless/HesWcn7850BtUart.c package/HesWireless/HesWcn7850Qmi.c \
+            package/HesWireless/HesWcn7850Fw.c package/HesWireless/HesWcn7850BtFw.c \
+            package/HesWireless/HesWcn7850StageProto.c -o /tmp/test_hes_wcn7850_envelopes
+          /tmp/test_hes_wcn7850_envelopes
+          gcc $flags -Ipackage/HesWireless tests/test_hes_wcn7850_tables.c package/HesWireless/HesWcn7850Tables.c -o /tmp/test_hes_wcn7850_tables
+          /tmp/test_hes_wcn7850_tables
+          gcc $flags -Ipackage/HesWireless tests/test_hes_wcn7850_transport.c \
+            package/HesWireless/HesWcn7850Proto.c package/HesWireless/HesWcn7850Qmi.c \
+            package/HesWireless/HesWcn7850Fw.c package/HesWireless/HesWcn7850Transport.c \
+            -o /tmp/test_hes_wcn7850_transport
+          /tmp/test_hes_wcn7850_transport
           gcc $flags -DHES_TEST_XHCI -Ipackage/HesUsbHost tests/test_hes_usb_host_proto.c \
             package/HesUsbHost/HesUsbHostProto.c package/HesUsbHost/HesUcsiProto.c \
             package/HesUsbHost/HesUsbHostXhci.c -o /tmp/test_hes_usb_host_proto
@@ -107,6 +273,10 @@ jobs:
             package/HesPower/HesSleepProto.c package/HesPower/HesAdspBattProto.c \
             -o /tmp/test_hes_power_proto
           /tmp/test_hes_power_proto
+          gcc $flags -Ipackage/HesPower tests/test_hes_honor_gauge.c \
+            package/HesPower/HesPowerProto.c package/HesPower/HesSoccpGlink.c \
+            -o /tmp/test_hes_honor_gauge
+          /tmp/test_hes_honor_gauge
           gcc $flags -Ipackage/HesCamera tests/test_hes_camera_proto.c \
             package/HesCamera/HesCameraProto.c -o /tmp/test_hes_camera_proto
           /tmp/test_hes_camera_proto

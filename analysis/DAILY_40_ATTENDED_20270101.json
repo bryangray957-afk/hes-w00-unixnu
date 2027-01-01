@@ -1,0 +1,86 @@
+{
+  "build_number": 40,
+  "source_commit": "6e639d1aeded893e183f415a4153d2b037200b62",
+  "efi_sha256": "ca1ebda8165f0ca1e13daaac37511180fd98203d7903c4bd194ba7ed40453bae",
+  "profile": "xnu-daily-check",
+  "launch_issued_local": "2027-01-01T17:34:15+08:00",
+  "observation_recorded_local": "2027-01-01T17:46:38+08:00",
+  "observation_time_precision": "User feedback received after launch; exact observation time not supplied.",
+  "evidence_source": "attended_user_report",
+  "reports": [
+    {
+      "text": "已进桌面，触控正常",
+      "desktop": "pass",
+      "touch": "pass"
+    },
+    {
+      "text": "电池98",
+      "macos_battery_percent": 98
+    },
+    {
+      "text": "键鼠和拔插恢复都正常",
+      "dock_keyboard_mouse": "pass",
+      "dock_reconnect": "pass"
+    },
+    {
+      "text": "息屏不误亮，亮屏后全部正常",
+      "display_off_on": "pass",
+      "dark_touch_rejection": "pass",
+      "touch_and_input_after_display_on": "pass"
+    },
+    {
+      "text": "没有供电口",
+      "dock_pd_supply_port": false
+    },
+    {
+      "text": "98 一切正常",
+      "macos_battery_percent": 98,
+      "brief_stability": "pass"
+    },
+    {
+      "text": "屏幕突然无法触摸",
+      "late_touch_failure": true
+    },
+    {
+      "text": "仍在 macOS 桌面，键鼠能用，只有触控失灵",
+      "current_os": "macos",
+      "keyboard_mouse_alive": true
+    }
+  ],
+  "preboot_magicos_battery": {
+    "percent": 100,
+    "temperature_c": 26,
+    "usb_powered": true
+  },
+  "battery_live_updates_verified": false,
+  "battery_accuracy_verified": false,
+  "charging_state_verified": false,
+  "dock_keyboard_mouse": "pass",
+  "dock_reconnect": "pass",
+  "display_off_on": "pass",
+  "dark_touch_rejection": "pass",
+  "true_sleep": "disabled_not_tested",
+  "fan_mode": "read_only_no_active_trial",
+  "usb_host": 3,
+  "cdc": 0,
+  "partition_writes": 0,
+  "current_tablet_os": "macos",
+  "complete_goal_status": "active",
+  "touch_and_input_after_display_on": "pass",
+  "charging_state": "not_tested_dock_has_no_supply_port",
+  "dock_pd_supply_port": false,
+  "pd_verified": false,
+  "battery_followup": {
+    "percent": 98,
+    "user_report": "98 一切正常",
+    "request": "Continue normal use for about two minutes without stress load.",
+    "exact_observation_duration": "not_measured"
+  },
+  "brief_stability": "initial_short_interval_normal_later_touch_failure",
+  "battery_live_update_result": "inconclusive_unchanged_98_percent",
+  "attended_input_display_acceptance": "blocked_late_touch_failure",
+  "return_to_magicos": "paused_preserve_fault_state",
+  "current_touch_state": "unresponsive",
+  "keyboard_mouse_current_state": "working",
+  "current_issue": "DAILY_40_TOUCH_FAULT_20270101.json"
+}

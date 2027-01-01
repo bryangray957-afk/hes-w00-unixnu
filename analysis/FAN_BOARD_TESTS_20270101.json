@@ -1,0 +1,55 @@
+{
+  "verified_local": "2027-01-01T04:34:24+08:00",
+  "scope": "offline validation only; stock experiment recorded separately; no local XNU link or kernel build",
+  "primary_io_fault_cases": 1424,
+  "secondary_recovery_fault_cases": 56,
+  "checks": {
+    "fan_candidate_sanitized": {
+      "exit_code": 0,
+      "output": "fan candidate: 1424 injected I/O failure cases passed\nfan candidate: 56 secondary recovery I/O failure cases passed\ntest_hes_fan_hw_proto: all tests passed (simulation only)\n",
+      "command": "cd /mnt/d/Documents/ChatGPT/荣耀平板 && gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage/HesPower -Ipackage/HesSpmi tests/test_hes_fan_hw_proto.c package/HesPower/HesFanHwProto.c package/HesSpmi/HesSpmiProto.c -o /tmp/test_hes_fan_hw_proto && /tmp/test_hes_fan_hw_proto"
+    },
+    "spmi_sanitized": {
+      "exit_code": 0,
+      "output": "test_hes_spmi_proto: all tests passed\n",
+      "command": "cd /mnt/d/Documents/ChatGPT/荣耀平板 && gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage/HesSpmi tests/test_hes_spmi_proto.c package/HesSpmi/HesSpmiProto.c -o /tmp/test_hes_spmi_proto && /tmp/test_hes_spmi_proto"
+    },
+    "power_sanitized": {
+      "exit_code": 0,
+      "output": "HES-W00 OCV tests passed\nHES-W00 sleep policy tests passed\nHES-W00 ADSP battery tests passed\nHES-W00 power, TSENS and fan tests passed\n",
+      "command": "cd /mnt/d/Documents/ChatGPT/荣耀平板 && gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -DHES_TEST_SOCCP -Ipackage/HesPower tests/test_hes_power_proto.c package/HesPower/HesPowerProto.c package/HesPower/HesFanProto.c package/HesPower/HesSoccpGlink.c package/HesPower/HesBatteryOcv.c package/HesPower/HesSleepProto.c package/HesPower/HesAdspBattProto.c -o /tmp/test_hes_power_proto && /tmp/test_hes_power_proto"
+    },
+    "freestanding_arm64_c": {
+      "exit_code": 0,
+      "output": "",
+      "command": "cd /mnt/d/Documents/ChatGPT/荣耀平板 && clang -target aarch64-none-elf -std=c11 -Wall -Wextra -Werror -ffreestanding -fsyntax-only -Ipackage/HesPower -Ipackage/HesSpmi package/HesPower/HesFanHwProto.c"
+    },
+    "cpp17_compatibility": {
+      "exit_code": 0,
+      "output": "",
+      "command": "cd /mnt/d/Documents/ChatGPT/荣耀平板 && clang++ -x c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Ipackage/HesPower -Ipackage/HesSpmi package/HesPower/HesFanHwProto.c"
+    },
+    "fan_evidence_wsl": {
+      "exit_code": 0,
+      "output": "test_all_clock_encodings_and_both_models (test_hes_fan_clock_analysis.FanClockTests.test_all_clock_encodings_and_both_models) ... ok\ntest_disabled_readback_is_not_a_frequency (test_hes_fan_clock_analysis.FanClockTests.test_disabled_readback_is_not_a_frequency) ... ok\ntest_reject_incomplete_failed_or_mismatched_capture (test_hes_fan_clock_analysis.FanClockTests.test_reject_incomplete_failed_or_mismatched_capture) ... ok\ntest_reserved_fields_and_invalid_inputs (test_hes_fan_clock_analysis.FanClockTests.test_reserved_fields_and_invalid_inputs) ... ok\ntest_twenty_five_khz_depends_on_counter_model (test_hes_fan_clock_analysis.FanClockTests.test_twenty_five_khz_depends_on_counter_model) ... ok\ntest_loss_and_incomplete_buffer_stats (test_hes_fan_trace_analysis.FanTraceTests.test_loss_and_incomplete_buffer_stats) ... ok\ntest_preflight_and_missing_restoration (test_hes_fan_trace_analysis.FanTraceTests.test_preflight_and_missing_restoration) ... ok\ntest_pwm_errors_channel_and_trial_bounds (test_hes_fan_trace_analysis.FanTraceTests.test_pwm_errors_channel_and_trial_bounds) ... ok\ntest_real_authorized_capture (test_hes_fan_trace_analysis.FanTraceTests.test_real_authorized_capture) ... ok\ntest_reject_extra_writes_with_adjusted_counts (test_hes_fan_trace_analysis.FanTraceTests.test_reject_extra_writes_with_adjusted_counts) ... ok\ntest_snapshot_mismatch_or_missing_fields (test_hes_fan_trace_analysis.FanTraceTests.test_snapshot_mismatch_or_missing_fields) ... ok\ntest_wrong_write_values_order_and_bulk_size (test_hes_fan_trace_analysis.FanTraceTests.test_wrong_write_values_order_and_bulk_size) ... ok\n\n----------------------------------------------------------------------\nRan 12 tests in 0.023s\n\nOK\n",
+      "command": "cd /mnt/d/Documents/ChatGPT/荣耀平板 && python3 -m unittest discover -s tests -p 'test_hes_fan_*analysis.py' -v"
+    },
+    "fan_evidence_windows": {
+      "exit_code": 0,
+      "output": "test_all_clock_encodings_and_both_models (test_hes_fan_clock_analysis.FanClockTests.test_all_clock_encodings_and_both_models) ... ok\ntest_disabled_readback_is_not_a_frequency (test_hes_fan_clock_analysis.FanClockTests.test_disabled_readback_is_not_a_frequency) ... ok\ntest_reject_incomplete_failed_or_mismatched_capture (test_hes_fan_clock_analysis.FanClockTests.test_reject_incomplete_failed_or_mismatched_capture) ... ok\ntest_reserved_fields_and_invalid_inputs (test_hes_fan_clock_analysis.FanClockTests.test_reserved_fields_and_invalid_inputs) ... ok\ntest_twenty_five_khz_depends_on_counter_model (test_hes_fan_clock_analysis.FanClockTests.test_twenty_five_khz_depends_on_counter_model) ... ok\ntest_loss_and_incomplete_buffer_stats (test_hes_fan_trace_analysis.FanTraceTests.test_loss_and_incomplete_buffer_stats) ... ok\ntest_preflight_and_missing_restoration (test_hes_fan_trace_analysis.FanTraceTests.test_preflight_and_missing_restoration) ... ok\ntest_pwm_errors_channel_and_trial_bounds (test_hes_fan_trace_analysis.FanTraceTests.test_pwm_errors_channel_and_trial_bounds) ... ok\ntest_real_authorized_capture (test_hes_fan_trace_analysis.FanTraceTests.test_real_authorized_capture) ... ok\ntest_reject_extra_writes_with_adjusted_counts (test_hes_fan_trace_analysis.FanTraceTests.test_reject_extra_writes_with_adjusted_counts) ... ok\ntest_snapshot_mismatch_or_missing_fields (test_hes_fan_trace_analysis.FanTraceTests.test_snapshot_mismatch_or_missing_fields) ... ok\ntest_wrong_write_values_order_and_bulk_size (test_hes_fan_trace_analysis.FanTraceTests.test_wrong_write_values_order_and_bulk_size) ... ok\n\n----------------------------------------------------------------------\nRan 12 tests in 0.023s\n\nOK\n",
+      "command": "python -m unittest discover -s tests -p 'test_hes_fan_*analysis.py' -v"
+    }
+  },
+  "files_sha256": {
+    "package/HesPower/HesFanHwProto.c": "8b314fb617016c5a4947b8b1e28c5e6049842897fd346d0eb13178e88ec09ae6",
+    "package/HesPower/HesFanHwProto.h": "43105faf7d5bc0dece8ed0ae6e201b7089ab9d2f4d73fc432de29e867c77398f",
+    "package/HesPower/HesPowerBoard.cpp": "2d0e9ebb710b4e723bcb43ea68547b3c941b1702b5f43e0cbe3ceeb77d2da67d",
+    "tests/test_hes_fan_hw_proto.c": "ac8afd34cb495309abb31f4e15a608040e5643268b3d758163557f9f613522d7",
+    "scripts/build-hes-power.py": "e8842ff7ec3c894f979eca034fa49e17edbb067679d583a429e535097cfc5b19",
+    ".github/workflows/checks.yml": "d7d5642caefacb03b4382a7678d63423bf90d6c4d095b73bcd07e3f0c67276fb",
+    "scripts/analyze-hes-fan-clock.py": "57bcb54162ec878df624a9e1f58c6d7995f0c8229306850246796f80ee7d85b2",
+    "scripts/analyze-hes-fan-trace.py": "9aefd2628fe3f11fc966080340656be28d1c10d54ae8e35616bc2a872d71f74b",
+    "tests/test_hes_fan_clock_analysis.py": "8593d11c5af076a027b298f6f66d895007e741fb028a71f9dd2bff89ecfac55c",
+    "tests/test_hes_fan_trace_analysis.py": "f1bc081d31ce86700f7d152fa33133ea9dec289b0da728fdbdd231ab640c2cc3"
+  }
+}

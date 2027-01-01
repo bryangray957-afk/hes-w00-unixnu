@@ -1,0 +1,129 @@
+{
+  "updated_local": "2027-01-01T04:38:36+08:00",
+  "head": "321c4f2ffde77d3562a9526362e7d23aa57172da",
+  "kind": "revised offline candidate from one authorized stock trial; no macOS hardware validation",
+  "scope": {
+    "stock_trial_count": 1,
+    "stock_trial_report": "FAN_STOCK_TRIAL_20270101.json",
+    "direct_pmic_writes": false,
+    "partition_writes": 0,
+    "reboot": false,
+    "type13_active_guard_preserved": true,
+    "candidate_board_write_callbacks": false,
+    "github_commit_and_macos_build_authorized_after_checks": true
+  },
+  "gpio_evidence": {
+    "evidence": "live-adb/root_fan_gpio_identity_20270101.txt",
+    "evidence_sha256": "e9686506e18680cecee9f909e6fc70a700899b2f66f53828ebb45ba3e83dafa4",
+    "pwm_gpio": {
+      "type": "0x10",
+      "subtype": "0x13",
+      "lv_mv_layout": true,
+      "sources": 3
+    },
+    "fg_gpio": {
+      "type": "0x10",
+      "subtype": "0x15",
+      "lv_mv_layout": true,
+      "sources": 3,
+      "formal_subtype_name": null
+    },
+    "power_gpio": {
+      "type": "0x10",
+      "subtype": "0x12",
+      "lv_mv_layout": true,
+      "sources": 2
+    },
+    "vendor_module": {
+      "file": "pinctrl-spmi-gpio.ko",
+      "bytes": 64656,
+      "sha256": "8de9fc086c3edb615878426851bf6cdb9b0c7a527b4550a61950d0f926103533"
+    },
+    "upstream": {
+      "revision": "v6.18",
+      "url": "https://raw.githubusercontent.com/torvalds/linux/v6.18/drivers/pinctrl/qcom/pinctrl-spmi-gpio.c",
+      "sha256": "75991566d491e7523fa5b6b0e891a21a0a33899c9de4fb93276145c25e21bcf7"
+    },
+    "followup": "FAN_BOARD_CANDIDATE_20270101.md"
+  },
+  "vendor_call_order": [
+    "power GPIO on/off if enable-state transition and cached state differs",
+    "PWM GPIO output inversion on/off if enable-state transition and cached state differs",
+    "PWM framework apply"
+  ],
+  "candidate": {
+    "sources": [
+      "package/HesPower/HesFanHwProto.c",
+      "package/HesPower/HesFanHwProto.h"
+    ],
+    "supported_types_subtypes": [
+      [
+        "0x13",
+        "0x0b"
+      ],
+      [
+        "0x10",
+        "0x13"
+      ],
+      [
+        "0x10",
+        "0x15"
+      ],
+      [
+        "0x10",
+        "0x12"
+      ]
+    ],
+    "owner_required_all": 0,
+    "pwm_size_clock": "0x03",
+    "pwm_predivider_clock": "0x22",
+    "duty_percent": [
+      0,
+      "20..100"
+    ],
+    "count_rule": "min(floor(pct*64/100),63)",
+    "stock_63_percent_count": 40,
+    "gpio_configuration_window": "0x40..0x46",
+    "sync_strobe": "0x47 <- 1 on running and stopped applies",
+    "recovery": [
+      "independently attempt power source=0 and PWM GPIO source=2",
+      "attempt glitch window open, control=24, sync=1, window close even after failures",
+      "independently verify both sources, masked enable and glitch=0",
+      "STOPPED only for all four confirmed fields; otherwise UNKNOWN; latch fault"
+    ],
+    "recovery_if_identity_or_owner_unknown": "no writes; UNKNOWN",
+    "pwm_glitch_window": "0x43 bit5 set -> update/control/sync -> clear",
+    "pwm_enable_request": "A4 running; 24 stopped",
+    "pwm_enable_readback_mask": "DB",
+    "duty_transfer": "two-byte little-endian burst, twice on running apply",
+    "analog_selection": "read-only precondition: output GPIO 0x4A == 0; no write",
+    "gpio_transitions": "write source only on enable-state transitions after full prior readback"
+  },
+  "validation": {
+    "primary_io_fault_cases": 1424,
+    "secondary_recovery_fault_cases": 56,
+    "all_recorded_checks_pass": true,
+    "python_tests_windows_and_wsl": 12,
+    "full_board_cpp_compile_local": false,
+    "xnu_build_or_link_local": false,
+    "test_record": "FAN_BOARD_TESTS_20270101.json",
+    "files_sha256": {
+      "package/HesPower/HesFanHwProto.c": "8b314fb617016c5a4947b8b1e28c5e6049842897fd346d0eb13178e88ec09ae6",
+      "package/HesPower/HesFanHwProto.h": "43105faf7d5bc0dece8ed0ae6e201b7089ab9d2f4d73fc432de29e867c77398f",
+      "package/HesPower/HesPowerBoard.cpp": "2d0e9ebb710b4e723bcb43ea68547b3c941b1702b5f43e0cbe3ceeb77d2da67d",
+      "tests/test_hes_fan_hw_proto.c": "ac8afd34cb495309abb31f4e15a608040e5643268b3d758163557f9f613522d7",
+      "scripts/build-hes-power.py": "e8842ff7ec3c894f979eca034fa49e17edbb067679d583a429e535097cfc5b19",
+      ".github/workflows/checks.yml": "d7d5642caefacb03b4382a7678d63423bf90d6c4d095b73bcd07e3f0c67276fb",
+      "scripts/analyze-hes-fan-clock.py": "57bcb54162ec878df624a9e1f58c6d7995f0c8229306850246796f80ee7d85b2",
+      "scripts/analyze-hes-fan-trace.py": "9aefd2628fe3f11fc966080340656be28d1c10d54ae8e35616bc2a872d71f74b",
+      "tests/test_hes_fan_clock_analysis.py": "8593d11c5af076a027b298f6f66d895007e741fb028a71f9dd2bff89ecfac55c",
+      "tests/test_hes_fan_trace_analysis.py": "f1bc081d31ce86700f7d152fa33133ea9dec289b0da728fdbdd231ab640c2cc3"
+    }
+  },
+  "unresolved": [
+    "Candidate GPIO initialization and immediate readback timing remain unvalidated on hardware.",
+    "No macOS active callbacks or fan control validation; active guard preserved.",
+    "No external PWM waveform, reliable minimum start or active tachometry validation.",
+    "Silent loss of a sync strobe cannot be excluded using only stable register readback."
+  ]
+}

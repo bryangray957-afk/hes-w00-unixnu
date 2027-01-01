@@ -1,0 +1,56 @@
+[
+  {
+    "path": "iokit/Kernel/IOBufferMemoryDescriptor.cpp",
+    "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/iokit/Kernel/IOBufferMemoryDescriptor.cpp",
+    "bytes": 26348,
+    "sha256": "3167094ab5e0d9dbbc7fb4ad822f2fa4f71873870c9f601f5eb0bba0be301208"
+  },
+  {
+    "path": "iokit/IOKit/IOMemoryDescriptor.h",
+    "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/iokit/IOKit/IOMemoryDescriptor.h",
+    "bytes": 63702,
+    "sha256": "f55ae31c85a90790731b943898a8ad8bf7123c96604b3b12a8f055d519f3189e"
+  },
+  {
+    "path": "iokit/IOKit/IOBufferMemoryDescriptor.h",
+    "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/iokit/IOKit/IOBufferMemoryDescriptor.h",
+    "bytes": 17778,
+    "sha256": "737c9b410709bf3a5ffb38ddc7000aeb8b908bb2581f98c3c90d7bacd19c1f18"
+  },
+  {
+    "path": "iokit/Kernel/IOMemoryDescriptor.cpp",
+    "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/iokit/Kernel/IOMemoryDescriptor.cpp",
+    "bytes": 179699,
+    "sha256": "8b8e747e24d5750230bc81d497884ad1b881ecc701ab6e8fd249757b062ab7d3"
+  },
+  {
+    "path": "osfmk/arm/pmap/pmap.c",
+    "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/arm/pmap/pmap.c",
+    "bytes": 460556,
+    "sha256": "90312d444fae75ef692106aa0ce755bfcf046395fe39d0c8bda72077d2adb9f0"
+  },
+  {
+    "path": "osfmk/arm/pmap/pmap_misc.c",
+    "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/arm/pmap/pmap_misc.c",
+    "bytes": 2124,
+    "sha256": "9ad2a919547ef61e9f13772fd536307ebd438406253777314ddc1fc74177038c"
+  },
+  {
+    "path": "osfmk/arm/pmap/pmap_internal.h",
+    "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/arm/pmap/pmap_internal.h",
+    "bytes": 15060,
+    "sha256": "01e53e5aa4466706adab047c85770562898d2c6f321d27a3bbeab29e2e95ca77"
+  },
+  {
+    "path": "osfmk/arm64/proc_reg.h",
+    "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/arm64/proc_reg.h",
+    "bytes": 151538,
+    "sha256": "fcbead4162ad09d0f51be9ce88e5f2d6d89e89e58934975ee1aa23e506485055"
+  },
+  {
+    "path": "osfmk/arm/pmap.h",
+    "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/arm/pmap.h",
+    "bytes": 1935,
+    "sha256": "88dfe539e4b866555986ab65c5d4cd85ed6a3d47baf40e8eebee157a810e6972"
+  }
+]

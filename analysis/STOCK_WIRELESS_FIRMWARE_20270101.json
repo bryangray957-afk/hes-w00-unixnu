@@ -1,0 +1,281 @@
+{
+  "date": "2027-01-01",
+  "kernel_source_commit": "aed0f6e508456af93790cea99707fd9bd7c3981b",
+  "packaging_source_commit": "c08e2a1755b23d6dc131d60b991b5bb66f4057ae",
+  "source_backup_name": "TMFXTool_readback_20261114005659.zip",
+  "source_backup_bytes": 10977309749,
+  "zip_entries": 207,
+  "backup_unchanged": true,
+  "selected_zip_members_crc_verified": true,
+  "all_six_lp_metadata_checksums_verified": true,
+  "slot_a_b_selected_extents_identical": true,
+  "cnss_module_sha256": "7a27dfa50fe663cd80c7ada83ff635cc27acd060398cc48be09577062b10591e",
+  "observed_pci_device": "17cb:1107",
+  "static_selection_evidence": {
+    "m3_function": "cnss_pci_load_m3",
+    "m3_function_offset": "0x1af98",
+    "m3_default_relocation": "0x1afb8 -> .rodata.str1.1+0x6c5f = phy_ucode.elf",
+    "m3_selector_load": "0x1b000: load32(platform+0x1f8); select phy_ucode20.elf if ==2",
+    "amss_function": "cnss_pci_update_fw_name",
+    "amss_function_offset": "0x25df8",
+    "amss_selector_load": "0x25e38: same field; amss20.bin if ==2, amss.bin otherwise",
+    "device_mask_reviewed": true,
+    "actual_device_revision_observed": false
+  },
+  "profiles": [
+    {
+      "name": "stock-selector-not-2",
+      "source_to_slot": {
+        "amss.bin": "amss.bin",
+        "m3.bin": "phy_ucode.elf",
+        "bdwlan.elf": "hes_w00_bdwlan.elf",
+        "hmtbtfw20.tlv": "hmtbtfw20.tlv"
+      },
+      "addon_bytes": 12850552,
+      "addon_sha256": "ab104d3ef19ae809200bc1be150b717864c55501967e13e566ab24c3ef78a4f4",
+      "original_entries_unchanged": 15,
+      "entries": 19,
+      "raw_firmware_changed": false,
+      "nvm_included": false
+    },
+    {
+      "name": "stock-selector-2",
+      "source_to_slot": {
+        "amss.bin": "amss20.bin",
+        "m3.bin": "phy_ucode20.elf",
+        "bdwlan.elf": "hes_w00_bdwlan.elf",
+        "hmtbtfw20.tlv": "hmtbtfw20.tlv"
+      },
+      "addon_bytes": 12895792,
+      "addon_sha256": "c594dfdb267c9d2fd792ffd0d8e91f19d349cd2cd4ece05a4c963f7638c1001b",
+      "original_entries_unchanged": 15,
+      "entries": 19,
+      "raw_firmware_changed": false,
+      "nvm_included": false
+    }
+  ],
+  "production_codec_validation": {
+    "compiler": "GCC ASan/UBSan",
+    "source_sha256_lf": {
+      "package/HesWireless/HesWcn7850BtFw.c": "fa9ed3664d25d511dfcf45c57bbaf81768a08750ebb0b58be36edf86357f4e4c",
+      "package/HesWireless/HesWcn7850BtFw.h": "273b9e26e061b823ed409a81b66cb263fa434497ca9754711328918b69453093",
+      "package/HesWireless/HesWcn7850BtUart.c": "1839137384b0cded0887e71e0ba2f49301e1eb5242afe0b16f5dfc1d71940b33",
+      "package/HesWireless/HesWcn7850BtUart.h": "5f278f4158fa0258d59757b12a1cf2e2b6a928b289a21fb4256bce64f790cdde",
+      "package/HesWireless/HesWcn7850Fw.c": "a61639c0fba6f09d819b76d85b70ddb8beb9468a5512457703a3d4c9e1fa33dc",
+      "package/HesWireless/HesWcn7850Fw.h": "c8271484ea36cd3c57b449dfe0b2ff24e3c5dbff82ce303a581f86c098c26d2f",
+      "package/HesWireless/HesWcn7850Hw.h": "8b9669589ca48d70671e1a3bc95f6af4f1c47caf72e8c290dfeef922919d97e5",
+      "package/HesWireless/HesWcn7850Pcie.c": "01ec5bd40ff05cabc76c858b89899bf43da70db6efb690255725edcf3d4dc90d",
+      "package/HesWireless/HesWcn7850Pcie.h": "9e2292827a4fd5b29808c5675fbc49f1fed122a3b8fea81d65aaec6f1905cd9e",
+      "package/HesWireless/HesWcn7850Proto.c": "c1f7c7e1cb9c3fed42188fb3ddb9b0895e9bb7bf54f489b743e46b01ade87acd",
+      "package/HesWireless/HesWcn7850Proto.h": "54a1ced5353afe4389a59154b7d244b4b82c2a6567848b4d12cab1f60a22cd00",
+      "package/HesWireless/HesWcn7850Qmi.c": "bc9bba8bb372f79ae11d4f8d5006e506fade27921554d5d05e88d15af0bff878",
+      "package/HesWireless/HesWcn7850Qmi.h": "3b01f35bee7377adaf05ab46f39e926f970572b804a811a2ca38099bb3558ee4",
+      "package/HesWireless/HesWcn7850Stage.h": "4e4149961cda1d659e99e46c6e5ffd67c8c003e0a41596468a46f7804742fad2",
+      "package/HesWireless/HesWcn7850StageProto.c": "5959105cde60041b5df65249876da3a3bf0676caafd99c26013ee0b4e926cb82",
+      "package/HesWireless/HesWcn7850StageProto.h": "7f48f2662abd0d9d51c3dc476f06e0768a9932f3d8465a16fe8c73d548548084",
+      "package/HesWireless/HesWcn7850Tables.c": "8f3c129ea320bec57b2662dc48496d77f28ffdc3720d53fa4783621d2bbda763",
+      "package/HesWireless/HesWcn7850Tables.h": "979fe20108ffa5e2b2eb0ec32efbb26f5b528ceb64f74327af9bb6b978365552",
+      "package/HesWireless/HesWcn7850Transport.c": "662ddf0f0e8b6cfa818ea25e7458830e95f48e3ee17303a3aef5bd18c62e7140",
+      "package/HesWireless/HesWcn7850Transport.h": "2ca8013a885a6e0b72e6dfb0a168af1bc6a1da3524103502e55b4c6d35c251cb",
+      "package/HesWireless/HesWcn7850Wire.h": "f52bcaec522920a134cd8f4d025bb74558c63c05ce9efe79d079173851e62984"
+    },
+    "items": [
+      {
+        "file": "amss.bin",
+        "kind": 0,
+        "bytes": 7458880,
+        "production_codec_accepted": true
+      },
+      {
+        "file": "amss20.bin",
+        "kind": 0,
+        "bytes": 6422592,
+        "production_codec_accepted": true
+      },
+      {
+        "file": "phy_ucode.elf",
+        "kind": 1,
+        "bytes": 299660,
+        "production_codec_accepted": true
+      },
+      {
+        "file": "phy_ucode20.elf",
+        "kind": 1,
+        "bytes": 299660,
+        "production_codec_accepted": true
+      },
+      {
+        "file": "bdwlan.elf",
+        "kind": 2,
+        "bytes": 88860,
+        "production_codec_accepted": true
+      },
+      {
+        "file": "hes_w00_bdwlan.elf",
+        "kind": 2,
+        "bytes": 88872,
+        "production_codec_accepted": true
+      },
+      {
+        "file": "hmtbtfw20.tlv",
+        "kind": 3,
+        "bytes": 280368,
+        "production_codec_accepted": true,
+        "patch_download_mode": 3
+      },
+      {
+        "file": "hmtnv20.bin",
+        "kind": 4,
+        "bytes": 9612,
+        "production_codec_accepted": false,
+        "outer_type": 2,
+        "critical_tag_counts": {
+          "2": 1,
+          "17": 1,
+          "27": 1
+        },
+        "transport_flag_bytes": {
+          "17": 21,
+          "27": 1
+        },
+        "tag_boundary_complete": true,
+        "combined_setup_initialized": false
+      },
+      {
+        "file": "hmtnv20.b21",
+        "kind": 4,
+        "bytes": 9750,
+        "production_codec_accepted": false,
+        "outer_type": 2,
+        "critical_tag_counts": {
+          "2": 1,
+          "17": 1,
+          "27": 1
+        },
+        "transport_flag_bytes": {
+          "17": 21,
+          "27": 1
+        },
+        "tag_boundary_complete": true,
+        "combined_setup_initialized": false
+      },
+      {
+        "file": "hmtnv20.b2e",
+        "kind": 4,
+        "bytes": 10140,
+        "production_codec_accepted": false,
+        "outer_type": 2,
+        "critical_tag_counts": {
+          "2": 1,
+          "17": 1,
+          "27": 1
+        },
+        "transport_flag_bytes": {
+          "17": 21,
+          "27": 1
+        },
+        "tag_boundary_complete": true,
+        "combined_setup_initialized": false
+      },
+      {
+        "file": "hmtnv20.b39",
+        "kind": 4,
+        "bytes": 9702,
+        "production_codec_accepted": false,
+        "outer_type": 2,
+        "critical_tag_counts": {
+          "2": 1,
+          "17": 1,
+          "27": 1
+        },
+        "transport_flag_bytes": {
+          "17": 21,
+          "27": 1
+        },
+        "tag_boundary_complete": true,
+        "combined_setup_initialized": false
+      }
+    ]
+  },
+  "raw_nvm_policy": {
+    "variants": 4,
+    "accepted": 0,
+    "reason": "Tag 27 bit 0 requests unsupported controller deep sleep",
+    "originals_modified": false,
+    "injected": false
+  },
+  "offline_awake_nvm_candidates": {
+    "variants": 4,
+    "each_changed_bytes": 1,
+    "tag": 27,
+    "cleared_mask": 1,
+    "production_codec_accepted": 4,
+    "combined_setup_initialized": 4,
+    "board_variant_selected": false,
+    "injected": false,
+    "identity_fields_published": false
+  },
+  "injection_ci": {
+    "source_commit": "c08e2a1755b23d6dc131d60b991b5bb66f4057ae",
+    "runs": [
+      {
+        "id": 53140715854,
+        "run_number": 114,
+        "head_sha": "c08e2a1755b23d6dc131d60b991b5bb66f4057ae",
+        "status": "completed",
+        "conclusion": "success",
+        "logs": [
+          {
+            "job_id": 164557618102,
+            "bytes": 71670,
+            "sha256": "fa06c951580081c854fbaacb3eecc4ec13028e07ef773eefe3aaa0eef494e05a",
+            "proof": {
+              "test_wireless_only_preserves_existing_gpu_touch_and_other_entries (test_hes_firmware_injection.": true,
+              "test_one_update_preserves_missing_optional_radio_firmware (test_hes_firmware_injection.": true,
+              "test_no_recognized_file_leaves_input_and_output_untouched (test_hes_firmware_injection.": true,
+              "test_full_update_replaces_each_selected_entry_once (test_hes_firmware_injection.": true,
+              "Ran 4 tests": true,
+              "Ran 18 tests": true,
+              "Honor gauge: independent 532-byte codec, shared FIFO/UCSI, timeout, late-reply and reconnect checks passed": true,
+              "Ran 42 tests": true,
+              "AUDIT RESULT: PASSED": true
+            }
+          }
+        ]
+      },
+      {
+        "id": 53140711183,
+        "run_number": 113,
+        "head_sha": "c08e2a1755b23d6dc131d60b991b5bb66f4057ae",
+        "status": "completed",
+        "conclusion": "success",
+        "logs": [
+          {
+            "job_id": 164557603563,
+            "bytes": 70763,
+            "sha256": "43001f7b68b6d9e66d883143e1b6822782e0298d1a0acf0f833132d4fab60aee",
+            "proof": {
+              "test_wireless_only_preserves_existing_gpu_touch_and_other_entries (test_hes_firmware_injection.": true,
+              "test_one_update_preserves_missing_optional_radio_firmware (test_hes_firmware_injection.": true,
+              "test_no_recognized_file_leaves_input_and_output_untouched (test_hes_firmware_injection.": true,
+              "test_full_update_replaces_each_selected_entry_once (test_hes_firmware_injection.": true,
+              "Ran 4 tests": true,
+              "Ran 18 tests": true,
+              "Honor gauge: independent 532-byte codec, shared FIFO/UCSI, timeout, late-reply and reconnect checks passed": true,
+              "Ran 42 tests": true,
+              "AUDIT RESULT: PASSED": true
+            }
+          }
+        ]
+      }
+    ],
+    "hardware_tested": false,
+    "firmware_injected": false
+  },
+  "device_actions": 0,
+  "efi_built": false,
+  "wireless_hardware_tested": false,
+  "default_profile_selected": false,
+  "stock_magic_os_version_confirmed": false,
+  "project_goals": "active"
+}

@@ -13,6 +13,8 @@
 #include "HesWcn7850Fw.h"
 #include "HesWcn7850Qmi.h"
 #include "HesWcn7850Stage.h"
+#include "HesHonorWifiLink.h"
+#include "../BaldurMacos27Services/HesAppsSmmu.h"
 
 extern "C" bool hes_display_first_flip_seen(void);
 extern "C" void baldur_wifi_start(void);
@@ -249,11 +251,14 @@ bool wifiBoot(hes_wcn_wifi_stage &stage)
 	// then uses only CB_TLBIASID, CB_TLBSYNC and bounded CB_TLBSTATUS polling.
 	Windows bus;
 	const hes_wcn_pcie_io io = {&bus, Windows::read, Windows::write};
-	if (!bus.mapWindow(HES_WCN_SMMU_BASE, HES_WCN_SMMU_SIZE, true) ||
-	    !hes_wcn_smmu_stage1(&io, &stage.translation)) {
-		printf("HES WIFI: Apps SMMU Stage-1 rejected bank=%u ASID=%u\n",
-		       stage.translation.bank, stage.translation.asid);
-		return false;
+	{
+		HesAppsSmmuGuard owner;
+		if (!owner || !bus.mapWindow(HES_WCN_SMMU_BASE, HES_WCN_SMMU_SIZE, true) ||
+		    !hes_wcn_smmu_stage1(&io, &stage.translation)) {
+			printf("HES WIFI: Apps SMMU Stage-1 rejected bank=%u ASID=%u\n",
+			       stage.translation.bank, stage.translation.asid);
+			return false;
+		}
 	}
 	const size_t server = stage.boot(stage.ipcr.ctx, &plan, &stage.runtime);
 	if (!server || server > stage.ipcr.rx_cap) {
@@ -263,6 +268,10 @@ bool wifiBoot(hes_wcn_wifi_stage &stage)
 	if (!hes_wcn_fw_wlfw(&stage.runtime, &stage.client, &stage.ipcr, server)) {
 		printf("HES WIFI: WLFW handshake failed phase=%x error=%u\n",
 		       unsigned(stage.runtime.qmi.phase), unsigned(stage.runtime.qmi.error));
+		return false;
+	}
+	if (!stage.output) {
+		printf("HES WIFI: WLFW control ready; WMI/HTT data path unavailable\n");
 		return false;
 	}
 	return baldur_ethernet_wifi_attach(stage.output, stage.request, stage.kernel_request);
@@ -279,8 +288,8 @@ void wifi(uint32_t level)
 		printf("HES WIFI: no kiwi_v2 firmware stage linked or available\n");
 		return;
 	}
-	if (!baldur_ethernet_wifi_attach || !stage->output) {
-		printf("HES WIFI: Ethernet attach hook or Wi-Fi output unavailable\n");
+	if (!baldur_ethernet_wifi_attach) {
+		printf("HES WIFI: Ethernet attach hook unavailable\n");
 		return;
 	}
 	if (!stage->claim || !stage->boot || !stage->finish || !stage->ipcr.exchange ||
@@ -313,16 +322,19 @@ void sleepMs(void *, unsigned ms)
 
 void bluetooth(uint32_t level)
 {
-	hes_wcn_bt_fw fw;
+	hes_wcn_bt_setup setup = {};
 	const hes_wcn_bt_stage *stage = nullptr;
 	if (level == 3) {
 		stage = hes_wcn_staged_hmtbtfw20 ? hes_wcn_staged_hmtbtfw20() : nullptr;
 		if (!stage) {
-			printf("HES BT: no hmtbtfw20 firmware stage linked or available\n");
+			printf("HES BT: no validated hmtbtfw20/hmtnv20 stage with UART lifecycle available\n");
 			return;
 		}
-		if (!stage->set_rate || !hes_wcn_bt_fw_init(&fw, stage->file, stage->size)) {
-			printf("HES BT: invalid hmtbtfw20 image or missing UART rate hook\n");
+		if (!stage->set_rate || !stage->nvm || !stage->nvm_size ||
+		    !stage->lifecycle.stop || !stage->lifecycle.restart ||
+		    !hes_wcn_bt_setup_init(&setup, stage->file, stage->size,
+		                           stage->nvm, stage->nvm_size)) {
+			printf("HES BT: invalid hmtbtfw20/hmtnv20 image or missing UART lifecycle/rate hook\n");
 			return;
 		}
 	}
@@ -358,11 +370,14 @@ void bluetooth(uint32_t level)
 	Windows bus;
 	const hes_wcn_bt_io io = {&bus, Windows::read, Windows::write, sleepMs};
 	if (stage) {
-		// Download rechecks the inherited FIFO UART before switching rates.
-		if (mapUart(bus, true) && hes_wcn_bt_download(&fw, &io, stage->set_rate))
-			printf("HES BT: hmtbtfw20 download and version check complete\n");
+		// Owner stop/restart bracket the single local rate change; setup
+		// rechecks the inherited FIFO UART and validates every event.
+		if (mapUart(bus, true) &&
+		    hes_wcn_bt_setup_run(&setup, &io, stage->set_rate, &stage->lifecycle))
+			printf("HES BT: hmtbtfw20/hmtnv20 setup complete\n");
 		else
-			printf("HES BT: hmtbtfw20 download failed phase=%u\n", unsigned(fw.phase));
+			printf("HES BT: hmtbtfw20/hmtnv20 setup failed phase=%u\n",
+			       unsigned(setup.phase));
 		return;
 	}
 	hes_wcn_bt_complete event;
@@ -408,6 +423,7 @@ void start(Job &job, const char *bootArg, const char *tag)
 
 extern "C" void baldur_wifi_start(void)
 {
+	if (hes_honor_wifi_link_start()) return;
 	start(wifiJob, "hes-wifi", "HES WIFI:");
 }
 

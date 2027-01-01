@@ -7,6 +7,7 @@
 #include "HesWcn7850BtFw.h"
 #include "HesWcn7850Fw.h"
 #include "HesWcn7850Pcie.h"
+#include "HesWcn7850Transport.h"
 
 /* Optional platform handoff, mode 3 only. All memory, callback code and
  * reservations are provider-owned and must remain valid after the worker
@@ -17,6 +18,8 @@ struct hes_wcn_wifi_stage {
 	struct hes_wcn_stage1 translation;
 	struct hes_wcn_ring rings[HES_RING_COUNT];
 	struct hes_wcn_runtime runtime;
+	struct hes_wcn_dma_layout dma_layout;
+	struct hes_wcn_transport transport;
 	struct hes_wcn_qmi_config client;
 	struct hes_wcn_ipcr ipcr;
 	/* Exclusively reserve the context and streams. boot() publishes DMA,
@@ -34,6 +37,9 @@ struct hes_wcn_bt_stage {
 	const uint8_t *file;
 	size_t size;
 	hes_wcn_bt_set_rate set_rate;
+	const uint8_t *nvm;
+	size_t nvm_size;
+	struct hes_wcn_bt_uart_lifecycle lifecycle;
 };
 
 #ifdef __cplusplus

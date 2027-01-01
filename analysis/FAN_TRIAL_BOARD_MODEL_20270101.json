@@ -1,0 +1,43 @@
+{
+  "scope": "real Board trial function executed with host threads, OS shims and modeled PMICs; not a kernel build or hardware validation",
+  "board_sha256": "25bdfb6c214ef9a21ae33071d378915698c9b12259b5a78f1d969bd6e81e53ac",
+  "modes": {
+    "0": "normal",
+    "1": "wrong duty",
+    "2": "backup creation fails",
+    "3": "backup handshake absent",
+    "4": "FG read fails",
+    "5": "primary stalls outside bus/gate locks",
+    "6": "temperature too high"
+  },
+  "checks": {
+    "0": {
+      "exit_code": 0,
+      "output": "HES POWER: fan one-shot begin pct=30 window_ms=5000 backup_ms=7000\nHES POWER: fan one-shot apply rc=0 recovery=0 output=2\nHES POWER: fan one-shot FG valid=1 edges=50 samples=624 elapsed_ms=200 rpm=7500\nHES POWER: fan one-shot FG valid=1 edges=50 samples=629 elapsed_ms=200 rpm=7500\nHES POWER: fan one-shot FG valid=1 edges=50 samples=628 elapsed_ms=200 rpm=7500\nHES POWER: fan one-shot FG valid=1 edges=50 samples=628 elapsed_ms=200 rpm=7500\nHES POWER: fan one-shot FG valid=1 edges=50 samples=629 elapsed_ms=200 rpm=7500\nHES POWER: fan one-shot FG valid=1 edges=50 samples=629 elapsed_ms=200 rpm=7500\nHES POWER: fan one-shot FG valid=1 edges=50 samples=630 elapsed_ms=200 rpm=7500\nHES POWER: fan one-shot FG valid=1 edges=50 samples=630 elapsed_ms=200 rpm=7500\nHES POWER: fan one-shot FG valid=1 edges=50 samples=629 elapsed_ms=200 rpm=7500\nHES POWER: fan one-shot FG valid=1 edges=50 samples=627 elapsed_ms=200 rpm=7500\nHES POWER: fan one-shot FG valid=1 edges=50 samples=627 elapsed_ms=200 rpm=7500\nHES POWER: fan one-shot FG valid=1 edges=50 samples=629 elapsed_ms=200 rpm=7500\nHES POWER: fan one-shot FG valid=1 edges=50 samples=629 elapsed_ms=200 rpm=7500\nHES POWER: fan one-shot FG valid=1 edges=50 samples=630 elapsed_ms=200 rpm=7500\nHES POWER: fan one-shot FG valid=1 edges=50 samples=628 elapsed_ms=200 rpm=7500\nHES POWER: fan one-shot FG valid=1 edges=50 samples=630 elapsed_ms=200 rpm=7500\nHES POWER: fan one-shot primary stop rc=0 verified=0xf output=1\nBOARD HOST MODEL PASS mode=0 writes=46 power_window_ms=4800\n"
+    },
+    "1": {
+      "exit_code": 0,
+      "output": "HES POWER: fan one-shot refused: census/arguments/temperature/transport\nBOARD HOST MODEL PASS mode=1 writes=0 power_window_ms=0\n"
+    },
+    "2": {
+      "exit_code": 0,
+      "output": "HES POWER: fan one-shot refused: backup worker unavailable\nBOARD HOST MODEL PASS mode=2 writes=0 power_window_ms=0\n"
+    },
+    "3": {
+      "exit_code": 0,
+      "output": "HES POWER: fan one-shot refused: backup handshake/gate\nBOARD HOST MODEL PASS mode=3 writes=0 power_window_ms=0\n"
+    },
+    "4": {
+      "exit_code": 0,
+      "output": "HES POWER: fan one-shot begin pct=30 window_ms=5000 backup_ms=7000\nHES POWER: fan one-shot apply rc=0 recovery=0 output=2\nHES POWER: fan one-shot FG valid=0 edges=0 samples=0 elapsed_ms=0 rpm=0\nHES POWER: fan one-shot primary stop rc=0 verified=0xf output=1\nBOARD HOST MODEL PASS mode=4 writes=46 power_window_ms=0\n"
+    },
+    "5": {
+      "exit_code": 0,
+      "output": "HES POWER: fan one-shot begin pct=30 window_ms=5000 backup_ms=7000\nHES POWER: fan one-shot apply rc=0 recovery=0 output=2\nHES POWER: fan one-shot backup stop rc=0 verified=0xf output=1\nHES POWER: fan one-shot FG valid=0 edges=0 samples=1 elapsed_ms=8000 rpm=0\nHES POWER: fan one-shot primary stop rc=0 verified=0xf output=1\nBOARD HOST MODEL PASS mode=5 writes=52 power_window_ms=7005\n"
+    },
+    "6": {
+      "exit_code": 0,
+      "output": "HES POWER: fan one-shot refused: census/arguments/temperature/transport\nBOARD HOST MODEL PASS mode=6 writes=0 power_window_ms=0\n"
+    }
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "verified_local": "2027-01-01T05:03:07+08:00",
+  "scope": "offline protocol tests and syntax only; Board changes require full macOS build and hardware validation",
+  "two_byte_values_tested": 65536,
+  "checks": {
+    "spmi_sanitized": {
+      "exit_code": 0,
+      "command": "gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage/HesSpmi tests/test_hes_spmi_proto.c package/HesSpmi/HesSpmiProto.c -o /tmp/hes_spmi_bulk && /tmp/hes_spmi_bulk",
+      "output": "test_hes_spmi_proto: all tests passed\n"
+    },
+    "fan_hw_sanitized": {
+      "exit_code": 0,
+      "command": "gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage/HesPower -Ipackage/HesSpmi tests/test_hes_fan_hw_proto.c package/HesPower/HesFanHwProto.c package/HesSpmi/HesSpmiProto.c -o /tmp/hes_fan_bulk && /tmp/hes_fan_bulk",
+      "output": "fan candidate: 1424 injected I/O failure cases passed\nfan candidate: 56 secondary recovery I/O failure cases passed\ntest_hes_fan_hw_proto: all tests passed (simulation only)\n"
+    },
+    "power_sanitized": {
+      "exit_code": 0,
+      "command": "gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -DHES_TEST_SOCCP -Ipackage/HesPower tests/test_hes_power_proto.c package/HesPower/HesPowerProto.c package/HesPower/HesFanProto.c package/HesPower/HesSoccpGlink.c package/HesPower/HesBatteryOcv.c package/HesPower/HesSleepProto.c package/HesPower/HesAdspBattProto.c -o /tmp/hes_power_bulk && /tmp/hes_power_bulk",
+      "output": "HES-W00 OCV tests passed\nHES-W00 sleep policy tests passed\nHES-W00 ADSP battery tests passed\nHES-W00 power, TSENS and fan tests passed\n"
+    },
+    "spmi_arm64_c": {
+      "exit_code": 0,
+      "command": "clang -target aarch64-none-elf -std=c11 -Wall -Wextra -Werror -ffreestanding -fsyntax-only -Ipackage/HesSpmi package/HesSpmi/HesSpmiProto.c",
+      "output": ""
+    },
+    "spmi_cpp17_header": {
+      "exit_code": 0,
+      "command": "clang++ -x c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Ipackage/HesSpmi package/HesSpmi/HesSpmiProto.h",
+      "output": ""
+    }
+  },
+  "files_sha256": {
+    "package/HesSpmi/HesSpmiProto.h": "b5d4dd7dbbfaf9447e26de28ba26fa90933b19504c5b70aba150333970cad38b",
+    "package/HesSpmi/HesSpmiProto.c": "6fcdeadcf945c40f5afba29e5f6979c9e0517782e8815a38cbb4e9150a4e5dbf",
+    "package/HesSpmi/HesSpmiBoard.cpp": "9d19f5d27c5479aeffa62f8aa80387c4b9efd9cd579ae1a4170eadae0897e812",
+    "tests/test_hes_spmi_proto.c": "cf6f45a89595fa6ab2acbc05e572c8387f301640a1c40b54309951bd456063cd",
+    "package/HesPower/HesPowerBoard.cpp": "cfee7ca0e2aca7f8d81a006e1d0eca58bcfa9d0a8a10c34f5505ac4db0974eb9"
+  },
+  "upstream_reference": {
+    "url": "https://raw.githubusercontent.com/torvalds/linux/v6.18/drivers/spmi/spmi-pmic-arb.c",
+    "sha256": "609b9bc2dbf1f877ba6fb45e9717070d831d5f5eda5a78158d8cb250c95749be",
+    "examined": "pmic_arb_write_data; pmic_arb_fmt_write_cmd; pmic_arb_write_cmd_unlocked; pmic_arb_fmt_cmd_v2; v7/v8 ops tables",
+    "result": "length minus one in command bits 2:0; low-address byte in WDATA0 bits 7:0; one command per transfer"
+  },
+  "hardware_writes_enabled": false
+}

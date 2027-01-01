@@ -29,9 +29,13 @@
 #define HES_WCN_MEM32_SIZE             0x03d00000U
 #define HES_WCN_PREF64_BASE            UINT64_C(0x410100000)
 #define HES_WCN_PREF64_SIZE            UINT64_C(0x2eff00000)
-#define HES_WCN_PHY_STATUS             0x414U
+/* Full PHY aperture: the PCS block starts at +0x1000. The register
+ * offsets 0x414/0x440 are PCS-relative, not PHY-base-relative. Provenance:
+ * analysis/POWER_PHY_FIX_20270101.md. */
+#define HES_WCN_PHY_PCS                0x1000U
+#define HES_WCN_PHY_STATUS             (HES_WCN_PHY_PCS + 0x414U)
 #define HES_WCN_PHY_STATUS_BIT         7U
-#define HES_WCN_PHY_POWER_DOWN         0x440U
+#define HES_WCN_PHY_POWER_DOWN         (HES_WCN_PHY_PCS + 0x440U)
 #define HES_WCN_PCIE_GEN_TARGET        3U
 #define HES_WCN_GCC_BASE               UINT64_C(0x00100000)
 #define HES_WCN_GCC_CORE_RESET         6U
@@ -49,11 +53,17 @@
 #define HES_WCN_QTB_SIZE               0x1000U
 #define HES_WCN_QTB_IOVA_BITS          36U
 #define HES_WCN_ITS_BASE               UINT64_C(0x17040000)
+/* GICv3 ITS translation frame, GITS_TRANSLATER. This is a supported
+ * target check, never a substitute for the ITS owner's resource grant. */
+#define HES_WCN_MSI_TARGET             (HES_WCN_ITS_BASE + 0x10040U)
+/* Attr0 Normal NC (arena), Attr1 Device-nGnRE (MSI doorbell only). */
+#define HES_WCN_SMMU_MAIR0             0x0444U
 #define HES_WCN_RC_SID                 0x1400U
 #define HES_WCN_EP_SID                 0x1401U
 #define HES_WCN_IOVA_BASE              UINT64_C(0x98000000)
 #define HES_WCN_IOVA_SIZE              0x18010000U
 #define HES_WCN_MSI_SIZE               0x1000U
+#define HES_WCN_MSI_IOVA               (HES_WCN_IOVA_BASE + (HES_WCN_MSI_TARGET & 0xfffU))
 #define HES_WCN_IPA_IOVA               UINT64_C(0xb0000000)
 #define HES_WCN_IPA_SIZE               0x10000U
 #define HES_WCN_POOL_SIZE              0x2000000U

@@ -31,6 +31,9 @@ bool hes_soccp_init(volatile uint32_t *smem, uint32_t bytes, volatile uint32_t *
 bool hes_soccp_set_client(uint32_t owner, hes_soccp_state_fn on_state,
                           hes_soccp_rx_fn on_rx, void *ctx);
 void hes_soccp_set_battmgr_enabled(bool enabled);
+/* Opt-in read-only Honor gauge GET. Configure immediately after init, before
+ * the first poll. A timed-out OEM query is never retried on the same channel. */
+void hes_soccp_set_gauge_enabled(bool enabled);
 bool hes_soccp_is_up(void);
 /* Returns 0 on queued, -1 on invalid/down/oversize, -2 on temporary backpressure
  * (e.g. no free remote intent large enough; an INTENT_REQ has been issued). */

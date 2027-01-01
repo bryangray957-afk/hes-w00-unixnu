@@ -393,6 +393,95 @@ def read_board_kernel_args() -> str:
     return " ".join(str(a) for a in args)
 
 
+def replace_tokens(base_str: str, overrides: dict[str, str], *, drop: frozenset[str] = frozenset()) -> str:
+    out_toks: list[str] = []
+    seen: set[str] = set()
+    for tok in base_str.split():
+        key = tok.split("=", 1)[0]
+        if key in drop:
+            continue
+        if key in overrides:
+            if key not in seen:
+                out_toks.append(f"{key}={overrides[key]}")
+                seen.add(key)
+        else:
+            out_toks.append(tok)
+    for key, val in overrides.items():
+        if key not in seen and key not in drop:
+            out_toks.append(f"{key}={val}")
+    return " ".join(out_toks)
+
+
+def daily_check_args(base_str: str) -> str:
+    # Joint acceptance only: no active fan or unverified peripheral writes.
+    overrides = {
+        "hes-touch": "3", "hes-touch-wake": "0",
+        "hes-usb-cdc": "0", "hes-usb-host": "3",
+        "hes-power": "3", "hes-batt-ocv": "1",
+        "hes-pwr-sleep": "2", "hes-fan": "1",
+    }
+    # Absent options already default off. Neutralize explicit experimental
+    # settings inherited from extra-args without adding unnecessary tokens.
+    keys = {t.split("=", 1)[0] for t in base_str.split()}
+    for key in ("hes-wifi", "hes-bt", "hes-haptics", "hes-audio-probe",
+                "hes-camera", "hes-flash", "hes-fan-test-pct", "hes-batt-oem", "hes-usb-ss"):
+        if key in keys:
+            overrides[key] = "0"
+    # stderr-log only mirrors userspace fd2 to the debug console; with CDC
+    # disabled this diagnostic can be omitted to fit the 1023-byte limit.
+    return replace_tokens(base_str, overrides, drop=frozenset({"stderr-log"}))
+
+
+def usb3_check_args(base_str: str) -> str:
+    # The fan defaults off. Omit its read-only telemetry token so the full
+    # USB3 acceptance profile still fits DarwinBoot's fixed command line.
+    return replace_tokens(daily_check_args(base_str), {"hes-usb-ss": "1"},
+                          drop=frozenset({"hes-fan"}))
+
+
+def fan_trial_args(base_str: str) -> str:
+    overrides = {"hes-touch": "3", "hes-touch-wake": "0", "hes-usb-cdc": "2",
+                 "hes-power": "1", "hes-fan": "3", "hes-fan-test-pct": "30"}
+    keys = {t.split("=", 1)[0] for t in base_str.split()}
+    for key in ("hes-usb-host", "hes-usb-ss", "hes-batt-ocv", "hes-batt-oem", "hes-pwr-sleep", "hes-wifi", "hes-bt",
+                "hes-haptics", "hes-audio-probe", "hes-camera", "hes-flash"):
+        if key in keys:
+            overrides[key] = "0"
+    if "hes-fan-ppr" in keys:
+        overrides["hes-fan-ppr"] = "2"
+    return replace_tokens(base_str, overrides, drop=frozenset({"stderr-log"}))
+
+
+def fan_full_trial_args(base_str: str) -> str:
+    return replace_tokens(fan_trial_args(base_str), {"hes-fan-test-pct": "100"})
+
+
+def validate_kernel_menu(toml_text: str) -> tuple[int, str, int]:
+    parsed = tomllib.loads(toml_text)
+    entries = parsed.get("entry", [])
+    ids = [entry["id"] for entry in entries]
+    if len(set(ids)) != len(ids):
+        raise SystemExit("ERROR: duplicate menu entry ID")
+    default = parsed.get("boot", {}).get("default")
+    if default not in ids:
+        raise SystemExit(f"ERROR: default entry '{default}' is not present in this menu")
+    count, longest_id, longest = 0, "", 0
+    for entry in entries:
+        if "args" not in entry:
+            continue
+        eid = entry["id"]
+        try:
+            size = len(entry["args"].encode("ascii"))
+        except UnicodeEncodeError as exc:
+            raise SystemExit(f"ERROR: entry '{eid}' boot-args contains non-ASCII characters: {exc}") from exc
+        if size > 1023:
+            raise SystemExit(f"ERROR: entry '{eid}' boot-args is {size} B (> 1023 B DarwinBoot CommandLine limit)")
+        count += 1
+        if size > longest:
+            longest_id, longest = eid, size
+    return count, longest_id, longest
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--unixnu", type=Path, default=DEFAULT_UNIXNU, help="Path to UniXNU checkout")
@@ -413,10 +502,14 @@ def main() -> int:
     ap.add_argument("--stage4a", action="store_true", help="Emit Stage 4A dual-mode GPU menu (Adreno 840v2 default + SoftMetal fallback)")
     ap.add_argument("--stage4b", action="store_true", help="Emit Stage 4B DPU 13.0 240Hz menu (portrait zero-copy, landscape, 120Hz safe, GOP fallback)")
     ap.add_argument("--stage4c", action="store_true", help="Emit Stage 4C.2 touch and power bring-up menu")
+    ap.add_argument("--daily-check", action="store_true", help="With --stage4c, add Host + OCV + display off/on joint acceptance (fan read-only)")
+    ap.add_argument("--usb3-check", action="store_true", help="With --stage4c, add pinned Honor USB3 host acceptance with local QMP tuning (fan off)")
+    ap.add_argument("--fan-trial", action="store_true", help="With --stage4c, add an explicit 30-percent, about-five-second fan one-shot after 60 seconds (CDC on)")
+    ap.add_argument("--fan-full-trial", action="store_true", help="With --stage4c, add an explicit 100-percent, about-three-second fan one-shot after 60 seconds (CDC on)")
     ap.add_argument(
         "--default-entry",
         default="xnu",
-        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240", "xnu-p1", "xnu-p2", "xnu-p3", "xnu-p3o", "xnu-s1", "xnu-f1", "xnu-f2", "xnu-u1", "xnu-u2", "xnu-u3", "xnu-u3c", "xnu-a1", "xnu-a3", "xnu-w1", "xnu-w3", "xnu-c1", "xnu-c3"],
+        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240", "xnu-p1", "xnu-p2", "xnu-p3", "xnu-p3o", "xnu-p3g", "xnu-s1", "xnu-f1", "xnu-f2", "xnu-f3", "xnu-f4", "xnu-u1", "xnu-u2", "xnu-u3", "xnu-u3c", "xnu-u4", "xnu-a1", "xnu-a3", "xnu-w1", "xnu-w3", "xnu-c1", "xnu-c3", "xnu-daily-check"],
         help="Default menu entry ID",
     )
     ap.add_argument("--out-name", default="hes-chain-m4-kernel.efi", help="Output EFI filename under --out-dir")
@@ -427,6 +520,22 @@ def main() -> int:
         raise SystemExit("ERROR: specify exactly one of --adt-only, --phase2-smoke, or --kernel <path>")
     if sum([bool(args.stage4a), bool(args.stage4b), bool(args.stage4c)]) > 1:
         raise SystemExit("ERROR: --stage4a, --stage4b, and --stage4c are mutually exclusive")
+    if args.daily_check and (not args.stage4c or not args.kernel):
+        raise SystemExit("ERROR: --daily-check requires --stage4c and --kernel")
+    if args.default_entry == "xnu-daily-check" and not args.daily_check:
+        raise SystemExit("ERROR: xnu-daily-check requires --daily-check")
+    if args.usb3_check and (not args.stage4c or not args.kernel):
+        raise SystemExit("ERROR: --usb3-check requires --stage4c and --kernel")
+    if args.default_entry == "xnu-u4" and not args.usb3_check:
+        raise SystemExit("ERROR: xnu-u4 requires --usb3-check")
+    if args.fan_trial and (not args.stage4c or not args.kernel):
+        raise SystemExit("ERROR: --fan-trial requires --stage4c and --kernel")
+    if args.default_entry == "xnu-f3" and not args.fan_trial:
+        raise SystemExit("ERROR: xnu-f3 requires --fan-trial")
+    if args.fan_full_trial and (not args.stage4c or not args.kernel):
+        raise SystemExit("ERROR: --fan-full-trial requires --stage4c and --kernel")
+    if args.default_entry == "xnu-f4" and not args.fan_full_trial:
+        raise SystemExit("ERROR: xnu-f4 requires --fan-full-trial")
 
     chip_id = args.unique_chip_id.strip() or os.environ.get("UNIXNU_UNIQUE_CHIP_ID", "").strip()
     if not chip_id:
@@ -538,22 +647,6 @@ def main() -> int:
         console_tokens.append("hes-early-console=1")
     console_args = " ".join(console_tokens)
     initrd_line = ['initrd = "Payloads/scratch-data.img"'] if args.data_ramdisk else []
-    def replace_tokens(base_str: str, overrides: dict[str, str]) -> str:
-        out_toks: list[str] = []
-        seen: set[str] = set()
-        for tok in base_str.split():
-            key = tok.split("=", 1)[0]
-            if key in overrides:
-                if key not in seen:
-                    out_toks.append(f"{key}={overrides[key]}")
-                    seen.add(key)
-            else:
-                out_toks.append(tok)
-        for key, val in overrides.items():
-            if key not in seen:
-                out_toks.append(f"{key}={val}")
-        return " ".join(out_toks)
-
     if args.stage4c:
         t1_args = replace_tokens(boot_args, {
             "dpu-scanout": "2", "dpu-vblank": "1", "dpu-hz": "185", "backlight": "1", "vsync": "185",
@@ -621,6 +714,7 @@ def main() -> int:
             ("xnu-u3", "USB-C Host L3 macOS xHCI Stack + UCSI (CDC Off)", {"hes-usb-cdc": "0", "hes-usb-host": "3"}),
             ("xnu-u3c", "USB-C Host L3 macOS xHCI Stack (Early CDC Handoff)", {"hes-usb-cdc": "1", "hes-usb-host": "3"}),
             ("xnu-p3o", "Power L3 OCV Battery Estimator + Touch L3", {"hes-power": "3", "hes-batt-ocv": "1"}),
+            ("xnu-p3g", "Power L3 Honor OEM Read-Only Gauge GET + OCV Fallback", {"hes-power": "3", "hes-batt-ocv": "1", "hes-batt-oem": "1"}),
             ("xnu-s1", "Power Key Display Off/On (System Awake)", {"hes-pwr-sleep": "2", "hes-touch-wake": "0"}),
             ("xnu-a1", "Audio L1 Read-Only + Haptics L1 Probe", {"hes-audio-probe": "1", "hes-haptics": "1"}),
             ("xnu-a3", "Audio L1 Read-Only + Haptics L3 Stereo Trigger", {"hes-audio-probe": "1", "hes-haptics": "3"}),
@@ -638,6 +732,47 @@ def main() -> int:
                 'path = "Payloads/kernel.macho"',
                 *initrd_line,
                 f'args = "{ea}"',
+                "",
+            ])
+        for enabled, trial_id, title, make_args in (
+            (args.fan_trial, "xnu-f3", "Fan One-Shot: 30 Percent for About 5s after 60s (CDC On)", fan_trial_args),
+            (args.fan_full_trial, "xnu-f4", "Fan One-Shot: 100 Percent for About 3s after 60s (CDC On)", fan_full_trial_args),
+        ):
+            if not enabled:
+                continue
+            trial_args = make_args(t3_args)
+            stage4c2_entries.extend([
+                "[[entry]]",
+                f'id = "{trial_id}"',
+                f'title = "{title}"',
+                'type = "xnu"',
+                'path = "Payloads/kernel.macho"',
+                *initrd_line,
+                f'args = "{trial_args}"',
+                "",
+            ])
+        if args.daily_check:
+            joint_args = daily_check_args(t3_args)
+            stage4c2_entries.extend([
+                "[[entry]]",
+                'id = "xnu-daily-check"',
+                'title = "Joint Check: USB Host + OCV + Display Off/On (Fan Read-Only)"',
+                'type = "xnu"',
+                'path = "Payloads/kernel.macho"',
+                *initrd_line,
+                f'args = "{joint_args}"',
+                "",
+            ])
+        if args.usb3_check:
+            usb3_args = usb3_check_args(t3_args)
+            stage4c2_entries.extend([
+                "[[entry]]",
+                'id = "xnu-u4"',
+                'title = "Honor USB3 Host Check + OCV + Display Off/On (Fan Off)"',
+                'type = "xnu"',
+                'path = "Payloads/kernel.macho"',
+                *initrd_line,
+                f'args = "{usb3_args}"',
                 "",
             ])
         toml_text = "\n".join([
@@ -928,27 +1063,7 @@ def main() -> int:
             'action = "shutdown"',
             "",
         ])
-    parsed_menu = tomllib.loads(toml_text)
-    max_entry_id = ""
-    max_entry_len = 0
-    checked_entries = 0
-    for entry in parsed_menu.get("entry", []):
-        if "args" not in entry:
-            continue
-        eid = entry.get("id", "?")
-        raw_args = entry["args"]
-        try:
-            args_bytes = raw_args.encode("ascii")
-        except UnicodeEncodeError as exc:
-            raise SystemExit(f"ERROR: entry '{eid}' boot-args contains non-ASCII characters: {exc}") from exc
-        if len(args_bytes) > 1023:
-            raise SystemExit(
-                f"ERROR: entry '{eid}' boot-args is {len(args_bytes)} B (> 1023 B DarwinBoot CommandLine limit)"
-            )
-        checked_entries += 1
-        if len(args_bytes) > max_entry_len:
-            max_entry_len = len(args_bytes)
-            max_entry_id = eid
+    checked_entries, max_entry_id, max_entry_len = validate_kernel_menu(toml_text)
     print(f"[*] Verified {checked_entries} menu entries <= 1023 B (max: {max_entry_id} = {max_entry_len} B)")
 
     fat_files = {

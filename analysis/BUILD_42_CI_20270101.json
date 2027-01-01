@@ -1,0 +1,222 @@
+{
+  "source_commit": "1bc1e0a8b388515801cac06fbf4ca79795fd26f3",
+  "hardware_booted": false,
+  "reviewed_local": "2027-01-01T07:01:20+08:00",
+  "runs": [
+    {
+      "id": 53050376518,
+      "run_number": 75,
+      "name": "checks",
+      "head_sha": "1bc1e0a8b388515801cac06fbf4ca79795fd26f3",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53050376518",
+      "logs": [
+        {
+          "job_id": 164271000305,
+          "job_name": "validate",
+          "bytes": 41569,
+          "sha256": "964fb6b45036924ede97209ba3881a69ca475e9e40d0073b798e3e21e458af1b",
+          "proof": {
+            "WCN QRTR: v1/v2 wire fixtures, 256 extension lengths and control ports passed": true,
+            "WCN transport: compact, legacy and mixed RX handshakes passed (146 requests each)": true,
+            "WCN transport: 39 startup/I/O/clock fault cases": true,
+            "Ran 11 tests": true,
+            "test_hes_fan_hw_proto: all tests passed (simulation only)": true,
+            "test_hes_spmi_proto: all tests passed": true,
+            "HES-W00 power, TSENS and fan tests passed": true,
+            "AUDIT RESULT: PASSED": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 53050380491,
+      "run_number": 76,
+      "name": "checks",
+      "head_sha": "1bc1e0a8b388515801cac06fbf4ca79795fd26f3",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53050380491",
+      "logs": [
+        {
+          "job_id": 164271014591,
+          "job_name": "validate",
+          "bytes": 42473,
+          "sha256": "1b2fecdf162864899201c60a5345a4ee855c18e9fce7fa17f1440107b6a69aab",
+          "proof": {
+            "WCN QRTR: v1/v2 wire fixtures, 256 extension lengths and control ports passed": true,
+            "WCN transport: compact, legacy and mixed RX handshakes passed (146 requests each)": true,
+            "WCN transport: 39 startup/I/O/clock fault cases": true,
+            "Ran 11 tests": true,
+            "test_hes_fan_hw_proto: all tests passed (simulation only)": true,
+            "test_hes_spmi_proto: all tests passed": true,
+            "HES-W00 power, TSENS and fan tests passed": true,
+            "AUDIT RESULT: PASSED": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 53050391862,
+      "run_number": 42,
+      "name": "stage4a-a840",
+      "head_sha": "1bc1e0a8b388515801cac06fbf4ca79795fd26f3",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53050391862",
+      "logs": [
+        {
+          "job_id": 164271058705,
+          "job_name": "build-kernel",
+          "bytes": 140957,
+          "sha256": "06a99f5749cc8c565040cdafb8c0f02dcfca3bfe66754289e299f09d64796621",
+          "proof": {
+            "wireless_archive_recipe_finished": true,
+            "prelink_finished": true,
+            "manifest_source_matches": true,
+            "kernel_hash_recorded": true
+          }
+        }
+      ]
+    }
+  ],
+  "manifest": {
+    "device": "hes-w00",
+    "stage": "4a-a840-kernel",
+    "os_profile": "macos-27.3-26C5035r",
+    "commit": "1bc1e0a8b388515801cac06fbf4ca79795fd26f3",
+    "kernel_raw_bytes": 148832256,
+    "kernel_raw_sha256": "33aedc1699165e7c15d48ea7c832cd1fc2b74d2441ff13f10c724df1f1c9370d",
+    "kernel_lzma_bytes": 24543911,
+    "kernel_lzma_sha256": "fca712b7c3d3fab5179cc57ca59431937117072dc17d02051a0eaf9368c9aadb"
+  },
+  "stage_ci": [
+    {
+      "id": 53050965432,
+      "run_number": 77,
+      "head_sha": "518d648b9c58a1cf7f29127fea5f577350bc9134",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53050965432",
+      "logs": [
+        {
+          "job_id": 164272995931,
+          "bytes": 43123,
+          "sha256": "4ee76f7f5ac231d71c993958a7b19a7cfd1076d8c417a351fb7df86d3fa494d9",
+          "proof": {
+            "test_failed_shutdown_retains_dma": true,
+            "test_invalid_grant_quarantine": true,
+            "test_invalid_grant_shutdown": true,
+            "test_launch_failed": true,
+            "test_normal_claim_release": true,
+            "test_prepare_failed": true,
+            "test_producer_failed": true,
+            "test_ready_failed": true,
+            "test_reservation_refused": true,
+            "Ran 9 tests": true,
+            "Ran 11 tests": true,
+            "WCN QRTR: v1/v2 wire fixtures, 256 extension lengths and control ports passed": true,
+            "WCN transport: compact, legacy and mixed RX handshakes passed (146 requests each)": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 53050969851,
+      "run_number": 78,
+      "head_sha": "518d648b9c58a1cf7f29127fea5f577350bc9134",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53050969851",
+      "logs": [
+        {
+          "job_id": 164273011107,
+          "bytes": 44028,
+          "sha256": "4b7a051b0239e7c03bb4fb6b7bf05d57f325ed3ed0871e2ccf960c1eda1d905c",
+          "proof": {
+            "test_failed_shutdown_retains_dma": true,
+            "test_invalid_grant_quarantine": true,
+            "test_invalid_grant_shutdown": true,
+            "test_launch_failed": true,
+            "test_normal_claim_release": true,
+            "test_prepare_failed": true,
+            "test_producer_failed": true,
+            "test_ready_failed": true,
+            "test_reservation_refused": true,
+            "Ran 9 tests": true,
+            "Ran 11 tests": true,
+            "WCN QRTR: v1/v2 wire fixtures, 256 extension lengths and control ports passed": true,
+            "WCN transport: compact, legacy and mixed RX handshakes passed (146 requests each)": true
+          }
+        }
+      ]
+    }
+  ],
+  "kernel_artifact": {
+    "id": 18364674691,
+    "name": "hes-w00-stage4a-kernel",
+    "size_in_bytes": 24584433,
+    "digest": "sha256:359ab8acd7c406babdb03c5174f64cc60ee1d6bf78a78cd9ec154345d33222cb",
+    "created_at": "2026-12-31T23:00:49Z",
+    "expires_at": "2027-01-07T23:00:00Z",
+    "kernel_commit": "1bc1e0a8b388515801cac06fbf4ca79795fd26f3"
+  },
+  "linked_symbols": {
+    "kernel_raw_sha256": "33aedc1699165e7c15d48ea7c832cd1fc2b74d2441ff13f10c724df1f1c9370d",
+    "symbols": {
+      "_hes_wcn_fw_event": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "1c78f5e58c214392b17765288c2adb5d9817016a7283f51421256cff5c371dc5"
+      },
+      "_hes_wcn_qrtr_decode": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "9f2563be66f5082e186e229ae8d903ffc0419ea18b45592a1f5b124123332347"
+      },
+      "_hes_wcn_qrtr_encode": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "0eaf5c046d203b221c39552a52892c502fe910bb8a8fd23fe0645dc92a6f3aff"
+      },
+      "_hes_wcn_transport_exchange": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "43168d85f41c51da031e4523edad78cf4f554165a599d3eb65e0b76a25c9c2b0"
+      },
+      "_hes_wcn_transport_init": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "9bc360af9609829ba81f19a0290972f1123b464e012c5eeabf712c8c89218dd0"
+      },
+      "_hes_wcn_transport_open": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "d9f3cb8ca77ad82dd1c9568e4c7a0968e498da6453351a613d6a90fd8af3f033"
+      }
+    },
+    "source_commit": "1bc1e0a8b388515801cac06fbf4ca79795fd26f3"
+  },
+  "post_build_test_only_commit": {
+    "sha": "518d648b9c58a1cf7f29127fea5f577350bc9134",
+    "changed_paths": [
+      ".github/workflows/checks.yml",
+      "analysis/QRTR_COMPAT_20270101.md",
+      "tests/test_hes_wcn7850_stage.py"
+    ]
+  },
+  "kernel_recipe_proof_limit": "Archive stdout is captured by the runner; recipe completion, matching manifest, link/prelink and final strong text symbols were checked. No direct archive-table inspection is claimed."
+}

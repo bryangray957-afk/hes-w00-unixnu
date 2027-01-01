@@ -22,7 +22,7 @@ ARCHIVE_NAME = "libHesUsbHost.a"
 XHCI_ABI = "scripts/usb-xhci-26C5035r.json"
 
 # SM8850P device mappings require individual register accesses.
-MMIO_SOURCES = {"HesUsbHostBoard", "HesUsbHostXhci", "HesUsbHostApple"}
+MMIO_SOURCES = {"HesUsbHostBoard", "HesUsbHostXhci", "HesUsbHostApple", "HesHonorUsb"}
 MMIO_FLAGS = ["-mllvm", "-aarch64-enable-ldst-opt=false"]
 
 
@@ -68,6 +68,8 @@ def main() -> None:
         host_dir / "HesUcsiProto.c",
         host_dir / "HesUsbHostXhci.c",
         host_dir / "HesUsbHostApple.cpp",
+        host_dir / "HesHonorUsb.cpp",
+        host_dir / "HesHonorUsbCache.c",
         host_dir / "HesUsbHostBoard.cpp",
     ]
 

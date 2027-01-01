@@ -166,24 +166,20 @@ def main() -> None:
 
     out_dir = tree / ARCHIVE_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
-    obj = out_dir / "ArmCpu.o"
-
-    cmd = build_compile_cmd(
-        record,
-        src_dir / "ArmCpu.cpp",
-        obj,
-        [src_dir],
-        ["-DTARGET_OS_OSX=1", "-DUNIXNU_SM8850=1", "-DUNIXNU_BALDUR=1"],
-    )
-    subprocess.run(cmd, cwd=record["directory"], check=True)
-    target.check_object(obj.read_bytes(), "ArmCpu.cpp")
-
-    # Sanity: the SM8850P fixes must be in the object's source build, not an old archive.
-    data = obj.read_bytes()
-    if struct.unpack_from("<I", data)[0] != 0xFEEDFACF:
-        raise SystemExit("ArmCpu.o is not a 64-bit Mach-O object")
-
-    pack_archive(tree, out_dir / ARCHIVE_NAME, [obj])
+    objects = []
+    for name in ("ArmCpu.cpp", "ArmCpuIrq.cpp"):
+        obj = out_dir / Path(name).with_suffix(".o")
+        cmd = build_compile_cmd(
+            record, src_dir / name, obj, [src_dir],
+            ["-DTARGET_OS_OSX=1", "-DUNIXNU_SM8850=1", "-DUNIXNU_BALDUR=1"],
+        )
+        subprocess.run(cmd, cwd=record["directory"], check=True)
+        data = obj.read_bytes()
+        target.check_object(data, name)
+        if struct.unpack_from("<I", data)[0] != 0xFEEDFACF:
+            raise SystemExit(f"{obj.name} is not a 64-bit Mach-O object")
+        objects.append(obj)
+    pack_archive(tree, out_dir / ARCHIVE_NAME, objects)
     # XNU_ARMCPU=1 force_loads {tree}/build/armcpu/libArmCpu.a (the
     # component:ArmCpu product).  This board command is ordered after
     # component:ArmCpu and replaces that archive in place, the same way

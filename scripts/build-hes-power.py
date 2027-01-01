@@ -51,6 +51,8 @@ def main() -> None:
         power_dir / "HesAdspBattProto.c",
         power_dir / "HesBatteryOcv.c",
         power_dir / "HesFanProto.c",
+        power_dir / "HesFanHwProto.c",
+        power_dir / "HesFanTrialProto.c",
         power_dir / "HesSoccpGlink.c",
         power_dir / "HesPowerBattery.cpp",
         power_dir / "HesPowerBoard.cpp",

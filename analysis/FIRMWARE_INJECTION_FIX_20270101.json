@@ -1,0 +1,27 @@
+{
+  "recorded_local": "2027-01-01T20:48:27+08:00",
+  "source_sha256_lf": {
+    "scripts/inject-baldur-firmware.py": "e5b870ac39c112c24337527e847093cb1c01cbbcf88e47643ffe2da89c37d841",
+    "tests/test_hes_firmware_injection.py": "808e5bfa7abff1a6b8a64ca3fe365c6ccfb8ba1a4b5dc35fde4c349050e5e6e1",
+    ".github/workflows/checks.yml": "5e226f84cee82a71d7302136814946ba2c92996357137804e21ecf5b120cb9e4"
+  },
+  "command": [
+    "python",
+    "-m",
+    "unittest",
+    "discover",
+    "-s",
+    "tests",
+    "-p",
+    "test_hes_firmware_injection.py",
+    "-v"
+  ],
+  "exit_code": 0,
+  "passed_tests": 4,
+  "baseline_failures": 2,
+  "baseline_log_sha256": "ee9d10ac29fe2ab9c33762e073367cc5c28d0af2b50946501f9f28fb04b7e760",
+  "final_log_sha256": "fa0a6237440ff9806ecb2cc236bf96a0465a4a3928a4311337bd53a2393a2a3d",
+  "source_unchanged_during_review": true,
+  "firmware_injected": false,
+  "device_actions": 0
+}

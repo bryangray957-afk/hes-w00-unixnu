@@ -1,0 +1,21 @@
+{
+  "verified_local": "2027-01-01T05:12:33+08:00",
+  "scope": "actual menu generation with image builders replaced; no bootable images or device operations",
+  "tests_per_platform": 8,
+  "checks": {
+    "windows": {
+      "exit_code": 0,
+      "output": "test_all_stage_modes_generate_valid_defaults (test_hes_ram_menu.MenuTests.test_all_stage_modes_generate_valid_defaults) ... ok\ntest_command_line_byte_limit (test_hes_ram_menu.MenuTests.test_command_line_byte_limit) ... ok\ntest_conflicting_experiments_are_neutralized (test_hes_ram_menu.MenuTests.test_conflicting_experiments_are_neutralized) ... ok\ntest_joint_entry_and_existing_entries (test_hes_ram_menu.MenuTests.test_joint_entry_and_existing_entries) ... ok\ntest_joint_flag_requirements_before_build (test_hes_ram_menu.MenuTests.test_joint_flag_requirements_before_build) ... ok\ntest_missing_default_and_duplicate_ids_rejected (test_hes_ram_menu.MenuTests.test_missing_default_and_duplicate_ids_rejected) ... ok\ntest_no_joint_entry_without_flag (test_hes_ram_menu.MenuTests.test_no_joint_entry_without_flag) ... ok\ntest_storage_and_unknown_options_preserved (test_hes_ram_menu.MenuTests.test_storage_and_unknown_options_preserved) ... ok\n\n----------------------------------------------------------------------\nRan 8 tests in 0.038s\n\nOK\n"
+    },
+    "wsl": {
+      "exit_code": 0,
+      "output": "test_all_stage_modes_generate_valid_defaults (test_hes_ram_menu.MenuTests.test_all_stage_modes_generate_valid_defaults) ... ok\ntest_command_line_byte_limit (test_hes_ram_menu.MenuTests.test_command_line_byte_limit) ... ok\ntest_conflicting_experiments_are_neutralized (test_hes_ram_menu.MenuTests.test_conflicting_experiments_are_neutralized) ... ok\ntest_joint_entry_and_existing_entries (test_hes_ram_menu.MenuTests.test_joint_entry_and_existing_entries) ... ok\ntest_joint_flag_requirements_before_build (test_hes_ram_menu.MenuTests.test_joint_flag_requirements_before_build) ... ok\ntest_missing_default_and_duplicate_ids_rejected (test_hes_ram_menu.MenuTests.test_missing_default_and_duplicate_ids_rejected) ... ok\ntest_no_joint_entry_without_flag (test_hes_ram_menu.MenuTests.test_no_joint_entry_without_flag) ... ok\ntest_storage_and_unknown_options_preserved (test_hes_ram_menu.MenuTests.test_storage_and_unknown_options_preserved) ... ok\n\n----------------------------------------------------------------------\nRan 8 tests in 0.063s\n\nOK\n"
+    }
+  },
+  "joint_argument_bytes": 1020,
+  "files_sha256": {
+    "scripts/pack-m4-ram-chain.py": "104cbd9f5d49d44cac6c454adb1cc700144ba3235865c059168e896afef1d5de",
+    "tests/test_hes_ram_menu.py": "948a970b0b92ca64f23ff68c1fcf71fdb0b97375411555efc6ba65572ea58ff4",
+    ".github/workflows/checks.yml": "61e2f369dca03558b79f7c02b7bd54072763109830eb3d2dcfe150505e68c9b5"
+  }
+}

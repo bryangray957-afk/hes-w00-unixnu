@@ -21,7 +21,7 @@ ARCHIVE_DIR = Path("build/hes-wireless")
 ARCHIVE_NAME = "libHesWireless.a"
 
 # Merged load/store pairs are not safe on SM8850P device memory.
-MMIO_SOURCES = {"HesWcn7850Pcie", "HesWcn7850BtUart", "HesWcn7850Stage", "HesWirelessBoard"}
+MMIO_SOURCES = {"HesWcn7850Pcie", "HesWcn7850BtUart", "HesWcn7850Stage", "HesWirelessBoard", "HesHonorWcnPower", "HesHonorWifiLink", "HesHonorWifiLinkProto"}
 MMIO_FLAGS = ["-mllvm", "-aarch64-enable-ldst-opt=false"]
 
 
@@ -49,8 +49,16 @@ def main() -> None:
         wireless_dir / "HesWcn7850BtUart.c",
         wireless_dir / "HesWcn7850Qmi.c",
         wireless_dir / "HesWcn7850Fw.c",
+        wireless_dir / "HesWcn7850Transport.c",
         wireless_dir / "HesWcn7850BtFw.c",
         wireless_dir / "HesWcn7850StageProto.c",
+        wireless_dir / "HesWcn7850Tables.c",
+        wireless_dir / "HesOwnedWifiArena.cpp",
+        wireless_dir / "HesHonorWifiFirmware.c",
+        wireless_dir / "HesHonorWcnPowerProto.c",
+        wireless_dir / "HesHonorWcnPower.cpp",
+        wireless_dir / "HesHonorWifiLinkProto.c",
+        wireless_dir / "HesHonorWifiLink.cpp",
         wireless_dir / "HesWcn7850Stage.cpp",
         wireless_dir / "HesWirelessBoard.cpp",
     ]

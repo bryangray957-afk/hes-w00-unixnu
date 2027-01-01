@@ -1,0 +1,169 @@
+{
+  "recorded_local": "2027-01-01T18:17:11+08:00",
+  "checks": [
+    {
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-p",
+        "test_hes_touch_dma*.py",
+        "-v"
+      ],
+      "exit_code": 0,
+      "output": "test_bus_error (test_hes_touch_dma.TouchDmaCompletion.test_bus_error) ... ok\ntest_bus_error_missing_reset (test_hes_touch_dma.TouchDmaCompletion.test_bus_error_missing_reset) ... ok\ntest_delayed_master (test_hes_touch_dma.TouchDmaCompletion.test_delayed_master) ... ok\ntest_delayed_resets (test_hes_touch_dma.TouchDmaCompletion.test_delayed_resets) ... ok\ntest_excess_rx (test_hes_touch_dma.TouchDmaCompletion.test_excess_rx) ... ok\ntest_good_clears_fault_streak (test_hes_touch_dma.TouchDmaCompletion.test_good_clears_fault_streak) ... ok\ntest_halted (test_hes_touch_dma.TouchDmaCompletion.test_halted) ... ok\ntest_halted_buffer_immutable (test_hes_touch_dma.TouchDmaCompletion.test_halted_buffer_immutable) ... ok\ntest_immediate_success (test_hes_touch_dma.TouchDmaCompletion.test_immediate_success) ... ok\ntest_invalid_length (test_hes_touch_dma.TouchDmaCompletion.test_invalid_length) ... ok\ntest_lost_context_after (test_hes_touch_dma.TouchDmaCompletion.test_lost_context_after) ... ok\ntest_lost_context_before (test_hes_touch_dma.TouchDmaCompletion.test_lost_context_before) ... ok\ntest_lost_owner_after (test_hes_touch_dma.TouchDmaCompletion.test_lost_owner_after) ... ok\ntest_master_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_master_at_deadline) ... ok\ntest_missing_rx_reset (test_hes_touch_dma.TouchDmaCompletion.test_missing_rx_reset) ... ok\ntest_missing_tx_reset (test_hes_touch_dma.TouchDmaCompletion.test_missing_tx_reset) ... ok\ntest_not_ready (test_hes_touch_dma.TouchDmaCompletion.test_not_ready) ... ok\ntest_read_write_success (test_hes_touch_dma.TouchDmaCompletion.test_read_write_success) ... ok\ntest_reset_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_reset_at_deadline) ... ok\ntest_reset_master_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_reset_master_at_deadline) ... ok\ntest_reset_master_stuck (test_hes_touch_dma.TouchDmaCompletion.test_reset_master_stuck) ... ok\ntest_short_rx_retry_limit (test_hes_touch_dma.TouchDmaCompletion.test_short_rx_retry_limit) ... ok\ntest_stop_active_master (test_hes_touch_dma.TouchDmaCompletion.test_stop_active_master) ... ok\ntest_stop_foreign_context (test_hes_touch_dma.TouchDmaCompletion.test_stop_foreign_context) ... ok\ntest_stop_not_ready (test_hes_touch_dma.TouchDmaCompletion.test_stop_not_ready) ... ok\ntest_stop_undrained (test_hes_touch_dma.TouchDmaCompletion.test_stop_undrained) ... ok\ntest_stuck_master (test_hes_touch_dma.TouchDmaCompletion.test_stuck_master) ... ok\ntest_timeout_retry_limit (test_hes_touch_dma.TouchDmaCompletion.test_timeout_retry_limit) ... ok\ntest_undrained_buffer_immutable (test_hes_touch_dma.TouchDmaCompletion.test_undrained_buffer_immutable) ... ok\ntest_unknown_error (test_hes_touch_dma.TouchDmaCompletion.test_unknown_error) ... ok\ntest_bus_error (test_hes_touch_dma_upstream.TouchPinnedSpi.test_bus_error) ... ok\ntest_cancel_master_stuck (test_hes_touch_dma_upstream.TouchPinnedSpi.test_cancel_master_stuck) ... ok\ntest_delayed_idle (test_hes_touch_dma_upstream.TouchPinnedSpi.test_delayed_idle) ... ok\ntest_delayed_resets (test_hes_touch_dma_upstream.TouchPinnedSpi.test_delayed_resets) ... ok\ntest_reset_boundary (test_hes_touch_dma_upstream.TouchPinnedSpi.test_reset_boundary) ... ok\ntest_retry_limit (test_hes_touch_dma_upstream.TouchPinnedSpi.test_retry_limit) ... ok\ntest_short_rx (test_hes_touch_dma_upstream.TouchPinnedSpi.test_short_rx) ... ok\ntest_split_done (test_hes_touch_dma_upstream.TouchPinnedSpi.test_split_done) ... ok\ntest_stale_rx_reset (test_hes_touch_dma_upstream.TouchPinnedSpi.test_stale_rx_reset) ... ok\ntest_stale_tx_reset (test_hes_touch_dma_upstream.TouchPinnedSpi.test_stale_tx_reset) ... ok\ntest_stuck_idle (test_hes_touch_dma_upstream.TouchPinnedSpi.test_stuck_idle) ... ok\ntest_unknown_error (test_hes_touch_dma_upstream.TouchPinnedSpi.test_unknown_error) ... ok\n\n----------------------------------------------------------------------\nRan 42 tests in 1.046s\n\nOK\n"
+    },
+    {
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-p",
+        "test_hes_touch_dma*.py",
+        "-v"
+      ],
+      "exit_code": 0,
+      "output": "test_bus_error (test_hes_touch_dma.TouchDmaCompletion.test_bus_error) ... ok\ntest_bus_error_missing_reset (test_hes_touch_dma.TouchDmaCompletion.test_bus_error_missing_reset) ... ok\ntest_delayed_master (test_hes_touch_dma.TouchDmaCompletion.test_delayed_master) ... ok\ntest_delayed_resets (test_hes_touch_dma.TouchDmaCompletion.test_delayed_resets) ... ok\ntest_excess_rx (test_hes_touch_dma.TouchDmaCompletion.test_excess_rx) ... ok\ntest_good_clears_fault_streak (test_hes_touch_dma.TouchDmaCompletion.test_good_clears_fault_streak) ... ok\ntest_halted (test_hes_touch_dma.TouchDmaCompletion.test_halted) ... ok\ntest_halted_buffer_immutable (test_hes_touch_dma.TouchDmaCompletion.test_halted_buffer_immutable) ... ok\ntest_immediate_success (test_hes_touch_dma.TouchDmaCompletion.test_immediate_success) ... ok\ntest_invalid_length (test_hes_touch_dma.TouchDmaCompletion.test_invalid_length) ... ok\ntest_lost_context_after (test_hes_touch_dma.TouchDmaCompletion.test_lost_context_after) ... ok\ntest_lost_context_before (test_hes_touch_dma.TouchDmaCompletion.test_lost_context_before) ... ok\ntest_lost_owner_after (test_hes_touch_dma.TouchDmaCompletion.test_lost_owner_after) ... ok\ntest_master_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_master_at_deadline) ... ok\ntest_missing_rx_reset (test_hes_touch_dma.TouchDmaCompletion.test_missing_rx_reset) ... ok\ntest_missing_tx_reset (test_hes_touch_dma.TouchDmaCompletion.test_missing_tx_reset) ... ok\ntest_not_ready (test_hes_touch_dma.TouchDmaCompletion.test_not_ready) ... ok\ntest_read_write_success (test_hes_touch_dma.TouchDmaCompletion.test_read_write_success) ... ok\ntest_reset_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_reset_at_deadline) ... ok\ntest_reset_master_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_reset_master_at_deadline) ... ok\ntest_reset_master_stuck (test_hes_touch_dma.TouchDmaCompletion.test_reset_master_stuck) ... ok\ntest_short_rx_retry_limit (test_hes_touch_dma.TouchDmaCompletion.test_short_rx_retry_limit) ... ok\ntest_stop_active_master (test_hes_touch_dma.TouchDmaCompletion.test_stop_active_master) ... ok\ntest_stop_foreign_context (test_hes_touch_dma.TouchDmaCompletion.test_stop_foreign_context) ... ok\ntest_stop_not_ready (test_hes_touch_dma.TouchDmaCompletion.test_stop_not_ready) ... ok\ntest_stop_undrained (test_hes_touch_dma.TouchDmaCompletion.test_stop_undrained) ... ok\ntest_stuck_master (test_hes_touch_dma.TouchDmaCompletion.test_stuck_master) ... ok\ntest_timeout_retry_limit (test_hes_touch_dma.TouchDmaCompletion.test_timeout_retry_limit) ... ok\ntest_undrained_buffer_immutable (test_hes_touch_dma.TouchDmaCompletion.test_undrained_buffer_immutable) ... ok\ntest_unknown_error (test_hes_touch_dma.TouchDmaCompletion.test_unknown_error) ... ok\ntest_bus_error (test_hes_touch_dma_upstream.TouchPinnedSpi.test_bus_error) ... ok\ntest_cancel_master_stuck (test_hes_touch_dma_upstream.TouchPinnedSpi.test_cancel_master_stuck) ... ok\ntest_delayed_idle (test_hes_touch_dma_upstream.TouchPinnedSpi.test_delayed_idle) ... ok\ntest_delayed_resets (test_hes_touch_dma_upstream.TouchPinnedSpi.test_delayed_resets) ... ok\ntest_reset_boundary (test_hes_touch_dma_upstream.TouchPinnedSpi.test_reset_boundary) ... ok\ntest_retry_limit (test_hes_touch_dma_upstream.TouchPinnedSpi.test_retry_limit) ... ok\ntest_short_rx (test_hes_touch_dma_upstream.TouchPinnedSpi.test_short_rx) ... ok\ntest_split_done (test_hes_touch_dma_upstream.TouchPinnedSpi.test_split_done) ... ok\ntest_stale_rx_reset (test_hes_touch_dma_upstream.TouchPinnedSpi.test_stale_rx_reset) ... ok\ntest_stale_tx_reset (test_hes_touch_dma_upstream.TouchPinnedSpi.test_stale_tx_reset) ... ok\ntest_stuck_idle (test_hes_touch_dma_upstream.TouchPinnedSpi.test_stuck_idle) ... ok\ntest_unknown_error (test_hes_touch_dma_upstream.TouchPinnedSpi.test_unknown_error) ... ok\n\n----------------------------------------------------------------------\nRan 42 tests in 0.860s\n\nOK\n"
+    },
+    {
+      "command": [
+        "gcc",
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fsanitize=address,undefined",
+        "tests/test_hes_touch_proto.c",
+        "package/HesTouch/HesTouchProto.c",
+        "package/HesTouch/HesTouchTrack.c",
+        "package/HesTouch/HesButtonsProto.c",
+        "-o",
+        "/tmp/hes-touch47-proto-33sgurgu/test"
+      ],
+      "exit_code": 0,
+      "output": ""
+    },
+    {
+      "command": [
+        "/tmp/hes-touch47-proto-33sgurgu/test"
+      ],
+      "exit_code": 0,
+      "output": "test_hes_touch_proto: all 26 test groups passed\n"
+    },
+    {
+      "command": [
+        "python3",
+        "-m",
+        "py_compile",
+        "tests/test_hes_touch_dma.py",
+        "tests/test_hes_touch_dma_upstream.py",
+        "scripts/build-hes-touch.py"
+      ],
+      "exit_code": 0,
+      "output": ""
+    },
+    {
+      "command": [
+        "python3",
+        "-c",
+        "import yaml,pathlib; yaml.safe_load(pathlib.Path(\".github/workflows/checks.yml\").read_text()); print(\"YAML parsed\")"
+      ],
+      "exit_code": 0,
+      "output": "YAML parsed\n"
+    }
+  ],
+  "source_sha256_lf": {
+    "package/HesTouch/HesTouchDma.cpp": "184f044902f2bacb5ffb8146f1abcc20f023a1d011e37863d9e449c25ab357ff",
+    "package/HesTouch/HesTouchBoard.cpp": "6d3cb2d4853fba97601c3829b88da34de5bac7dc977152eacc92776b26c15b6b",
+    "package/HesTouch/HesTouchProto.c": "113b6456e707099e5407853f349550a5fbc008c6846fd3876fc3a29fa02643ea",
+    "tests/test_hes_touch_dma.py": "9ba48b69bd43847ef9d8bdb834c9c4fd285e1dcc70e3e07722021aef01f55937",
+    "tests/test_hes_touch_dma_upstream.py": "0f46464ea3cef1bfced3e7285f529702e759f9c2da050a733d627404d4450f9b",
+    ".github/workflows/checks.yml": "f71910d8b9d63187b7bb5fe69e64e3ba09c80aa765528e3dedf224777a56bdcf",
+    "scripts/build-hes-touch.py": "b0320a187a1e28d04dce151c83fce9d040f0b32f658427d83a8b62a405c85c4e"
+  },
+  "toolchains": "GCC/G++ ASan/UBSan and Clang O2 without sanitizer; Clang runtime unavailable",
+  "baseline": {
+    "recorded_local": "2027-01-01T18:07:38+08:00",
+    "source_head": "386e76fdcf64bdd93e308d07cc68b9be863296b3",
+    "production_source_sha256_lf": "26f1e804dfb7575eacb7df2942a2b5bb9d1b76259ee19794e0efbf63b6fa439f",
+    "test_sha256_lf": "9ba48b69bd43847ef9d8bdb834c9c4fd285e1dcc70e3e07722021aef01f55937",
+    "exit_code": 1,
+    "tests": [
+      "30"
+    ],
+    "failing_cases": [
+      "test_bus_error_missing_reset (test_hes_touch_dma.TouchDmaCompletion.test_bus_error_missing_reset)",
+      "test_delayed_master (test_hes_touch_dma.TouchDmaCompletion.test_delayed_master)",
+      "test_delayed_resets (test_hes_touch_dma.TouchDmaCompletion.test_delayed_resets)",
+      "test_halted_buffer_immutable (test_hes_touch_dma.TouchDmaCompletion.test_halted_buffer_immutable)",
+      "test_master_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_master_at_deadline)",
+      "test_missing_rx_reset (test_hes_touch_dma.TouchDmaCompletion.test_missing_rx_reset)",
+      "test_missing_tx_reset (test_hes_touch_dma.TouchDmaCompletion.test_missing_tx_reset)",
+      "test_reset_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_reset_at_deadline)",
+      "test_reset_master_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_reset_master_at_deadline)",
+      "test_reset_master_stuck (test_hes_touch_dma.TouchDmaCompletion.test_reset_master_stuck)",
+      "test_stop_undrained (test_hes_touch_dma.TouchDmaCompletion.test_stop_undrained)",
+      "test_stuck_master (test_hes_touch_dma.TouchDmaCompletion.test_stuck_master)",
+      "test_undrained_buffer_immutable (test_hes_touch_dma.TouchDmaCompletion.test_undrained_buffer_immutable)",
+      "test_unknown_error (test_hes_touch_dma.TouchDmaCompletion.test_unknown_error)"
+    ],
+    "errors": [],
+    "hardware_tested": false,
+    "production_source_changed": false
+  },
+  "pinned_public_sources": {
+    "framework_commit": "114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197",
+    "spi_revision": "d73c35bae52f2404477c352239920ca5df8fba01",
+    "sources": [
+      {
+        "file": "GeniSpi.c",
+        "url": "https://raw.githubusercontent.com/UniXNU/QcomGeniSpi/d73c35bae52f2404477c352239920ca5df8fba01/GeniSpi.c",
+        "bytes": 15908,
+        "sha256": "e2e2ced0d1788ba0c07c0d4b11585c5aa10c9cada069c136d52e34f02e9aaffb"
+      },
+      {
+        "file": "GeniSpi.h",
+        "url": "https://raw.githubusercontent.com/UniXNU/QcomGeniSpi/d73c35bae52f2404477c352239920ca5df8fba01/GeniSpi.h",
+        "bytes": 9368,
+        "sha256": "0a3687e58b4830f3c87799bae01d724443f1125566e8c15f8e6012b9acfa6aac"
+      },
+      {
+        "file": "LICENSE",
+        "url": "https://raw.githubusercontent.com/UniXNU/QcomGeniSpi/d73c35bae52f2404477c352239920ca5df8fba01/LICENSE",
+        "bytes": 2645,
+        "sha256": "45e326bc5ca67488a547a30fbb713f1303d2770b3340443ebcf38717a62534f9"
+      },
+      {
+        "file": "linux-spi-geni-qcom.c",
+        "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/spi/spi-geni-qcom.c",
+        "bytes": 33991,
+        "sha256": "0653f3737234b346a4867985c281758ed3657d2620a7249fa092ba0593331c42"
+      },
+      {
+        "file": "linux-geni-se.h",
+        "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/include/linux/soc/qcom/geni-se.h",
+        "bytes": 15995,
+        "sha256": "bc333bc0de0d77043bf6e5b276fb96a08b42004585d86a3bcc3cc612391c4092"
+      },
+      {
+        "file": "linux-qcom-geni-se.c",
+        "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/soc/qcom/qcom-geni-se.c",
+        "bytes": 29326,
+        "sha256": "cef40d1bafcd815fe13d1d2eb12c4c1b7ce8df7c07fc7edddb942dcb0ab10271"
+      }
+    ]
+  },
+  "hardware_tested": false,
+  "complete_goal_status": "active",
+  "windows_git_diff_check": {
+    "exit_code": 0,
+    "checked_local": "2027-01-01T18:19:22+08:00"
+  },
+  "tooling_note": "The first wrapper attempt passed four source checks, then WSL Git could not resolve Windows worktree metadata. That tooling failure was retained in touch47_local_attempt1.json. The final six focused checks passed; git diff --check ran successfully through native Windows Git."
+}

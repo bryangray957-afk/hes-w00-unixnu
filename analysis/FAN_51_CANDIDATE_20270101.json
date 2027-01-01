@@ -1,0 +1,69 @@
+{
+  "package": {
+    "kernel_commit": "b6e08aebb396ae255df516310fd084a545eccbb9",
+    "bundler_commit": "f10f7ba660105b6a0cdb7b24e8bda6fc80c2cdb4",
+    "efi_name": "hes-chain-stage4c2-v51-fan-trial.efi",
+    "efi_bytes": 53480448,
+    "efi_sha256": "b0e711f192a796a5738355d70a46d099d88ed8ce7e396c786c47db8fbbfb4248",
+    "blocks_verified": 188,
+    "menu_entries": 31,
+    "default": "xnu-f3",
+    "profile": "fan-trial",
+    "profile_argument_bytes": 994,
+    "longest_argument_bytes": 1009,
+    "sleep_disabled": 1,
+    "hardware_booted": false
+  },
+  "linked_symbols": {
+    "kernel_raw_sha256": "3c63eaeac573e4ef33de9fb6116a21c3c64f4a1862dd8b1d2e62c55716e01910",
+    "symbols": {
+      "_hes_fan_hw_candidate_apply": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "3a5348c7472de60e51d9a067248a982425f6a3c32489fab0d82ef80c6e54ae31"
+      },
+      "_hes_fan_hw_candidate_prepare": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "f6d454e229f9e1590042922c53d72026ef6eaacb2a30f8db74b8b78da184901e"
+      },
+      "_hes_fan_hw_stop": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "65d47d6ef9e9250b01c24e7275ba686230a44faa35e6623086db8f7b03020360"
+      },
+      "_hes_fan_trial_begin": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "999e0cfb96469461dfb6b4b702668fa20f7987698e13ebd9cb98146113f315a9"
+      },
+      "_hes_fan_trial_write_allowed": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "e7a58a24b26f92819aabc84de3de3052f14393bc9a09241c2c1030a9e5807282"
+      }
+    },
+    "source_commit": "b6e08aebb396ae255df516310fd084a545eccbb9"
+  },
+  "selected_flags": {
+    "hes-fan": "3",
+    "hes-fan-test-pct": "30",
+    "hes-usb-cdc": "2",
+    "hes-power": "1"
+  },
+  "hardware_tested": false,
+  "reboot_authorized": false,
+  "active_fan_trial_authorized": false,
+  "device_actions": 0,
+  "project_goals": "active"
+}

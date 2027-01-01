@@ -1,0 +1,50 @@
+{
+  "kernel_commit": "9e6c13d16f94e79e41487ce1375144b567884587",
+  "bundler_commit": "e3ef70218c852347d4ed3b30794335d2eb49cd20",
+  "source_efi_sha256": "e5da18f795ac63884647618f325898a73629cbd8267712fc5f8911c0cde716ec",
+  "firmware_sha256": "eb08c54d18f709af0f2b74c809541906553eafe059dbc1267f0699daca4420b9",
+  "kernel_manifest": {
+    "device": "hes-w00",
+    "stage": "4a-a840-kernel",
+    "os_profile": "macos-27.3-26C5035r",
+    "commit": "9e6c13d16f94e79e41487ce1375144b567884587",
+    "kernel_raw_bytes": 148832256,
+    "kernel_raw_sha256": "0d1cafe53f9efb307d101861661fd53b0f05aa255a28485bab73118a1db34441",
+    "kernel_lzma_bytes": 24586738,
+    "kernel_lzma_sha256": "4c897eb8a1f8d17ead58992efa88509457fc2b3210a61f04f4fccc017e2c1146"
+  },
+  "efi_name": "hes-chain-stage4c2-v47-daily-check.efi",
+  "efi_bytes": 53472256,
+  "efi_sha256": "759a0504505c4b2ca9bcd21d172c85b37b262b23ee28579b87ab546ed59cf961",
+  "blocks_verified": 188,
+  "menu_entries": 31,
+  "original_entries_preserved": true,
+  "default": "xnu-daily-check",
+  "profile": "daily-check",
+  "profile_argument_bytes": 1020,
+  "longest_entry": "xnu-daily-check",
+  "longest_argument_bytes": 1020,
+  "sleep_disabled": 1,
+  "hardware_booted": true,
+  "files_sha256": {
+    "kernel.macho": "0d1cafe53f9efb307d101861661fd53b0f05aa255a28485bab73118a1db34441",
+    "kernel.macho.adt": "06b8750f20a2fa4cd678e1ed13b0e3c7eb35746d997d897c4ba2654664ac4e7f",
+    "kernel.macho.vroot": "19b108512e4fbdb2f5f59f820572dbf0492db3a5455775c7224df32c5c4e4d40",
+    "kernel.macho.trustcache": "2f3eb416ced2585557ad2672e04d6f033624f29fa2d3b39928f372e09afdd478",
+    "kernel.macho.gpuaddon": "4263a2fab72bf164ac30e1ec1cbfea75576afdcf2d52d1b5482781c79d9debd6",
+    "scratch-data.img": "5a9daa4c392cdac8ed466f3bb1408204211111c3a18e61238450237ea94d6fde"
+  },
+  "attended_retest_evidence": "DAILY_47_ATTENDED_20270101.json",
+  "initial_touch_user_confirmed": true,
+  "five_minute_check_passed": true,
+  "short_duration_check": {
+    "result": "passed_user_reported",
+    "approximate_duration_minutes": 5,
+    "display_off_on_cycles_reported": 2,
+    "touch_normal_throughout_user_reported": true,
+    "duration_and_cycle_count_source": "user response to the requested check; not independently timed or instrumented",
+    "long_term_stability_verified": false,
+    "true_sleep_tested": false
+  },
+  "long_term_touch_stability": "not_yet_verified; user-reported short-duration touch/display check passed, not long-term evidence"
+}

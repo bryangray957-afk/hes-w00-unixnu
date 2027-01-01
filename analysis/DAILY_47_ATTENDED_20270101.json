@@ -1,0 +1,66 @@
+{
+  "build_under_test": 47,
+  "recorded_local": "2027-01-01T19:40:26+08:00",
+  "kernel_commit": "9e6c13d16f94e79e41487ce1375144b567884587",
+  "efi_sha256": "759a0504505c4b2ca9bcd21d172c85b37b262b23ee28579b87ab546ed59cf961",
+  "authorization": {
+    "recorded_local": "2027-01-01T19:35:38+08:00",
+    "user_reply": "现在测试，工作已保存，平板已连接电脑",
+    "attended_reboot_authorized": true,
+    "build": 47,
+    "efi_sha256": "759a0504505c4b2ca9bcd21d172c85b37b262b23ee28579b87ab546ed59cf961",
+    "scope": "One attended RAM-only boot of the audited #47 daily-check candidate.",
+    "partition_writes_authorized": false,
+    "active_fan_trial_authorized": false
+  },
+  "launch": {
+    "issued_local": "2027-01-01T19:38:52+08:00",
+    "command": "efi -cs /tmp/hes-chain-stage4c2-v47-daily-check.efi",
+    "efi_sha256": "759a0504505c4b2ca9bcd21d172c85b37b262b23ee28579b87ab546ed59cf961",
+    "profile": "xnu-daily-check",
+    "usb_host": 3,
+    "cdc": 0,
+    "fan_read_only": true,
+    "sleep_disabled": true,
+    "partition_writes": 0,
+    "phase": "handoff_issued_awaiting_screen_observation",
+    "desktop_verified": false,
+    "adb_client_exit": 255,
+    "client_output": "EFI clearstart queued; native job will return before cleanup/start. Parent EFISP and driver remain resident.\n"
+  },
+  "preflight_battery": {
+    "AC powered": "false",
+    "USB powered": "true",
+    "status": "2",
+    "level": "98",
+    "temperature": "290"
+  },
+  "kernelbl_adb_port": 5037,
+  "current_system": "47_macos_desktop_user_confirmed",
+  "desktop_verified": true,
+  "touch_verified": true,
+  "verification_source": "user_observation",
+  "user_feedback": "已进桌面，触控正常",
+  "long_term_touch_stability": "not_yet_verified; user-reported short-duration touch/display check passed, not long-term evidence",
+  "previous_build_40_fault_root_cause": "undetermined; no fault-time sysctl",
+  "partition_writes": 0,
+  "active_fan_trial": false,
+  "complete_project_goals": "active",
+  "last_updated_local": "2027-01-01T20:03:38+08:00",
+  "followup_feedback": {
+    "recorded_local": "2027-01-01T20:03:38+08:00",
+    "user_reply": "正常",
+    "context": "Follow-up to the requested approximately five minutes of normal touch use and two power-button display off/on cycles.",
+    "verification_source": "user_observation"
+  },
+  "five_minute_check_passed": true,
+  "short_duration_check": {
+    "result": "passed_user_reported",
+    "approximate_duration_minutes": 5,
+    "display_off_on_cycles_reported": 2,
+    "touch_normal_throughout_user_reported": true,
+    "duration_and_cycle_count_source": "user response to the requested check; not independently timed or instrumented",
+    "long_term_stability_verified": false,
+    "true_sleep_tested": false
+  }
+}

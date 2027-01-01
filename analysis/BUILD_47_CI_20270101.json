@@ -1,0 +1,510 @@
+{
+  "source_commit": "9e6c13d16f94e79e41487ce1375144b567884587",
+  "reviewed_local": "2027-01-01T18:36:27+08:00",
+  "runs": [
+    {
+      "id": 53124792597,
+      "run_number": 47,
+      "run_attempt": 1,
+      "name": "stage4a-a840",
+      "head_sha": "9e6c13d16f94e79e41487ce1375144b567884587",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53124792597",
+      "logs": [
+        {
+          "job_id": 164507922196,
+          "bytes": 140018,
+          "sha256": "d6ea03bd49f9cde58992967044399157b687dbb6ca1cd49cea9809fe67986432",
+          "proof": {
+            "prelink_finished": true,
+            "source_manifest_matches": true,
+            "kernel_hash_recorded": true
+          }
+        }
+      ],
+      "current": []
+    },
+    {
+      "id": 53124755701,
+      "run_number": 98,
+      "run_attempt": 1,
+      "name": "checks",
+      "head_sha": "9e6c13d16f94e79e41487ce1375144b567884587",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53124755701",
+      "logs": [
+        {
+          "job_id": 164507796885,
+          "bytes": 61591,
+          "sha256": "c4a3b0b849e6ec9b7b7206ab99522bbd3d071a0ba785c1cd3fbd4d0a7f9d4dd6",
+          "proof": {
+            "Ran 42 tests": true,
+            "test_delayed_master (test_hes_touch_dma.": true,
+            "test_stale_rx_reset (test_hes_touch_dma_upstream.": true,
+            "test_cancel_master_stuck (test_hes_touch_dma_upstream.": true,
+            "test_hes_touch_proto: all 26 test groups passed": true,
+            "test_hes_fan_hw_proto: all tests passed (simulation only)": true,
+            "WCN SMMU tables: 148 complete independent tree walks": true,
+            "WCN transport: 39 startup/I/O/clock fault cases": true,
+            "Ran 21 tests": true,
+            "Ran 11 tests": true,
+            "AUDIT RESULT: PASSED": true
+          }
+        }
+      ],
+      "current": []
+    },
+    {
+      "id": 53124750875,
+      "run_number": 97,
+      "run_attempt": 1,
+      "name": "checks",
+      "head_sha": "9e6c13d16f94e79e41487ce1375144b567884587",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53124750875",
+      "logs": [
+        {
+          "job_id": 164507781579,
+          "bytes": 60820,
+          "sha256": "9f2d6fd9990f4ba962e2882f3d9e23b184fab39b4da2e702c03f0f8e2c07734d",
+          "proof": {
+            "Ran 42 tests": true,
+            "test_delayed_master (test_hes_touch_dma.": true,
+            "test_stale_rx_reset (test_hes_touch_dma_upstream.": true,
+            "test_cancel_master_stuck (test_hes_touch_dma_upstream.": true,
+            "test_hes_touch_proto: all 26 test groups passed": true,
+            "test_hes_fan_hw_proto: all tests passed (simulation only)": true,
+            "WCN SMMU tables: 148 complete independent tree walks": true,
+            "WCN transport: 39 startup/I/O/clock fault cases": true,
+            "Ran 21 tests": true,
+            "Ran 11 tests": true,
+            "AUDIT RESULT: PASSED": true
+          }
+        }
+      ],
+      "current": []
+    }
+  ],
+  "hardware_tested": true,
+  "manifest": {
+    "device": "hes-w00",
+    "stage": "4a-a840-kernel",
+    "os_profile": "macos-27.3-26C5035r",
+    "commit": "9e6c13d16f94e79e41487ce1375144b567884587",
+    "kernel_raw_bytes": 148832256,
+    "kernel_raw_sha256": "0d1cafe53f9efb307d101861661fd53b0f05aa255a28485bab73118a1db34441",
+    "kernel_lzma_bytes": 24586738,
+    "kernel_lzma_sha256": "4c897eb8a1f8d17ead58992efa88509457fc2b3210a61f04f4fccc017e2c1146"
+  },
+  "artifact": {
+    "id": 18395972348,
+    "name": "hes-w00-stage4a-kernel",
+    "size_in_bytes": 24625403,
+    "digest": "sha256:68ec4350de742c45d25aca9330f678bd3b3b989bacd350f204737f41f3b626de",
+    "created_at": "2027-01-01T10:35:20Z",
+    "expires_at": "2027-01-08T10:35:16Z",
+    "kernel_commit": "9e6c13d16f94e79e41487ce1375144b567884587"
+  },
+  "linked_symbols": {
+    "kernel_raw_sha256": "0d1cafe53f9efb307d101861661fd53b0f05aa255a28485bab73118a1db34441",
+    "symbols": {
+      "_armcpu_irq_classify": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "b7143cb58e0b3d7284c052d5832bcba55b434d1becf277f119ec03985b5aae59"
+      },
+      "_armcpu_irq_needs_eoi": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "b7143cb58e0b3d7284c052d5832bcba55b434d1becf277f119ec03985b5aae59"
+      },
+      "_armcpu_lpi_attach": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "e58e6e62f87724375de6685c1396826806d06a01171f1f68baf7709d730bee3d"
+      },
+      "_armcpu_lpi_count": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "67e18296f7565854e56595f61f1d9fc9847d176f4f0f798c7942c874c4681c04"
+      },
+      "_armcpu_lpi_route_add": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "27f06b11d8d13606b686c14dd67a99ef7decb692840eb1ea79bf335630bdc403"
+      },
+      "_armcpu_lpi_route_count": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "acf54db7a28a777cdbfd3a944a09630251d8f945e40391ddd871d65b0eb9908d"
+      },
+      "_armcpu_lpi_route_dispatch": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "125644749db959933dc1fff32de52dc1b75da625e8592eb789f1071b369da399"
+      },
+      "_armcpu_lpi_route_used": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "5102fc595ecfb9c983620a7aa821c3e1bb67800d192fe0821da40edb6384d885"
+      },
+      "_hes_touch_dma_format": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "1e5d3e08cb42541de3d93e9883eb071b498fe571a0ec5c00fe4b06e6303a89c9"
+      },
+      "_hes_touch_dma_halted": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "664f21f607ecea8adb483d66d2ade7a5abd5d3574eb45baca2e5541156b8bf31"
+      },
+      "_hes_touch_dma_read": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "b94d9707e1d6982e5933711ae99e3f93ddf78fb6bbc5925b04b4f5031cc2f045"
+      },
+      "_hes_touch_dma_start": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "64257e6a70ea1217fdba3f6925478ca709cde7650603f4f90cd8981edf2b17c6"
+      },
+      "_hes_touch_dma_stop": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "80d9082ca2433d8c76d3047726620b76ef71e71eedfc4d66816660d860c70c4a"
+      },
+      "_hes_touch_dma_write": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "ed43faff710b9724856cbefdd371597364d61955a302b3e7a101416023c8885b"
+      },
+      "_hes_wcn_fw_event": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "1c78f5e58c214392b17765288c2adb5d9817016a7283f51421256cff5c371dc5"
+      },
+      "_hes_wcn_qrtr_decode": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "9f2563be66f5082e186e229ae8d903ffc0419ea18b45592a1f5b124123332347"
+      },
+      "_hes_wcn_qrtr_encode": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "0eaf5c046d203b221c39552a52892c502fe910bb8a8fd23fe0645dc92a6f3aff"
+      },
+      "_hes_wcn_smmu_table_bytes": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "ec3bb0931ecda679a89fd615db96a6d941a86594cf6121f368bbe5948360cb5f"
+      },
+      "_hes_wcn_smmu_tables_build": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "88d0784a12db6a190b84f3259b730386c374e601a360ad7e23c774cc4a165ae3"
+      },
+      "_hes_wcn_transport_exchange": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "43168d85f41c51da031e4523edad78cf4f554165a599d3eb65e0b76a25c9c2b0"
+      },
+      "_hes_wcn_transport_init": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "9bc360af9609829ba81f19a0290972f1123b464e012c5eeabf712c8c89218dd0"
+      },
+      "_hes_wcn_transport_open": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "d9f3cb8ca77ad82dd1c9568e4c7a0968e498da6453351a613d6a90fd8af3f033"
+      }
+    },
+    "source_commit": "9e6c13d16f94e79e41487ce1375144b567884587"
+  },
+  "local_validation": {
+    "recorded_local": "2027-01-01T18:17:11+08:00",
+    "checks": [
+      {
+        "command": [
+          "python3",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-p",
+          "test_hes_touch_dma*.py",
+          "-v"
+        ],
+        "exit_code": 0,
+        "output": "test_bus_error (test_hes_touch_dma.TouchDmaCompletion.test_bus_error) ... ok\ntest_bus_error_missing_reset (test_hes_touch_dma.TouchDmaCompletion.test_bus_error_missing_reset) ... ok\ntest_delayed_master (test_hes_touch_dma.TouchDmaCompletion.test_delayed_master) ... ok\ntest_delayed_resets (test_hes_touch_dma.TouchDmaCompletion.test_delayed_resets) ... ok\ntest_excess_rx (test_hes_touch_dma.TouchDmaCompletion.test_excess_rx) ... ok\ntest_good_clears_fault_streak (test_hes_touch_dma.TouchDmaCompletion.test_good_clears_fault_streak) ... ok\ntest_halted (test_hes_touch_dma.TouchDmaCompletion.test_halted) ... ok\ntest_halted_buffer_immutable (test_hes_touch_dma.TouchDmaCompletion.test_halted_buffer_immutable) ... ok\ntest_immediate_success (test_hes_touch_dma.TouchDmaCompletion.test_immediate_success) ... ok\ntest_invalid_length (test_hes_touch_dma.TouchDmaCompletion.test_invalid_length) ... ok\ntest_lost_context_after (test_hes_touch_dma.TouchDmaCompletion.test_lost_context_after) ... ok\ntest_lost_context_before (test_hes_touch_dma.TouchDmaCompletion.test_lost_context_before) ... ok\ntest_lost_owner_after (test_hes_touch_dma.TouchDmaCompletion.test_lost_owner_after) ... ok\ntest_master_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_master_at_deadline) ... ok\ntest_missing_rx_reset (test_hes_touch_dma.TouchDmaCompletion.test_missing_rx_reset) ... ok\ntest_missing_tx_reset (test_hes_touch_dma.TouchDmaCompletion.test_missing_tx_reset) ... ok\ntest_not_ready (test_hes_touch_dma.TouchDmaCompletion.test_not_ready) ... ok\ntest_read_write_success (test_hes_touch_dma.TouchDmaCompletion.test_read_write_success) ... ok\ntest_reset_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_reset_at_deadline) ... ok\ntest_reset_master_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_reset_master_at_deadline) ... ok\ntest_reset_master_stuck (test_hes_touch_dma.TouchDmaCompletion.test_reset_master_stuck) ... ok\ntest_short_rx_retry_limit (test_hes_touch_dma.TouchDmaCompletion.test_short_rx_retry_limit) ... ok\ntest_stop_active_master (test_hes_touch_dma.TouchDmaCompletion.test_stop_active_master) ... ok\ntest_stop_foreign_context (test_hes_touch_dma.TouchDmaCompletion.test_stop_foreign_context) ... ok\ntest_stop_not_ready (test_hes_touch_dma.TouchDmaCompletion.test_stop_not_ready) ... ok\ntest_stop_undrained (test_hes_touch_dma.TouchDmaCompletion.test_stop_undrained) ... ok\ntest_stuck_master (test_hes_touch_dma.TouchDmaCompletion.test_stuck_master) ... ok\ntest_timeout_retry_limit (test_hes_touch_dma.TouchDmaCompletion.test_timeout_retry_limit) ... ok\ntest_undrained_buffer_immutable (test_hes_touch_dma.TouchDmaCompletion.test_undrained_buffer_immutable) ... ok\ntest_unknown_error (test_hes_touch_dma.TouchDmaCompletion.test_unknown_error) ... ok\ntest_bus_error (test_hes_touch_dma_upstream.TouchPinnedSpi.test_bus_error) ... ok\ntest_cancel_master_stuck (test_hes_touch_dma_upstream.TouchPinnedSpi.test_cancel_master_stuck) ... ok\ntest_delayed_idle (test_hes_touch_dma_upstream.TouchPinnedSpi.test_delayed_idle) ... ok\ntest_delayed_resets (test_hes_touch_dma_upstream.TouchPinnedSpi.test_delayed_resets) ... ok\ntest_reset_boundary (test_hes_touch_dma_upstream.TouchPinnedSpi.test_reset_boundary) ... ok\ntest_retry_limit (test_hes_touch_dma_upstream.TouchPinnedSpi.test_retry_limit) ... ok\ntest_short_rx (test_hes_touch_dma_upstream.TouchPinnedSpi.test_short_rx) ... ok\ntest_split_done (test_hes_touch_dma_upstream.TouchPinnedSpi.test_split_done) ... ok\ntest_stale_rx_reset (test_hes_touch_dma_upstream.TouchPinnedSpi.test_stale_rx_reset) ... ok\ntest_stale_tx_reset (test_hes_touch_dma_upstream.TouchPinnedSpi.test_stale_tx_reset) ... ok\ntest_stuck_idle (test_hes_touch_dma_upstream.TouchPinnedSpi.test_stuck_idle) ... ok\ntest_unknown_error (test_hes_touch_dma_upstream.TouchPinnedSpi.test_unknown_error) ... ok\n\n----------------------------------------------------------------------\nRan 42 tests in 1.046s\n\nOK\n"
+      },
+      {
+        "command": [
+          "python3",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-p",
+          "test_hes_touch_dma*.py",
+          "-v"
+        ],
+        "exit_code": 0,
+        "output": "test_bus_error (test_hes_touch_dma.TouchDmaCompletion.test_bus_error) ... ok\ntest_bus_error_missing_reset (test_hes_touch_dma.TouchDmaCompletion.test_bus_error_missing_reset) ... ok\ntest_delayed_master (test_hes_touch_dma.TouchDmaCompletion.test_delayed_master) ... ok\ntest_delayed_resets (test_hes_touch_dma.TouchDmaCompletion.test_delayed_resets) ... ok\ntest_excess_rx (test_hes_touch_dma.TouchDmaCompletion.test_excess_rx) ... ok\ntest_good_clears_fault_streak (test_hes_touch_dma.TouchDmaCompletion.test_good_clears_fault_streak) ... ok\ntest_halted (test_hes_touch_dma.TouchDmaCompletion.test_halted) ... ok\ntest_halted_buffer_immutable (test_hes_touch_dma.TouchDmaCompletion.test_halted_buffer_immutable) ... ok\ntest_immediate_success (test_hes_touch_dma.TouchDmaCompletion.test_immediate_success) ... ok\ntest_invalid_length (test_hes_touch_dma.TouchDmaCompletion.test_invalid_length) ... ok\ntest_lost_context_after (test_hes_touch_dma.TouchDmaCompletion.test_lost_context_after) ... ok\ntest_lost_context_before (test_hes_touch_dma.TouchDmaCompletion.test_lost_context_before) ... ok\ntest_lost_owner_after (test_hes_touch_dma.TouchDmaCompletion.test_lost_owner_after) ... ok\ntest_master_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_master_at_deadline) ... ok\ntest_missing_rx_reset (test_hes_touch_dma.TouchDmaCompletion.test_missing_rx_reset) ... ok\ntest_missing_tx_reset (test_hes_touch_dma.TouchDmaCompletion.test_missing_tx_reset) ... ok\ntest_not_ready (test_hes_touch_dma.TouchDmaCompletion.test_not_ready) ... ok\ntest_read_write_success (test_hes_touch_dma.TouchDmaCompletion.test_read_write_success) ... ok\ntest_reset_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_reset_at_deadline) ... ok\ntest_reset_master_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_reset_master_at_deadline) ... ok\ntest_reset_master_stuck (test_hes_touch_dma.TouchDmaCompletion.test_reset_master_stuck) ... ok\ntest_short_rx_retry_limit (test_hes_touch_dma.TouchDmaCompletion.test_short_rx_retry_limit) ... ok\ntest_stop_active_master (test_hes_touch_dma.TouchDmaCompletion.test_stop_active_master) ... ok\ntest_stop_foreign_context (test_hes_touch_dma.TouchDmaCompletion.test_stop_foreign_context) ... ok\ntest_stop_not_ready (test_hes_touch_dma.TouchDmaCompletion.test_stop_not_ready) ... ok\ntest_stop_undrained (test_hes_touch_dma.TouchDmaCompletion.test_stop_undrained) ... ok\ntest_stuck_master (test_hes_touch_dma.TouchDmaCompletion.test_stuck_master) ... ok\ntest_timeout_retry_limit (test_hes_touch_dma.TouchDmaCompletion.test_timeout_retry_limit) ... ok\ntest_undrained_buffer_immutable (test_hes_touch_dma.TouchDmaCompletion.test_undrained_buffer_immutable) ... ok\ntest_unknown_error (test_hes_touch_dma.TouchDmaCompletion.test_unknown_error) ... ok\ntest_bus_error (test_hes_touch_dma_upstream.TouchPinnedSpi.test_bus_error) ... ok\ntest_cancel_master_stuck (test_hes_touch_dma_upstream.TouchPinnedSpi.test_cancel_master_stuck) ... ok\ntest_delayed_idle (test_hes_touch_dma_upstream.TouchPinnedSpi.test_delayed_idle) ... ok\ntest_delayed_resets (test_hes_touch_dma_upstream.TouchPinnedSpi.test_delayed_resets) ... ok\ntest_reset_boundary (test_hes_touch_dma_upstream.TouchPinnedSpi.test_reset_boundary) ... ok\ntest_retry_limit (test_hes_touch_dma_upstream.TouchPinnedSpi.test_retry_limit) ... ok\ntest_short_rx (test_hes_touch_dma_upstream.TouchPinnedSpi.test_short_rx) ... ok\ntest_split_done (test_hes_touch_dma_upstream.TouchPinnedSpi.test_split_done) ... ok\ntest_stale_rx_reset (test_hes_touch_dma_upstream.TouchPinnedSpi.test_stale_rx_reset) ... ok\ntest_stale_tx_reset (test_hes_touch_dma_upstream.TouchPinnedSpi.test_stale_tx_reset) ... ok\ntest_stuck_idle (test_hes_touch_dma_upstream.TouchPinnedSpi.test_stuck_idle) ... ok\ntest_unknown_error (test_hes_touch_dma_upstream.TouchPinnedSpi.test_unknown_error) ... ok\n\n----------------------------------------------------------------------\nRan 42 tests in 0.860s\n\nOK\n"
+      },
+      {
+        "command": [
+          "gcc",
+          "-std=c11",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fsanitize=address,undefined",
+          "tests/test_hes_touch_proto.c",
+          "package/HesTouch/HesTouchProto.c",
+          "package/HesTouch/HesTouchTrack.c",
+          "package/HesTouch/HesButtonsProto.c",
+          "-o",
+          "/tmp/hes-touch47-proto-33sgurgu/test"
+        ],
+        "exit_code": 0,
+        "output": ""
+      },
+      {
+        "command": [
+          "/tmp/hes-touch47-proto-33sgurgu/test"
+        ],
+        "exit_code": 0,
+        "output": "test_hes_touch_proto: all 26 test groups passed\n"
+      },
+      {
+        "command": [
+          "python3",
+          "-m",
+          "py_compile",
+          "tests/test_hes_touch_dma.py",
+          "tests/test_hes_touch_dma_upstream.py",
+          "scripts/build-hes-touch.py"
+        ],
+        "exit_code": 0,
+        "output": ""
+      },
+      {
+        "command": [
+          "python3",
+          "-c",
+          "import yaml,pathlib; yaml.safe_load(pathlib.Path(\".github/workflows/checks.yml\").read_text()); print(\"YAML parsed\")"
+        ],
+        "exit_code": 0,
+        "output": "YAML parsed\n"
+      }
+    ],
+    "source_sha256_lf": {
+      "package/HesTouch/HesTouchDma.cpp": "184f044902f2bacb5ffb8146f1abcc20f023a1d011e37863d9e449c25ab357ff",
+      "package/HesTouch/HesTouchBoard.cpp": "6d3cb2d4853fba97601c3829b88da34de5bac7dc977152eacc92776b26c15b6b",
+      "package/HesTouch/HesTouchProto.c": "113b6456e707099e5407853f349550a5fbc008c6846fd3876fc3a29fa02643ea",
+      "tests/test_hes_touch_dma.py": "9ba48b69bd43847ef9d8bdb834c9c4fd285e1dcc70e3e07722021aef01f55937",
+      "tests/test_hes_touch_dma_upstream.py": "0f46464ea3cef1bfced3e7285f529702e759f9c2da050a733d627404d4450f9b",
+      ".github/workflows/checks.yml": "f71910d8b9d63187b7bb5fe69e64e3ba09c80aa765528e3dedf224777a56bdcf",
+      "scripts/build-hes-touch.py": "b0320a187a1e28d04dce151c83fce9d040f0b32f658427d83a8b62a405c85c4e"
+    },
+    "toolchains": "GCC/G++ ASan/UBSan and Clang O2 without sanitizer; Clang runtime unavailable",
+    "baseline": {
+      "recorded_local": "2027-01-01T18:07:38+08:00",
+      "source_head": "386e76fdcf64bdd93e308d07cc68b9be863296b3",
+      "production_source_sha256_lf": "26f1e804dfb7575eacb7df2942a2b5bb9d1b76259ee19794e0efbf63b6fa439f",
+      "test_sha256_lf": "9ba48b69bd43847ef9d8bdb834c9c4fd285e1dcc70e3e07722021aef01f55937",
+      "exit_code": 1,
+      "tests": [
+        "30"
+      ],
+      "failing_cases": [
+        "test_bus_error_missing_reset (test_hes_touch_dma.TouchDmaCompletion.test_bus_error_missing_reset)",
+        "test_delayed_master (test_hes_touch_dma.TouchDmaCompletion.test_delayed_master)",
+        "test_delayed_resets (test_hes_touch_dma.TouchDmaCompletion.test_delayed_resets)",
+        "test_halted_buffer_immutable (test_hes_touch_dma.TouchDmaCompletion.test_halted_buffer_immutable)",
+        "test_master_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_master_at_deadline)",
+        "test_missing_rx_reset (test_hes_touch_dma.TouchDmaCompletion.test_missing_rx_reset)",
+        "test_missing_tx_reset (test_hes_touch_dma.TouchDmaCompletion.test_missing_tx_reset)",
+        "test_reset_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_reset_at_deadline)",
+        "test_reset_master_at_deadline (test_hes_touch_dma.TouchDmaCompletion.test_reset_master_at_deadline)",
+        "test_reset_master_stuck (test_hes_touch_dma.TouchDmaCompletion.test_reset_master_stuck)",
+        "test_stop_undrained (test_hes_touch_dma.TouchDmaCompletion.test_stop_undrained)",
+        "test_stuck_master (test_hes_touch_dma.TouchDmaCompletion.test_stuck_master)",
+        "test_undrained_buffer_immutable (test_hes_touch_dma.TouchDmaCompletion.test_undrained_buffer_immutable)",
+        "test_unknown_error (test_hes_touch_dma.TouchDmaCompletion.test_unknown_error)"
+      ],
+      "errors": [],
+      "hardware_tested": false,
+      "production_source_changed": false
+    },
+    "pinned_public_sources": {
+      "framework_commit": "114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197",
+      "spi_revision": "d73c35bae52f2404477c352239920ca5df8fba01",
+      "sources": [
+        {
+          "file": "GeniSpi.c",
+          "url": "https://raw.githubusercontent.com/UniXNU/QcomGeniSpi/d73c35bae52f2404477c352239920ca5df8fba01/GeniSpi.c",
+          "bytes": 15908,
+          "sha256": "e2e2ced0d1788ba0c07c0d4b11585c5aa10c9cada069c136d52e34f02e9aaffb"
+        },
+        {
+          "file": "GeniSpi.h",
+          "url": "https://raw.githubusercontent.com/UniXNU/QcomGeniSpi/d73c35bae52f2404477c352239920ca5df8fba01/GeniSpi.h",
+          "bytes": 9368,
+          "sha256": "0a3687e58b4830f3c87799bae01d724443f1125566e8c15f8e6012b9acfa6aac"
+        },
+        {
+          "file": "LICENSE",
+          "url": "https://raw.githubusercontent.com/UniXNU/QcomGeniSpi/d73c35bae52f2404477c352239920ca5df8fba01/LICENSE",
+          "bytes": 2645,
+          "sha256": "45e326bc5ca67488a547a30fbb713f1303d2770b3340443ebcf38717a62534f9"
+        },
+        {
+          "file": "linux-spi-geni-qcom.c",
+          "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/spi/spi-geni-qcom.c",
+          "bytes": 33991,
+          "sha256": "0653f3737234b346a4867985c281758ed3657d2620a7249fa092ba0593331c42"
+        },
+        {
+          "file": "linux-geni-se.h",
+          "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/include/linux/soc/qcom/geni-se.h",
+          "bytes": 15995,
+          "sha256": "bc333bc0de0d77043bf6e5b276fb96a08b42004585d86a3bcc3cc612391c4092"
+        },
+        {
+          "file": "linux-qcom-geni-se.c",
+          "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/soc/qcom/qcom-geni-se.c",
+          "bytes": 29326,
+          "sha256": "cef40d1bafcd815fe13d1d2eb12c4c1b7ce8df7c07fc7edddb942dcb0ab10271"
+        }
+      ]
+    },
+    "hardware_tested": false,
+    "complete_goal_status": "active",
+    "windows_git_diff_check": {
+      "exit_code": 0,
+      "checked_local": "2027-01-01T18:19:22+08:00"
+    },
+    "tooling_note": "The first wrapper attempt passed four source checks, then WSL Git could not resolve Windows worktree metadata. That tooling failure was retained in touch47_local_attempt1.json. The final six focused checks passed; git diff --check ran successfully through native Windows Git."
+  },
+  "source_hashes_match_commit": true,
+  "efi_built": true,
+  "hardware_booted": true,
+  "tablet_fault_root_cause": "undetermined",
+  "complete_goal_status": "active",
+  "finalized_local": "2027-01-01T18:37:02+08:00",
+  "local_ram_candidate": {
+    "kernel_commit": "9e6c13d16f94e79e41487ce1375144b567884587",
+    "bundler_commit": "e3ef70218c852347d4ed3b30794335d2eb49cd20",
+    "source_efi_sha256": "e5da18f795ac63884647618f325898a73629cbd8267712fc5f8911c0cde716ec",
+    "firmware_sha256": "eb08c54d18f709af0f2b74c809541906553eafe059dbc1267f0699daca4420b9",
+    "kernel_manifest": {
+      "device": "hes-w00",
+      "stage": "4a-a840-kernel",
+      "os_profile": "macos-27.3-26C5035r",
+      "commit": "9e6c13d16f94e79e41487ce1375144b567884587",
+      "kernel_raw_bytes": 148832256,
+      "kernel_raw_sha256": "0d1cafe53f9efb307d101861661fd53b0f05aa255a28485bab73118a1db34441",
+      "kernel_lzma_bytes": 24586738,
+      "kernel_lzma_sha256": "4c897eb8a1f8d17ead58992efa88509457fc2b3210a61f04f4fccc017e2c1146"
+    },
+    "efi_name": "hes-chain-stage4c2-v47-daily-check.efi",
+    "efi_bytes": 53472256,
+    "efi_sha256": "759a0504505c4b2ca9bcd21d172c85b37b262b23ee28579b87ab546ed59cf961",
+    "blocks_verified": 188,
+    "menu_entries": 31,
+    "original_entries_preserved": true,
+    "default": "xnu-daily-check",
+    "profile": "daily-check",
+    "profile_argument_bytes": 1020,
+    "longest_entry": "xnu-daily-check",
+    "longest_argument_bytes": 1020,
+    "sleep_disabled": 1,
+    "hardware_booted": true,
+    "files_sha256": {
+      "kernel.macho": "0d1cafe53f9efb307d101861661fd53b0f05aa255a28485bab73118a1db34441",
+      "kernel.macho.adt": "06b8750f20a2fa4cd678e1ed13b0e3c7eb35746d997d897c4ba2654664ac4e7f",
+      "kernel.macho.vroot": "19b108512e4fbdb2f5f59f820572dbf0492db3a5455775c7224df32c5c4e4d40",
+      "kernel.macho.trustcache": "2f3eb416ced2585557ad2672e04d6f033624f29fa2d3b39928f372e09afdd478",
+      "kernel.macho.gpuaddon": "4263a2fab72bf164ac30e1ec1cbfea75576afdcf2d52d1b5482781c79d9debd6",
+      "scratch-data.img": "5a9daa4c392cdac8ed466f3bb1408204211111c3a18e61238450237ea94d6fde"
+    },
+    "attended_retest_evidence": "DAILY_47_ATTENDED_20270101.json",
+    "initial_touch_user_confirmed": true,
+    "five_minute_check_passed": true,
+    "short_duration_check": {
+      "result": "passed_user_reported",
+      "approximate_duration_minutes": 5,
+      "display_off_on_cycles_reported": 2,
+      "touch_normal_throughout_user_reported": true,
+      "duration_and_cycle_count_source": "user response to the requested check; not independently timed or instrumented",
+      "long_term_stability_verified": false,
+      "true_sleep_tested": false
+    },
+    "long_term_touch_stability": "not_yet_verified; user-reported short-duration touch/display check passed, not long-term evidence"
+  },
+  "attended_retest_evidence": "DAILY_47_ATTENDED_20270101.json",
+  "initial_touch_user_confirmed": true,
+  "sustained_touch_state": "not_yet_verified; user-reported short-duration touch/display check passed, not long-term evidence",
+  "hardware_test_scope": "User-reported desktop, initial touch and approximate five-minute touch/two display-cycle check only; full daily-use acceptance incomplete.",
+  "five_minute_check_passed": true,
+  "short_duration_check": {
+    "result": "passed_user_reported",
+    "approximate_duration_minutes": 5,
+    "display_off_on_cycles_reported": 2,
+    "touch_normal_throughout_user_reported": true,
+    "duration_and_cycle_count_source": "user response to the requested check; not independently timed or instrumented",
+    "long_term_stability_verified": false,
+    "true_sleep_tested": false
+  }
+}

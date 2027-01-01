@@ -254,16 +254,19 @@ hes_wcn_smmu_stage1(const struct hes_wcn_pcie_io *io, const struct hes_wcn_stage
 	    !read_reg(io, cb + tlbstatus, &v) || (v & 1U))
 		return false;
 
-	/* AArch64 S1, S2 bypass, TTBR1 walks disabled, 40-bit PA, Attr0 WB. */
+	/* AArch64 S1, S2 bypass, TTBR1 walks disabled, 40-bit PA. Attr0 is
+	 * Normal NC to match Stage's CPU mapping of shared DMA data. Attr1 is
+	 * Device-nGnRE for the separately granted ITS doorbell page. Table walks
+	 * are also NC/Outer Shareable, matching Stage's separate pinned tables. */
 	const struct { uint64_t address; uint32_t value; } setup[] = {
 		{ base + 0x1800 + 4 * s->bank, 1 },
 		{ base + 0x1000 + 4 * s->bank, (1U << 16) | (15U << 12) | (3U << 8) },
 		{ cb + 0x10, 2U | (7U << 15) },
-		{ cb + 0x30, 28U | (1U << 8) | (1U << 10) | (3U << 12) | (1U << 23) },
+		{ cb + 0x30, 28U | (2U << 12) | (1U << 23) },
 		{ cb + 0x20, (uint32_t)s->ttbr0 },
 		{ cb + 0x24, (uint32_t)(s->ttbr0 >> 32) | (s->asid << 16) },
 		{ cb + 0x28, 0 }, { cb + 0x2c, 0 },
-		{ cb + 0x38, 0xff }, { cb + 0x3c, 0 }
+		{ cb + 0x38, HES_WCN_SMMU_MAIR0 }, { cb + 0x3c, 0 }
 	};
 	for (size_t i = 0; i < sizeof(setup) / sizeof(setup[0]); ++i)
 		if (!io->write(io->ctx, setup[i].address, setup[i].value) ||

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Single-channel SMEM GLINK v1. Wire layout follows the BSD-2-Clause-Patent
  * BaldurQcomSmem, BaldurQcomGlink and BaldurUsb SOCCP implementations.
- * AP owns TX head and RX tail only. No PMIC commands besides scalar GET. */
+ * AP owns TX head and RX tail only. Battery commands are scalar/OEM GET only. */
 #include "HesSoccpGlink.h"
 #include <string.h>
 
@@ -41,6 +41,10 @@ static struct {
 	unsigned index;
 	bool pending, lost, closing;
 	bool battmgr_enabled;
+	struct {
+		bool enabled, checked, pending, blocked;
+		uint64_t deadline;
+	} gauge;
 	uint32_t client_owner;
 	hes_soccp_state_fn client_state;
 	hes_soccp_rx_fn client_rx;
@@ -263,6 +267,9 @@ static void invalidate(void)
 	link.poll = (struct hes_power_poll){0};
 	link.index = 0;
 	link.pending = false;
+	link.gauge.pending = false;
+	link.gauge.checked = false;
+	link.gauge.deadline = 0;
 	link.lost = true;
 }
 
@@ -273,6 +280,7 @@ static void disconnected(void)
 	link.ch = (struct channel){0};
 	link.closing = false;
 	link.raw_intent_req = 0;
+	link.gauge.blocked = false; /* a new channel is a new no-transaction-ID epoch */
 }
 
 static void reply(const uint8_t *packet)
@@ -294,6 +302,20 @@ static void deliver_packet(const uint8_t *packet, uint32_t total)
 	if (total < 12U)
 		return;
 	const uint32_t owner = get_le32_u(packet);
+	if (owner == HES_HONOR_GAUGE_OWNER) {
+		if (link.gauge.pending) {
+			struct hes_honor_gauge sample;
+			const enum hes_honor_gauge_result rc = hes_power_gauge_response(packet, total, &sample);
+			if (rc != HES_HONOR_GAUGE_IGNORE) {
+				link.gauge.pending = false;
+				link.gauge.checked = true;
+				link.poll.gauge_valid = rc == HES_HONOR_GAUGE_VALID;
+				if (link.poll.gauge_valid)
+					link.poll.gauge = sample;
+			}
+		}
+		return;
+	}
 	if (owner == HES_BATTMGR_OWNER && total == HES_BATTMGR_PACKET_BYTES) {
 		reply(packet);
 		return;
@@ -467,6 +489,14 @@ static int receive(void)
 	return 1;
 }
 
+/* Ask just before the final USB_ONLINE bracket. OEM has a separate deadline
+ * so an unsupported gauge cannot retire the shared USB/UCSI channel. */
+static bool gauge_slot(void)
+{
+	return link.gauge.enabled && !link.gauge.checked && !link.gauge.blocked &&
+	       !link.pending && link.index == FIELD_COUNT - 1U;
+}
+
 static void progress(uint64_t now)
 {
 	struct channel *c = &link.ch;
@@ -489,6 +519,17 @@ static void progress(uint64_t now)
 	if (!link.battmgr_enabled || link.pending || link.lost || now < link.due ||
 	    link.index == FIELD_COUNT)
 		return;
+	if (gauge_slot()) {
+		if (!link.gauge.deadline)
+			link.gauge.deadline = now + 1500U;
+		if (!link.gauge.pending) {
+			uint8_t request[HES_HONOR_GAUGE_REQ_BYTES];
+			if (hes_power_gauge_request(request, sizeof(request)) &&
+			    hes_soccp_send_raw(request, sizeof(request)) == 0)
+				link.gauge.pending = true;
+		}
+		return;
+	}
 	for (unsigned i = 0; i < REMOTE_COUNT; ++i) {
 		if (!c->tx[i].valid || c->tx[i].busy || c->tx[i].size < HES_BATTMGR_PACKET_BYTES)
 			continue;
@@ -511,7 +552,7 @@ static void progress(uint64_t now)
 bool hes_soccp_set_client(uint32_t owner, hes_soccp_state_fn on_state,
                           hes_soccp_rx_fn on_rx, void *ctx)
 {
-	if (on_rx && (owner == 0U || owner == HES_BATTMGR_OWNER))
+	if (on_rx && (owner == 0U || owner == HES_BATTMGR_OWNER || owner == HES_HONOR_GAUGE_OWNER))
 		return false;
 	link.client_owner = owner;
 	link.client_state = on_state;
@@ -526,6 +567,11 @@ bool hes_soccp_set_client(uint32_t owner, hes_soccp_state_fn on_state,
 void hes_soccp_set_battmgr_enabled(bool enabled)
 {
 	link.battmgr_enabled = enabled;
+}
+
+void hes_soccp_set_gauge_enabled(bool enabled)
+{
+	link.gauge.enabled = enabled;
 }
 
 bool hes_soccp_is_up(void)
@@ -581,7 +627,7 @@ enum hes_soccp_result hes_soccp_poll(uint64_t now, struct hes_power_poll *out)
 	if (!link.rx.words && !lookup(RX, 0, &link.rx))
 		link.failed = true;
 	/* No transaction ID. Retire the channel before retrying a timed-out GET. */
-	if (link.battmgr_enabled && (link.pending || link.index || link.ch.asked) &&
+	if (link.battmgr_enabled && !gauge_slot() && (link.pending || link.index || link.ch.asked) &&
 	    now >= link.deadline) {
 		invalidate();
 		link.closing = control(CLOSE, 1, 0);
@@ -589,6 +635,14 @@ enum hes_soccp_result hes_soccp_poll(uint64_t now, struct hes_power_poll *out)
 			link.failed = true;
 		else
 			notify_client_state(false);
+	}
+	/* Expire before receive: a reply at/after the boundary is not fresh.
+	 * Do not reuse this property after timeout until a genuine reconnect. */
+	if (gauge_slot() && link.gauge.deadline && now >= link.gauge.deadline) {
+		link.gauge.pending = false;
+		link.gauge.blocked = true;
+		link.poll.gauge_valid = false;
+		link.deadline = now + 1500U; /* fresh bound for the final scalar GET */
 	}
 	if (link.rx.words && !link.failed) {
 		if (!fifo_ok(link.rx))
@@ -624,6 +678,8 @@ enum hes_soccp_result hes_soccp_poll(uint64_t now, struct hes_power_poll *out)
 		*out = link.poll;
 		link.poll = (struct hes_power_poll){0};
 		link.index = 0;
+		link.gauge.checked = false;
+		link.gauge.deadline = 0;
 		link.due = now + 10000;
 		return HES_SOCCP_SAMPLE;
 	}

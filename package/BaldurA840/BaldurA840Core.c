@@ -34,6 +34,7 @@ int baldur_addon_fw_get_cached(const char *name, const uint8_t **out_data, uint3
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern vm_offset_t ml_io_map_with_prot(vm_offset_t, vm_size_t, vm_prot_t);
 extern volatile uint32_t baldur_screen_state;
+extern bool hes_apps_gcc_vote_or(uint32_t, uint32_t) __attribute__((weak_import));
 extern vm_offset_t ml_io_map_unmappable(vm_offset_t, vm_size_t, unsigned int);
 extern void ml_io_unmap(vm_offset_t, vm_size_t);
 extern kern_return_t thread_terminate(thread_t);
@@ -558,7 +559,12 @@ gpu_level3(void)
 	}
 	gpu_step("GPLL0 votes + GMU(200MHz)/HUB(150MHz) RCGs");
 	uint32_t v = gpu_rd(gcc52, 0);
-	gpu_wr(gcc52, 0, v | (1u << 15) | (1u << 16));
+	if (hes_apps_gcc_vote_or) {
+		if (!hes_apps_gcc_vote_or(0x52000, (1u << 15) | (1u << 16))) return false;
+	} else {
+		/* Other board builds without the HES shared owner have no HES WLAN. */
+		gpu_wr(gcc52, 0, v | (1u << 15) | (1u << 16));
+	}
 	delay(50);
 	bool gmu_rcg_ok = gpu_set_rcg(GPUCC_GMU_RCG, 0x505u);
 	bool hub_rcg_ok = gpu_set_rcg(GPUCC_HUB_RCG, 0x603u);

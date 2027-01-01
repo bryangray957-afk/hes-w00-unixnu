@@ -1,0 +1,158 @@
+
+[SNAPSHOT before]
+fan_target_rpm=0
+fan_speed_pwm=0
+frequency=25000
+eb40: 00
+eb41: 03
+eb42: 22
+eb43: 00
+eb44: 27
+eb45: 00
+eb46: 00
+eb47: 00
+9040: 01
+9041: 01
+9042: 05
+9043: 00
+9044: 02
+9045: 02
+9046: 80
+9140: 00
+9141: 01
+9142: 00
+9143: 00
+9144: 00
+9145: 01
+9146: 80
+9240: 02
+9241: 00
+9242: 04
+9243: 00
+9244: 00
+9245: 01
+9246: 80
+
+[PREFLIGHT_ONLY_NO_FAN_ATTRIBUTE_WRITES]
+
+[FILTERED_TRACE_BEGIN]
+# tracer: nop
+#
+# entries-in-buffer/entries-written: 29/29   #P:8
+#
+#                                _-----=> irqs-off/BH-disabled
+#                               / _----=> need-resched
+#                              | / _---=> hardirq/softirq
+#                              || / _--=> preempt-depth
+#                              ||| / _-=> migrate-disable
+#                              |||| /     delay
+#           TASK-PID     CPU#  |||||  TIMESTAMP  FUNCTION
+#              | |         |   |||||     |         |
+              dd-14825   [004] d..1.  2421.728243: regmap_reg_read: 0-01 reg=eb40 val=0
+              dd-14825   [004] d..1.  2421.728346: regmap_reg_read: 0-01 reg=eb41 val=3
+              dd-14825   [000] d..1.  2421.728398: regmap_reg_read: 0-01 reg=eb42 val=22
+              dd-14825   [000] d..1.  2421.728422: regmap_reg_read: 0-01 reg=eb43 val=0
+              dd-14825   [000] d..1.  2421.728434: regmap_reg_read: 0-01 reg=eb44 val=27
+              dd-14825   [000] d..1.  2421.728448: regmap_reg_read: 0-01 reg=eb45 val=0
+              dd-14825   [000] d..1.  2421.728460: regmap_reg_read: 0-01 reg=eb46 val=0
+              dd-14825   [000] d..1.  2421.728474: regmap_reg_read: 0-01 reg=eb47 val=0
+              dd-14826   [005] d..1.  2421.735301: regmap_reg_read: 0-01 reg=9040 val=1
+              dd-14826   [005] d..1.  2421.735358: regmap_reg_read: 0-01 reg=9041 val=1
+              dd-14826   [005] d..1.  2421.735380: regmap_reg_read: 0-01 reg=9042 val=5
+              dd-14826   [005] d..1.  2421.735402: regmap_reg_read: 0-01 reg=9043 val=0
+              dd-14826   [005] d..1.  2421.735423: regmap_reg_read: 0-01 reg=9044 val=2
+              dd-14826   [005] d..1.  2421.735445: regmap_reg_read: 0-01 reg=9045 val=2
+              dd-14826   [005] d..1.  2421.735466: regmap_reg_read: 0-01 reg=9046 val=80
+              dd-14827   [005] d..1.  2421.741339: regmap_reg_read: 0-03 reg=9140 val=0
+              dd-14827   [005] d..1.  2421.741410: regmap_reg_read: 0-03 reg=9141 val=1
+              dd-14827   [005] d..1.  2421.741423: regmap_reg_read: 0-03 reg=9142 val=0
+              dd-14827   [005] d..1.  2421.741434: regmap_reg_read: 0-03 reg=9143 val=0
+              dd-14827   [005] d..1.  2421.741444: regmap_reg_read: 0-03 reg=9144 val=0
+              dd-14827   [005] d..1.  2421.741461: regmap_reg_read: 0-03 reg=9145 val=1
+              dd-14827   [005] d..1.  2421.741471: regmap_reg_read: 0-03 reg=9146 val=80
+              dd-14828   [004] d..1.  2421.747749: regmap_reg_read: 1-07 reg=9240 val=2
+              dd-14828   [004] d..1.  2421.747798: regmap_reg_read: 1-07 reg=9241 val=0
+              dd-14828   [004] d..1.  2421.747817: regmap_reg_read: 1-07 reg=9242 val=4
+              dd-14828   [004] d..1.  2421.747837: regmap_reg_read: 1-07 reg=9243 val=0
+              dd-14828   [004] d..1.  2421.747858: regmap_reg_read: 1-07 reg=9244 val=0
+              dd-14828   [004] d..1.  2421.747879: regmap_reg_read: 1-07 reg=9245 val=1
+              dd-14828   [004] d..1.  2421.747900: regmap_reg_read: 1-07 reg=9246 val=80
+
+[FILTERED_TRACE_END]
+
+[PRIVATE_TRACE_BUFFER_STATS]
+entries: 6
+overrun: 0
+commit overrun: 0
+bytes: 192
+oldest event ts:  2421.728398
+now ts:  2421.790191
+dropped events: 0
+read events: 0
+entries: 0
+overrun: 0
+commit overrun: 0
+bytes: 0
+oldest event ts:     0.000000
+now ts:  2421.795646
+dropped events: 0
+read events: 0
+entries: 0
+overrun: 0
+commit overrun: 0
+bytes: 0
+oldest event ts:     0.000000
+now ts:  2421.800339
+dropped events: 0
+read events: 0
+entries: 0
+overrun: 0
+commit overrun: 0
+bytes: 0
+oldest event ts:     0.000000
+now ts:  2421.807121
+dropped events: 0
+read events: 0
+entries: 9
+overrun: 0
+commit overrun: 0
+bytes: 288
+oldest event ts:  2421.728243
+now ts:  2421.811765
+dropped events: 0
+read events: 0
+entries: 14
+overrun: 0
+commit overrun: 0
+bytes: 448
+oldest event ts:  2421.735301
+now ts:  2421.816240
+dropped events: 0
+read events: 0
+entries: 0
+overrun: 0
+commit overrun: 0
+bytes: 0
+oldest event ts:     0.000000
+now ts:  2421.820738
+dropped events: 0
+read events: 0
+entries: 0
+overrun: 0
+commit overrun: 0
+bytes: 0
+oldest event ts:     0.000000
+now ts:  2421.825064
+dropped events: 0
+read events: 0
+
+[TRACE_INSTANCE_REMOVE_RC=0]
+
+TRIAL_SHELL_EXIT=0
+
+[trial instance remaining]
+none
+
+[global debugfs mounts after]
+
+[stderr]

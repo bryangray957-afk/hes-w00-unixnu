@@ -1,0 +1,11 @@
+# Shared Apps RSC power-request owner
+
+The reference WCN power sequencer uses DRV2/TCS0 at 0x18920000, which the production touch rail sequencer also uses. Touch rail votes now pass through one platform entry, hes_apps_rsc_vote, built into the existing touch archive alongside its RPMh helpers. It retains one mapping, sleepable mutex and request owner for the kernel lifetime. Future WCN votes must use that same entry; the reference's independent RSC writer must not run beside it.
+
+The protocol refuses occupied slots, unknown driver layouts, unavailable registers and invalid requests before programming. After timeout it retains the exact command identity. A late completion may retire only that request and cannot acknowledge a new one. Changed commands or driver identity cause a refusal without acknowledgement or overwrite. A command response is accepted only after the owned request is idle/completed and each command reports issued plus completed. Cleanup verifies idle configuration and restores only the IRQ bit this owner added, preserving other TCS bits. Partial I/O failure retains uncertain ownership.
+
+The runtime bounds every register access to its 64 KiB mapping and uses explicit non-writeback ARM64 ldr/str with barriers. Its writer polls bounded completion and does not add an IRQ handler. The new shared path replaces the touch-specific transaction loop while preserving its voltage/mode/enable order and its rail values. No WCN GPIO, supply or radio startup is enabled by this change.
+
+Host ASan/UBSan tests passed for layouts 2/3/4, one through four commands, busy/invalid inputs, late completions, lost ownership, command errors, preservation of unrelated IRQ bits and all 55 individual I/O failure points in a successful transaction. A separate test compiles the actual runtime against IOKit substitutes and covers mapping/allocation failures with retry, retained ownership, register bounds, eight forced initializers and 8,000 serialized calls in each process scenario. The runtime test substitutes the protocol core; the separate C test exercises the production protocol core. These do not establish real RSC command-status semantics or actual IOKit behavior.
+
+Complete-kernel compilation and attended touch/power regression remain pending. Accepted #55 stays unchanged and running on the tablet.

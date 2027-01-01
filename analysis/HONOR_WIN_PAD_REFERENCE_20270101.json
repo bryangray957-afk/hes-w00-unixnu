@@ -1,0 +1,110 @@
+{
+  "reviewed_local": "2027-01-01T19:44:11+08:00",
+  "reference_repository": "xiangyongjun/UniXNU-Honor-Win-Pad",
+  "reference_commit": "61b17e2c09f606c6107d07dff7f511e248f6ce3f",
+  "comparison_kernel_commit": "94fe7ae9566c12df82d7ae1f7c15011afcfd4d52",
+  "sources": {
+    "README.md": {
+      "bytes": 4681,
+      "sha256": "4cb855cb58270a0d6c8530806c462bf69f658d5797f60e1adbfce86d2d1cd4a6"
+    },
+    "hes/PORT.md": {
+      "bytes": 14845,
+      "sha256": "de94b0fea037d8ef55267199e51d51727d33a3b2f223e29933479e23ba88fb62"
+    },
+    "hes/package/HesTouchBoard.cpp": {
+      "bytes": 29303,
+      "sha256": "afc7f4410b8958230eef3445198128e7ca827241e5d9f0b63a2d78293daed435"
+    },
+    "hes/package/HesTouchStage.h": {
+      "bytes": 778,
+      "sha256": "3a06338687c54e7f7008bd9dc5d73985eb2ad9f67c7a2f5dfcfdb4b92792b01e"
+    },
+    "hes/package/HesTouchPath.h": {
+      "bytes": 847,
+      "sha256": "03407c785e8949b498ed82098d6fbad32dd0d25be1a819984dc1e358637013cb"
+    },
+    "hes/package/HesSeDma.h": {
+      "bytes": 2043,
+      "sha256": "83f8c125891c717381c09d0cdda3647244361238c1a9eafeb11cd666def46767"
+    },
+    "hes/daily/build.py": {
+      "bytes": 51068,
+      "sha256": "5a969f13c7e96abd60a1c47319c69a5c84174e571be301619e78a5433240d58c"
+    },
+    "hes/daily/ath12k.py": {
+      "bytes": 3392,
+      "sha256": "7967d4174328ee82c89d66ab1cabef015c735922ee142407067b9b6fc914ca8f"
+    },
+    "hes/daily/net_port.py": {
+      "bytes": 12887,
+      "sha256": "062c7105b15ad6f17c0019a14610363437b974a7ee628aabbd4cc006566351c9"
+    },
+    "hes/daily/HesDma.h": {
+      "bytes": 1741,
+      "sha256": "385bc85061c2901da7fc78bfaab9a5ae6556378295fac1b5cc41ea74f205d808"
+    },
+    "hes/daily/HesRoutes.h": {
+      "bytes": 6952,
+      "sha256": "8c013600377089cceb76b1b40a2767f82bfd1f74e18da9eef9db8be1abdfee7b"
+    },
+    "hes/daily/HesSmmuGuard.h": {
+      "bytes": 426,
+      "sha256": "a159647e3660c2e1eea035e292d0fc70f543e762cf2131015d630114db05a951"
+    },
+    "hes/daily/HesBtUart.inc": {
+      "bytes": 1744,
+      "sha256": "30ac8bedc03cf12cc70ca3d921dad30169ec3bf02162657fc2b26cfe56a0a93f"
+    },
+    "hes/daily/HesBtLive.inc": {
+      "bytes": 2824,
+      "sha256": "0a9d3a64e7e5436bd70934614fb108b1a13872dc62588a7514928aaae5f92f9c"
+    },
+    "hes/daily/HesBtHealth.h": {
+      "bytes": 7034,
+      "sha256": "95140106f4061134b56c9862db8a25c7325ee2d5e58304583fd7b480fb609f50"
+    },
+    "hes/daily/HesBtEarly.inc": {
+      "bytes": 1032,
+      "sha256": "634c3ccefe7c6f4ea74325431985bc6c5b600b9da4ef96332f8f379cab961215"
+    },
+    "hes/daily/bluetooth.py": {
+      "bytes": 8723,
+      "sha256": "1f32406580a28a87aba81cec40f2887b247e516ea44d6bc3faa1892ddc94c6fd"
+    },
+    "hes/daily/HesBattery.h": {
+      "bytes": 15222,
+      "sha256": "b0eeb0ef6e59ff324c669f1f5e3b7c90d90f55742f84d48169b8b74c1fb3bbfc"
+    },
+    "hes/daily/HesBattery.inc": {
+      "bytes": 22914,
+      "sha256": "9ec288a3532ec6efbc51ef871b4edc46d3978caa7cdc0aaccb4b624b3685257c"
+    },
+    "hes/daily/HesFan.h": {
+      "bytes": 13071,
+      "sha256": "dfdeb67fddcfd530f8f681f265fc2bb01be4ed7bac0d6977bae1e9a1840f5575"
+    },
+    "hes/daily/HesSystemPower.h": {
+      "bytes": 1204,
+      "sha256": "6ebfa00f5179aa69e47b2b56de091daafda81ce46bc3b6952f7a82a3708ea0ca"
+    },
+    "hes/daily/HesSystemPower.inc": {
+      "bytes": 2760,
+      "sha256": "e10f8d6a338d2715ed5f4cdc783ee5c8bfd770d248a0136b5b4c3bc0a742de96"
+    },
+    "hes/ufs/canoe_its.h": {
+      "bytes": 6698,
+      "sha256": "4aba294bb12cb6e97f66dee1cd490dd5dbc38c9ca20e856f755ab835587cd5c4"
+    }
+  },
+  "review_scope": "Source and interface comparison only; no reference build or device script executed.",
+  "reference_hardware_claims_independently_verified": false,
+  "reference_code_imported_into_production": false,
+  "device_actions_from_reference": false,
+  "priorities": [
+    "Shared hardware resource ownership and radio bring-up",
+    "Bluetooth UART owner plus guest HCI bridge",
+    "Honor OEM battery wire adapter plus real GLINK transport",
+    "Preserve touch DMA-drain safeguards and collect layer-specific liveness"
+  ]
+}

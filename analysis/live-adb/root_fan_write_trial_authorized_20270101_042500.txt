@@ -1,0 +1,513 @@
+
+[SNAPSHOT before]
+fan_target_rpm=0
+fan_speed_pwm=0
+frequency=25000
+eb40: 00
+eb41: 03
+eb42: 22
+eb43: 00
+eb44: 27
+eb45: 00
+eb46: 00
+eb47: 00
+9040: 01
+9041: 01
+9042: 05
+9043: 00
+9044: 02
+9045: 02
+9046: 80
+9140: 00
+9141: 01
+9142: 00
+9143: 00
+9144: 00
+9145: 01
+9146: 80
+9240: 02
+9241: 00
+9242: 04
+9243: 00
+9244: 00
+9245: 01
+9246: 80
+
+[AUTHORIZED_REQUEST target=7000 duration_seconds=5 backup_stop_seconds=7]
+
+[SNAPSHOT on_1s]
+fan_target_rpm=7000
+fan_speed_pwm=29
+frequency=25000
+eb40: 00
+eb41: 03
+eb42: 22
+eb43: 00
+eb44: 12
+eb45: 00
+eb46: 80
+eb47: 00
+9040: 01
+9041: 01
+9042: 05
+9043: 00
+9044: 82
+9045: 02
+9046: 80
+9140: 00
+9141: 01
+9142: 00
+9143: 00
+9144: 00
+9145: 01
+9146: 80
+9240: 02
+9241: 00
+9242: 04
+9243: 00
+9244: 80
+9245: 01
+9246: 80
+
+[SNAPSHOT on_3s]
+fan_target_rpm=7000
+fan_speed_pwm=30
+frequency=25000
+eb40: 00
+eb41: 03
+eb42: 22
+eb43: 00
+eb44: 13
+eb45: 00
+eb46: 80
+eb47: 00
+9040: 01
+9041: 01
+9042: 05
+9043: 00
+9044: 82
+9045: 02
+9046: 80
+9140: 00
+9141: 01
+9142: 00
+9143: 00
+9144: 00
+9145: 01
+9146: 80
+9240: 02
+9241: 00
+9242: 04
+9243: 00
+9244: 80
+9245: 01
+9246: 80
+
+[SNAPSHOT after_stop]
+fan_target_rpm=0
+fan_speed_pwm=0
+frequency=25000
+eb40: 00
+eb41: 03
+eb42: 22
+eb43: 00
+eb44: 13
+eb45: 00
+eb46: 00
+eb47: 00
+9040: 01
+9041: 01
+9042: 05
+9043: 00
+9044: 02
+9045: 02
+9046: 80
+9140: 00
+9141: 01
+9142: 00
+9143: 00
+9144: 00
+9145: 01
+9146: 80
+9240: 02
+9241: 00
+9242: 04
+9243: 00
+9244: 00
+9245: 01
+9246: 80
+
+[RESTORED_TARGET_PWM_ENABLE_ZERO]
+
+[FILTERED_TRACE_BEGIN]
+# tracer: nop
+#
+# entries-in-buffer/entries-written: 278/278   #P:8
+#
+#                                _-----=> irqs-off/BH-disabled
+#                               / _----=> need-resched
+#                              | / _---=> hardirq/softirq
+#                              || / _--=> preempt-depth
+#                              ||| / _-=> migrate-disable
+#                              |||| /     delay
+#           TASK-PID     CPU#  |||||  TIMESTAMP  FUNCTION
+#              | |         |   |||||     |         |
+              dd-15016   [001] d..1.  2476.916456: regmap_reg_read: 0-01 reg=eb40 val=0
+              dd-15016   [001] d..1.  2476.916479: regmap_reg_read: 0-01 reg=eb41 val=3
+              dd-15016   [001] d..1.  2476.916490: regmap_reg_read: 0-01 reg=eb42 val=22
+              dd-15016   [001] d..1.  2476.916505: regmap_reg_read: 0-01 reg=eb43 val=0
+              dd-15016   [001] d..1.  2476.916523: regmap_reg_read: 0-01 reg=eb44 val=27
+              dd-15016   [001] d..1.  2476.916541: regmap_reg_read: 0-01 reg=eb45 val=0
+              dd-15016   [001] d..1.  2476.916560: regmap_reg_read: 0-01 reg=eb46 val=0
+              dd-15016   [001] d..1.  2476.916579: regmap_reg_read: 0-01 reg=eb47 val=0
+              dd-15017   [000] d..1.  2476.922856: regmap_reg_read: 0-01 reg=9040 val=1
+              dd-15017   [000] d..1.  2476.922913: regmap_reg_read: 0-01 reg=9041 val=1
+              dd-15017   [000] d..1.  2476.922937: regmap_reg_read: 0-01 reg=9042 val=5
+              dd-15017   [000] d..1.  2476.922959: regmap_reg_read: 0-01 reg=9043 val=0
+              dd-15017   [000] d..1.  2476.922980: regmap_reg_read: 0-01 reg=9044 val=2
+              dd-15017   [000] d..1.  2476.923002: regmap_reg_read: 0-01 reg=9045 val=2
+              dd-15017   [000] d..1.  2476.923022: regmap_reg_read: 0-01 reg=9046 val=80
+              dd-15018   [005] d..1.  2476.931165: regmap_reg_read: 0-03 reg=9140 val=0
+              dd-15018   [005] d..1.  2476.931267: regmap_reg_read: 0-03 reg=9141 val=1
+              dd-15018   [005] d..1.  2476.931289: regmap_reg_read: 0-03 reg=9142 val=0
+              dd-15018   [005] d..1.  2476.931304: regmap_reg_read: 0-03 reg=9143 val=0
+              dd-15018   [005] d..1.  2476.931320: regmap_reg_read: 0-03 reg=9144 val=0
+              dd-15018   [005] d..1.  2476.931337: regmap_reg_read: 0-03 reg=9145 val=1
+              dd-15018   [005] d..1.  2476.931358: regmap_reg_read: 0-03 reg=9146 val=80
+              dd-15019   [001] d..1.  2476.944538: regmap_reg_read: 1-07 reg=9240 val=2
+              dd-15019   [001] d..1.  2476.944664: regmap_reg_read: 1-07 reg=9241 val=0
+              dd-15019   [001] d..1.  2476.944684: regmap_reg_read: 1-07 reg=9242 val=4
+              dd-15019   [001] d..1.  2476.944697: regmap_reg_read: 1-07 reg=9243 val=0
+              dd-15019   [001] d..1.  2476.944710: regmap_reg_read: 1-07 reg=9244 val=0
+              dd-15019   [001] d..1.  2476.944738: regmap_reg_read: 1-07 reg=9245 val=1
+              dd-15019   [001] d..1.  2476.944754: regmap_reg_read: 1-07 reg=9246 val=80
+          printf-15023   [000] d..1.  2476.954603: regmap_hw_write_start: 1-07 reg=9241 count=1
+          printf-15023   [000] d..1.  2476.954627: regmap_hw_write_done: 1-07 reg=9241 count=1
+          printf-15023   [000] d..1.  2476.954628: regmap_reg_write: 1-07 reg=9241 val=0
+          printf-15023   [000] d..1.  2476.954629: regmap_hw_write_start: 1-07 reg=9242 count=1
+          printf-15023   [000] d..1.  2476.954645: regmap_hw_write_done: 1-07 reg=9242 count=1
+          printf-15023   [000] d..1.  2476.954645: regmap_reg_write: 1-07 reg=9242 val=4
+          printf-15023   [000] d..1.  2476.954646: regmap_hw_write_start: 1-07 reg=9245 count=1
+          printf-15023   [000] d..1.  2476.954662: regmap_hw_write_done: 1-07 reg=9245 count=1
+          printf-15023   [000] d..1.  2476.954662: regmap_reg_write: 1-07 reg=9245 val=1
+          printf-15023   [000] d..1.  2476.954662: regmap_hw_write_start: 1-07 reg=9243 count=1
+          printf-15023   [000] d..1.  2476.954678: regmap_hw_write_done: 1-07 reg=9243 count=1
+          printf-15023   [000] d..1.  2476.954679: regmap_reg_write: 1-07 reg=9243 val=0
+          printf-15023   [000] d..1.  2476.954679: regmap_hw_write_start: 1-07 reg=9240 count=1
+          printf-15023   [000] d..1.  2476.954695: regmap_hw_write_done: 1-07 reg=9240 count=1
+          printf-15023   [000] d..1.  2476.954695: regmap_reg_write: 1-07 reg=9240 val=2
+          printf-15023   [000] d..1.  2476.954695: regmap_hw_write_start: 1-07 reg=924a count=1
+          printf-15023   [000] d..1.  2476.954712: regmap_hw_write_done: 1-07 reg=924a count=1
+          printf-15023   [000] d..1.  2476.954712: regmap_reg_write: 1-07 reg=924a val=0
+          printf-15023   [000] d..1.  2476.954713: regmap_hw_write_start: 1-07 reg=9244 count=1
+          printf-15023   [000] d..1.  2476.954729: regmap_hw_write_done: 1-07 reg=9244 count=1
+          printf-15023   [000] d..1.  2476.954729: regmap_reg_write: 1-07 reg=9244 val=80
+          printf-15023   [000] d..1.  2476.954730: regmap_hw_write_start: 1-07 reg=9246 count=1
+          printf-15023   [000] d..1.  2476.954746: regmap_hw_write_done: 1-07 reg=9246 count=1
+          printf-15023   [000] d..1.  2476.954746: regmap_reg_write: 1-07 reg=9246 val=80
+          printf-15023   [000] d..1.  2476.954749: regmap_hw_write_start: 0-01 reg=9041 count=1
+          printf-15023   [000] d..1.  2476.954766: regmap_hw_write_done: 0-01 reg=9041 count=1
+          printf-15023   [000] d..1.  2476.954767: regmap_reg_write: 0-01 reg=9041 val=1
+          printf-15023   [000] d..1.  2476.954767: regmap_hw_write_start: 0-01 reg=9042 count=1
+          printf-15023   [000] d..1.  2476.954783: regmap_hw_write_done: 0-01 reg=9042 count=1
+          printf-15023   [000] d..1.  2476.954783: regmap_reg_write: 0-01 reg=9042 val=5
+          printf-15023   [000] d..1.  2476.954783: regmap_hw_write_start: 0-01 reg=9045 count=1
+          printf-15023   [000] d..1.  2476.954799: regmap_hw_write_done: 0-01 reg=9045 count=1
+          printf-15023   [000] d..1.  2476.954800: regmap_reg_write: 0-01 reg=9045 val=2
+          printf-15023   [000] d..1.  2476.954800: regmap_hw_write_start: 0-01 reg=9043 count=1
+          printf-15023   [000] d..1.  2476.954816: regmap_hw_write_done: 0-01 reg=9043 count=1
+          printf-15023   [000] d..1.  2476.954816: regmap_reg_write: 0-01 reg=9043 val=0
+          printf-15023   [000] d..1.  2476.954817: regmap_hw_write_start: 0-01 reg=9040 count=1
+          printf-15023   [000] d..1.  2476.954833: regmap_hw_write_done: 0-01 reg=9040 count=1
+          printf-15023   [000] d..1.  2476.954833: regmap_reg_write: 0-01 reg=9040 val=1
+          printf-15023   [000] d..1.  2476.954833: regmap_hw_write_start: 0-01 reg=904a count=1
+          printf-15023   [000] d..1.  2476.954849: regmap_hw_write_done: 0-01 reg=904a count=1
+          printf-15023   [000] d..1.  2476.954850: regmap_reg_write: 0-01 reg=904a val=0
+          printf-15023   [000] d..1.  2476.954850: regmap_hw_write_start: 0-01 reg=9044 count=1
+          printf-15023   [000] d..1.  2476.954866: regmap_hw_write_done: 0-01 reg=9044 count=1
+          printf-15023   [000] d..1.  2476.954866: regmap_reg_write: 0-01 reg=9044 val=82
+          printf-15023   [000] d..1.  2476.954867: regmap_hw_write_start: 0-01 reg=9046 count=1
+          printf-15023   [000] d..1.  2476.954883: regmap_hw_write_done: 0-01 reg=9046 count=1
+          printf-15023   [000] d..1.  2476.954883: regmap_reg_write: 0-01 reg=9046 val=80
+          printf-15023   [000] d..1.  2476.954904: regmap_reg_read: 0-01 reg=eb43 val=0
+          printf-15023   [000] d..1.  2476.954904: regmap_hw_write_start: 0-01 reg=eb43 count=1
+          printf-15023   [000] d..1.  2476.954921: regmap_hw_write_done: 0-01 reg=eb43 count=1
+          printf-15023   [000] d..1.  2476.954921: regmap_reg_write: 0-01 reg=eb43 val=20
+          printf-15023   [000] d..1.  2476.954922: regmap_hw_write_start: 0-01 reg=eb41 count=1
+          printf-15023   [000] d..1.  2476.954938: regmap_hw_write_done: 0-01 reg=eb41 count=1
+          printf-15023   [000] d..1.  2476.954938: regmap_reg_write: 0-01 reg=eb41 val=3
+          printf-15023   [000] d..1.  2476.954938: regmap_hw_write_start: 0-01 reg=eb42 count=1
+          printf-15023   [000] d..1.  2476.954954: regmap_hw_write_done: 0-01 reg=eb42 count=1
+          printf-15023   [000] d..1.  2476.954955: regmap_reg_write: 0-01 reg=eb42 val=22
+          printf-15023   [000] d..1.  2476.954956: regmap_hw_write_start: 0-01 reg=eb44 count=2
+          printf-15023   [000] d..1.  2476.954973: regmap_hw_write_done: 0-01 reg=eb44 count=2
+          printf-15023   [000] d..1.  2476.954974: regmap_hw_write_start: 0-01 reg=eb46 count=1
+          printf-15023   [000] d..1.  2476.954990: regmap_hw_write_done: 0-01 reg=eb46 count=1
+          printf-15023   [000] d..1.  2476.954990: regmap_reg_write: 0-01 reg=eb46 val=a4
+          printf-15023   [000] d..1.  2476.954991: regmap_hw_write_start: 0-01 reg=eb44 count=2
+          printf-15023   [000] d..1.  2476.955007: regmap_hw_write_done: 0-01 reg=eb44 count=2
+          printf-15023   [000] d..1.  2476.955007: regmap_hw_write_start: 0-01 reg=eb47 count=1
+          printf-15023   [000] d..1.  2476.955024: regmap_hw_write_done: 0-01 reg=eb47 count=1
+          printf-15023   [000] d..1.  2476.955024: regmap_reg_write: 0-01 reg=eb47 val=1
+          printf-15023   [000] d..1.  2476.955041: regmap_reg_read: 0-01 reg=eb43 val=20
+          printf-15023   [000] d..1.  2476.955041: regmap_hw_write_start: 0-01 reg=eb43 count=1
+          printf-15023   [000] d..1.  2476.955057: regmap_hw_write_done: 0-01 reg=eb43 count=1
+          printf-15023   [000] d..1.  2476.955057: regmap_reg_write: 0-01 reg=eb43 val=0
+          printf-15023   [000] .....  2476.955075: pwm_apply: pwmchip1.3: period=40000 duty_cycle=11600 polarity=0 enabled=1 err=0
+              dd-15033   [000] d..1.  2478.009398: regmap_reg_read: 0-01 reg=eb40 val=0
+              dd-15033   [000] d..1.  2478.009417: regmap_reg_read: 0-01 reg=eb41 val=3
+              dd-15033   [000] d..1.  2478.009428: regmap_reg_read: 0-01 reg=eb42 val=22
+              dd-15033   [000] d..1.  2478.009443: regmap_reg_read: 0-01 reg=eb43 val=0
+              dd-15033   [000] d..1.  2478.009462: regmap_reg_read: 0-01 reg=eb44 val=12
+              dd-15033   [000] d..1.  2478.009479: regmap_reg_read: 0-01 reg=eb45 val=0
+              dd-15033   [000] d..1.  2478.009498: regmap_reg_read: 0-01 reg=eb46 val=80
+              dd-15033   [000] d..1.  2478.009516: regmap_reg_read: 0-01 reg=eb47 val=0
+              dd-15034   [005] d..1.  2478.014109: regmap_reg_read: 0-01 reg=9040 val=1
+              dd-15034   [005] d..1.  2478.014128: regmap_reg_read: 0-01 reg=9041 val=1
+              dd-15034   [005] d..1.  2478.014139: regmap_reg_read: 0-01 reg=9042 val=5
+              dd-15034   [005] d..1.  2478.014152: regmap_reg_read: 0-01 reg=9043 val=0
+              dd-15034   [005] d..1.  2478.014170: regmap_reg_read: 0-01 reg=9044 val=82
+              dd-15034   [005] d..1.  2478.014187: regmap_reg_read: 0-01 reg=9045 val=2
+              dd-15034   [005] d..1.  2478.014204: regmap_reg_read: 0-01 reg=9046 val=80
+              dd-15035   [000] d..1.  2478.019629: regmap_reg_read: 0-03 reg=9140 val=0
+              dd-15035   [000] d..1.  2478.019681: regmap_reg_read: 0-03 reg=9141 val=1
+              dd-15035   [000] d..1.  2478.019700: regmap_reg_read: 0-03 reg=9142 val=0
+              dd-15035   [000] d..1.  2478.019720: regmap_reg_read: 0-03 reg=9143 val=0
+              dd-15035   [000] d..1.  2478.019741: regmap_reg_read: 0-03 reg=9144 val=0
+              dd-15035   [000] d..1.  2478.019761: regmap_reg_read: 0-03 reg=9145 val=1
+              dd-15035   [000] d..1.  2478.019781: regmap_reg_read: 0-03 reg=9146 val=80
+              dd-15036   [000] d..1.  2478.025509: regmap_reg_read: 1-07 reg=9240 val=2
+              dd-15036   [000] d..1.  2478.025578: regmap_reg_read: 1-07 reg=9241 val=0
+              dd-15036   [000] d..1.  2478.025594: regmap_reg_read: 1-07 reg=9242 val=4
+              dd-15036   [000] d..1.  2478.025606: regmap_reg_read: 1-07 reg=9243 val=0
+              dd-15036   [000] d..1.  2478.025618: regmap_reg_read: 1-07 reg=9244 val=80
+              dd-15036   [000] d..1.  2478.025631: regmap_reg_read: 1-07 reg=9245 val=1
+              dd-15036   [000] d..1.  2478.025645: regmap_reg_read: 1-07 reg=9246 val=80
+    kworker/0:1H-131     [000] d..1.  2479.474112: regmap_reg_read: 0-01 reg=eb43 val=0
+    kworker/0:1H-131     [000] d..1.  2479.474120: regmap_hw_write_start: 0-01 reg=eb43 count=1
+    kworker/0:1H-131     [000] d..1.  2479.474142: regmap_hw_write_done: 0-01 reg=eb43 count=1
+    kworker/0:1H-131     [000] d..1.  2479.474145: regmap_reg_write: 0-01 reg=eb43 val=20
+    kworker/0:1H-131     [000] d..1.  2479.474147: regmap_hw_write_start: 0-01 reg=eb41 count=1
+    kworker/0:1H-131     [000] d..1.  2479.474159: regmap_hw_write_done: 0-01 reg=eb41 count=1
+    kworker/0:1H-131     [000] d..1.  2479.474161: regmap_reg_write: 0-01 reg=eb41 val=3
+    kworker/0:1H-131     [000] d..1.  2479.474161: regmap_hw_write_start: 0-01 reg=eb42 count=1
+    kworker/0:1H-131     [000] d..1.  2479.474182: regmap_hw_write_done: 0-01 reg=eb42 count=1
+    kworker/0:1H-131     [000] d..1.  2479.474183: regmap_reg_write: 0-01 reg=eb42 val=22
+    kworker/0:1H-131     [000] d..1.  2479.474187: regmap_hw_write_start: 0-01 reg=eb44 count=2
+    kworker/0:1H-131     [000] d..1.  2479.474200: regmap_hw_write_done: 0-01 reg=eb44 count=2
+    kworker/0:1H-131     [000] d..1.  2479.474201: regmap_hw_write_start: 0-01 reg=eb46 count=1
+    kworker/0:1H-131     [000] d..1.  2479.474213: regmap_hw_write_done: 0-01 reg=eb46 count=1
+    kworker/0:1H-131     [000] d..1.  2479.474214: regmap_reg_write: 0-01 reg=eb46 val=a4
+    kworker/0:1H-131     [000] d..1.  2479.474215: regmap_hw_write_start: 0-01 reg=eb44 count=2
+    kworker/0:1H-131     [000] d..1.  2479.474229: regmap_hw_write_done: 0-01 reg=eb44 count=2
+    kworker/0:1H-131     [000] d..1.  2479.474230: regmap_hw_write_start: 0-01 reg=eb47 count=1
+    kworker/0:1H-131     [000] d..1.  2479.474241: regmap_hw_write_done: 0-01 reg=eb47 count=1
+    kworker/0:1H-131     [000] d..1.  2479.474242: regmap_reg_write: 0-01 reg=eb47 val=1
+    kworker/0:1H-131     [000] d..1.  2479.474257: regmap_reg_read: 0-01 reg=eb43 val=20
+    kworker/0:1H-131     [000] d..1.  2479.474257: regmap_hw_write_start: 0-01 reg=eb43 count=1
+    kworker/0:1H-131     [000] d..1.  2479.474271: regmap_hw_write_done: 0-01 reg=eb43 count=1
+    kworker/0:1H-131     [000] d..1.  2479.474272: regmap_reg_write: 0-01 reg=eb43 val=0
+    kworker/0:1H-131     [000] .....  2479.474298: pwm_apply: pwmchip1.3: period=40000 duty_cycle=12000 polarity=0 enabled=1 err=0
+              dd-15048   [000] d..1.  2480.524527: regmap_reg_read: 0-01 reg=eb40 val=0
+              dd-15048   [000] d..1.  2480.524551: regmap_reg_read: 0-01 reg=eb41 val=3
+              dd-15048   [000] d..1.  2480.524567: regmap_reg_read: 0-01 reg=eb42 val=22
+              dd-15048   [000] d..1.  2480.524587: regmap_reg_read: 0-01 reg=eb43 val=0
+              dd-15048   [000] d..1.  2480.524608: regmap_reg_read: 0-01 reg=eb44 val=13
+              dd-15048   [000] d..1.  2480.524628: regmap_reg_read: 0-01 reg=eb45 val=0
+              dd-15048   [000] d..1.  2480.524649: regmap_reg_read: 0-01 reg=eb46 val=80
+              dd-15048   [000] d..1.  2480.524674: regmap_reg_read: 0-01 reg=eb47 val=0
+              dd-15049   [005] d..1.  2480.530856: regmap_reg_read: 0-01 reg=9040 val=1
+              dd-15049   [005] d..1.  2480.530904: regmap_reg_read: 0-01 reg=9041 val=1
+              dd-15049   [005] d..1.  2480.530919: regmap_reg_read: 0-01 reg=9042 val=5
+              dd-15049   [005] d..1.  2480.530937: regmap_reg_read: 0-01 reg=9043 val=0
+              dd-15049   [005] d..1.  2480.530955: regmap_reg_read: 0-01 reg=9044 val=82
+              dd-15049   [005] d..1.  2480.530973: regmap_reg_read: 0-01 reg=9045 val=2
+              dd-15049   [005] d..1.  2480.530992: regmap_reg_read: 0-01 reg=9046 val=80
+              dd-15050   [005] d..1.  2480.537046: regmap_reg_read: 0-03 reg=9140 val=0
+              dd-15050   [005] d..1.  2480.537115: regmap_reg_read: 0-03 reg=9141 val=1
+              dd-15050   [005] d..1.  2480.537128: regmap_reg_read: 0-03 reg=9142 val=0
+              dd-15050   [005] d..1.  2480.537137: regmap_reg_read: 0-03 reg=9143 val=0
+              dd-15050   [005] d..1.  2480.537147: regmap_reg_read: 0-03 reg=9144 val=0
+              dd-15050   [005] d..1.  2480.537157: regmap_reg_read: 0-03 reg=9145 val=1
+              dd-15050   [005] d..1.  2480.537167: regmap_reg_read: 0-03 reg=9146 val=80
+              dd-15051   [005] d..1.  2480.541585: regmap_reg_read: 1-07 reg=9240 val=2
+              dd-15051   [005] d..1.  2480.541606: regmap_reg_read: 1-07 reg=9241 val=0
+              dd-15051   [005] d..1.  2480.541616: regmap_reg_read: 1-07 reg=9242 val=4
+              dd-15051   [005] d..1.  2480.541630: regmap_reg_read: 1-07 reg=9243 val=0
+              dd-15051   [005] d..1.  2480.541647: regmap_reg_read: 1-07 reg=9244 val=80
+              dd-15051   [005] d..1.  2480.541664: regmap_reg_read: 1-07 reg=9245 val=1
+              dd-15051   [005] d..1.  2480.541682: regmap_reg_read: 1-07 reg=9246 val=80
+          printf-15055   [005] d..1.  2482.562421: regmap_hw_write_start: 1-07 reg=9241 count=1
+          printf-15055   [005] d..1.  2482.562441: regmap_hw_write_done: 1-07 reg=9241 count=1
+          printf-15055   [005] d..1.  2482.562444: regmap_reg_write: 1-07 reg=9241 val=0
+          printf-15055   [005] d..1.  2482.562444: regmap_hw_write_start: 1-07 reg=9242 count=1
+          printf-15055   [005] d..1.  2482.562454: regmap_hw_write_done: 1-07 reg=9242 count=1
+          printf-15055   [005] d..1.  2482.562454: regmap_reg_write: 1-07 reg=9242 val=4
+          printf-15055   [005] d..1.  2482.562455: regmap_hw_write_start: 1-07 reg=9245 count=1
+          printf-15055   [005] d..1.  2482.562464: regmap_hw_write_done: 1-07 reg=9245 count=1
+          printf-15055   [005] d..1.  2482.562464: regmap_reg_write: 1-07 reg=9245 val=1
+          printf-15055   [005] d..1.  2482.562465: regmap_hw_write_start: 1-07 reg=9243 count=1
+          printf-15055   [005] d..1.  2482.562474: regmap_hw_write_done: 1-07 reg=9243 count=1
+          printf-15055   [005] d..1.  2482.562474: regmap_reg_write: 1-07 reg=9243 val=0
+          printf-15055   [005] d..1.  2482.562474: regmap_hw_write_start: 1-07 reg=9240 count=1
+          printf-15055   [005] d..1.  2482.562484: regmap_hw_write_done: 1-07 reg=9240 count=1
+          printf-15055   [005] d..1.  2482.562484: regmap_reg_write: 1-07 reg=9240 val=2
+          printf-15055   [005] d..1.  2482.562484: regmap_hw_write_start: 1-07 reg=924a count=1
+          printf-15055   [005] d..1.  2482.562494: regmap_hw_write_done: 1-07 reg=924a count=1
+          printf-15055   [005] d..1.  2482.562494: regmap_reg_write: 1-07 reg=924a val=0
+          printf-15055   [005] d..1.  2482.562496: regmap_hw_write_start: 1-07 reg=9244 count=1
+          printf-15055   [005] d..1.  2482.562506: regmap_hw_write_done: 1-07 reg=9244 count=1
+          printf-15055   [005] d..1.  2482.562506: regmap_reg_write: 1-07 reg=9244 val=0
+          printf-15055   [005] d..1.  2482.562506: regmap_hw_write_start: 1-07 reg=9246 count=1
+          printf-15055   [005] d..1.  2482.562519: regmap_hw_write_done: 1-07 reg=9246 count=1
+          printf-15055   [005] d..1.  2482.562520: regmap_reg_write: 1-07 reg=9246 val=80
+          printf-15055   [005] d..1.  2482.562526: regmap_hw_write_start: 0-01 reg=9041 count=1
+          printf-15055   [005] d..1.  2482.562547: regmap_hw_write_done: 0-01 reg=9041 count=1
+          printf-15055   [005] d..1.  2482.562548: regmap_reg_write: 0-01 reg=9041 val=1
+          printf-15055   [005] d..1.  2482.562549: regmap_hw_write_start: 0-01 reg=9042 count=1
+          printf-15055   [005] d..1.  2482.562567: regmap_hw_write_done: 0-01 reg=9042 count=1
+          printf-15055   [005] d..1.  2482.562567: regmap_reg_write: 0-01 reg=9042 val=5
+          printf-15055   [005] d..1.  2482.562567: regmap_hw_write_start: 0-01 reg=9045 count=1
+          printf-15055   [005] d..1.  2482.562586: regmap_hw_write_done: 0-01 reg=9045 count=1
+          printf-15055   [005] d..1.  2482.562586: regmap_reg_write: 0-01 reg=9045 val=2
+          printf-15055   [005] d..1.  2482.562586: regmap_hw_write_start: 0-01 reg=9043 count=1
+          printf-15055   [005] d..1.  2482.562604: regmap_hw_write_done: 0-01 reg=9043 count=1
+          printf-15055   [005] d..1.  2482.562605: regmap_reg_write: 0-01 reg=9043 val=0
+          printf-15055   [005] d..1.  2482.562605: regmap_hw_write_start: 0-01 reg=9040 count=1
+          printf-15055   [005] d..1.  2482.562623: regmap_hw_write_done: 0-01 reg=9040 count=1
+          printf-15055   [005] d..1.  2482.562623: regmap_reg_write: 0-01 reg=9040 val=1
+          printf-15055   [005] d..1.  2482.562624: regmap_hw_write_start: 0-01 reg=904a count=1
+          printf-15055   [005] d..1.  2482.562642: regmap_hw_write_done: 0-01 reg=904a count=1
+          printf-15055   [005] d..1.  2482.562642: regmap_reg_write: 0-01 reg=904a val=0
+          printf-15055   [005] d..1.  2482.562642: regmap_hw_write_start: 0-01 reg=9044 count=1
+          printf-15055   [005] d..1.  2482.562661: regmap_hw_write_done: 0-01 reg=9044 count=1
+          printf-15055   [005] d..1.  2482.562661: regmap_reg_write: 0-01 reg=9044 val=2
+          printf-15055   [005] d..1.  2482.562661: regmap_hw_write_start: 0-01 reg=9046 count=1
+          printf-15055   [005] d..1.  2482.562680: regmap_hw_write_done: 0-01 reg=9046 count=1
+          printf-15055   [005] d..1.  2482.562680: regmap_reg_write: 0-01 reg=9046 val=80
+          printf-15055   [005] d..1.  2482.562708: regmap_reg_read: 0-01 reg=eb43 val=0
+          printf-15055   [005] d..1.  2482.562708: regmap_hw_write_start: 0-01 reg=eb43 count=1
+          printf-15055   [005] d..1.  2482.562728: regmap_hw_write_done: 0-01 reg=eb43 count=1
+          printf-15055   [005] d..1.  2482.562728: regmap_reg_write: 0-01 reg=eb43 val=20
+          printf-15055   [005] d..1.  2482.562729: regmap_hw_write_start: 0-01 reg=eb46 count=1
+          printf-15055   [005] d..1.  2482.562747: regmap_hw_write_done: 0-01 reg=eb46 count=1
+          printf-15055   [005] d..1.  2482.562748: regmap_reg_write: 0-01 reg=eb46 val=24
+          printf-15055   [005] d..1.  2482.562748: regmap_hw_write_start: 0-01 reg=eb47 count=1
+          printf-15055   [005] d..1.  2482.562766: regmap_hw_write_done: 0-01 reg=eb47 count=1
+          printf-15055   [005] d..1.  2482.562766: regmap_reg_write: 0-01 reg=eb47 val=1
+          printf-15055   [005] d..1.  2482.562786: regmap_reg_read: 0-01 reg=eb43 val=20
+          printf-15055   [005] d..1.  2482.562786: regmap_hw_write_start: 0-01 reg=eb43 count=1
+          printf-15055   [005] d..1.  2482.562802: regmap_hw_write_done: 0-01 reg=eb43 count=1
+          printf-15055   [005] d..1.  2482.562802: regmap_reg_write: 0-01 reg=eb43 val=0
+          printf-15055   [005] .....  2482.562815: pwm_apply: pwmchip1.3: period=40000 duty_cycle=0 polarity=0 enabled=0 err=0
+              dd-15065   [005] d..1.  2482.920858: regmap_reg_read: 0-01 reg=eb40 val=0
+              dd-15065   [005] d..1.  2482.920876: regmap_reg_read: 0-01 reg=eb41 val=3
+              dd-15065   [005] d..1.  2482.920887: regmap_reg_read: 0-01 reg=eb42 val=22
+              dd-15065   [005] d..1.  2482.920901: regmap_reg_read: 0-01 reg=eb43 val=0
+              dd-15065   [005] d..1.  2482.920919: regmap_reg_read: 0-01 reg=eb44 val=13
+              dd-15065   [005] d..1.  2482.920936: regmap_reg_read: 0-01 reg=eb45 val=0
+              dd-15065   [005] d..1.  2482.920954: regmap_reg_read: 0-01 reg=eb46 val=0
+              dd-15065   [005] d..1.  2482.920972: regmap_reg_read: 0-01 reg=eb47 val=0
+              dd-15066   [005] d..1.  2482.925469: regmap_reg_read: 0-01 reg=9040 val=1
+              dd-15066   [005] d..1.  2482.925485: regmap_reg_read: 0-01 reg=9041 val=1
+              dd-15066   [005] d..1.  2482.925495: regmap_reg_read: 0-01 reg=9042 val=5
+              dd-15066   [005] d..1.  2482.925509: regmap_reg_read: 0-01 reg=9043 val=0
+              dd-15066   [005] d..1.  2482.925526: regmap_reg_read: 0-01 reg=9044 val=2
+              dd-15066   [005] d..1.  2482.925543: regmap_reg_read: 0-01 reg=9045 val=2
+              dd-15066   [005] d..1.  2482.925560: regmap_reg_read: 0-01 reg=9046 val=80
+              dd-15067   [000] d..1.  2482.930193: regmap_reg_read: 0-03 reg=9140 val=0
+              dd-15067   [000] d..1.  2482.930212: regmap_reg_read: 0-03 reg=9141 val=1
+              dd-15067   [000] d..1.  2482.930224: regmap_reg_read: 0-03 reg=9142 val=0
+              dd-15067   [000] d..1.  2482.930237: regmap_reg_read: 0-03 reg=9143 val=0
+              dd-15067   [000] d..1.  2482.930257: regmap_reg_read: 0-03 reg=9144 val=0
+              dd-15067   [000] d..1.  2482.930280: regmap_reg_read: 0-03 reg=9145 val=1
+              dd-15067   [000] d..1.  2482.930292: regmap_reg_read: 0-03 reg=9146 val=80
+              dd-15068   [005] d..1.  2482.935306: regmap_reg_read: 1-07 reg=9240 val=2
+              dd-15068   [005] d..1.  2482.935350: regmap_reg_read: 1-07 reg=9241 val=0
+              dd-15068   [005] d..1.  2482.935369: regmap_reg_read: 1-07 reg=9242 val=4
+              dd-15068   [005] d..1.  2482.935389: regmap_reg_read: 1-07 reg=9243 val=0
+              dd-15068   [005] d..1.  2482.935408: regmap_reg_read: 1-07 reg=9244 val=0
+              dd-15068   [005] d..1.  2482.935428: regmap_reg_read: 1-07 reg=9245 val=1
+              dd-15068   [005] d..1.  2482.935448: regmap_reg_read: 1-07 reg=9246 val=80
+              dd-15071   [000] d..1.  2482.955706: regmap_reg_read: 0-01 reg=eb46 val=0
+
+[FILTERED_TRACE_END]
+
+[PRIVATE_TRACE_BUFFER_STATS]
+entries: 143
+overrun: 0
+commit overrun: 0
+bytes: 4660
+oldest event ts:  2476.922856
+now ts:  2482.995931
+dropped events: 0
+read events: 0
+entries: 15
+overrun: 0
+commit overrun: 0
+bytes: 480
+oldest event ts:  2476.916456
+now ts:  2483.001362
+dropped events: 0
+read events: 0
+entries: 0
+overrun: 0
+commit overrun: 0
+bytes: 0
+oldest event ts:     0.000000
+now ts:  2483.005864
+dropped events: 0
+read events: 0
+entries: 0
+overrun: 0
+commit overrun: 0
+bytes: 0
+oldest event ts:     0.000000
+now ts:  2483.010396
+dropped events: 0
+read events: 0
+entries: 0
+overrun: 0
+commit overrun: 0
+bytes: 0
+oldest event ts:     0.000000
+now ts:  2483.014918
+dropped events: 0
+read events: 0
+entries: 120
+overrun: 0
+commit overrun: 0
+bytes: 3892
+oldest event ts:  2476.931165
+now ts:  2483.020815
+dropped events: 0
+read events: 0
+entries: 0
+overrun: 0
+commit overrun: 0
+bytes: 0
+oldest event ts:     0.000000
+now ts:  2483.026963
+dropped events: 0
+read events: 0
+entries: 0
+overrun: 0
+commit overrun: 0
+bytes: 0
+oldest event ts:     0.000000
+now ts:  2483.032850
+dropped events: 0
+read events: 0
+
+[CLEANUP_TARGET_ZERO_RC=0]
+
+[TRACE_INSTANCE_REMOVE_RC=0]
+
+TRIAL_SHELL_EXIT=0
+
+[trial instance remaining]
+none
+
+[global debugfs mounts after]
+
+[stderr]

@@ -1,0 +1,429 @@
+{
+  "source_commit": "94fe7ae9566c12df82d7ae1f7c15011afcfd4d52",
+  "ci": {
+    "source_commit": "94fe7ae9566c12df82d7ae1f7c15011afcfd4d52",
+    "reviewed_local": "2027-01-01T19:40:54+08:00",
+    "runs": [
+      {
+        "id": 53131313304,
+        "run_number": 48,
+        "run_attempt": 1,
+        "name": "stage4a-a840",
+        "head_sha": "94fe7ae9566c12df82d7ae1f7c15011afcfd4d52",
+        "status": "completed",
+        "conclusion": "success",
+        "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53131313304",
+        "logs": [
+          {
+            "job_id": 164528241193,
+            "bytes": 142870,
+            "sha256": "4860f11b697f84eb25409f7af3f21803c21076c8956e5b1025bfaf2a5e698234",
+            "proof": {
+              "prelink_finished": true,
+              "source_manifest_matches": true,
+              "kernel_hash_recorded": true
+            }
+          }
+        ],
+        "current": []
+      },
+      {
+        "id": 53131292266,
+        "run_number": 102,
+        "run_attempt": 1,
+        "name": "checks",
+        "head_sha": "94fe7ae9566c12df82d7ae1f7c15011afcfd4d52",
+        "status": "completed",
+        "conclusion": "success",
+        "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53131292266",
+        "logs": [
+          {
+            "job_id": 164528162087,
+            "bytes": 66354,
+            "sha256": "e0001a268134796002a7817924ce95edbee8b92880f8a807617d2409e1241ee8",
+            "proof": {
+              "WCN production stack: maximum static frame": true,
+              "Bluetooth patch+NVM setup transaction passed": true,
+              "30000 bounded synthetic QMI/BT envelope mutations passed": true,
+              "WCN transport: strict independent peer accepted Linux startup order and refused old order": true,
+              "negative replies with pending early indications never apply them or release grants": true,
+              "test_failed_shutdown_retains_qmi_grants": true,
+              "Ran 42 tests": true,
+              "test_delayed_master (test_hes_touch_dma.": true,
+              "test_stale_rx_reset (test_hes_touch_dma_upstream.": true,
+              "test_cancel_master_stuck (test_hes_touch_dma_upstream.": true,
+              "test_hes_touch_proto: all 26 test groups passed": true,
+              "test_hes_fan_hw_proto: all tests passed (simulation only)": true,
+              "WCN SMMU tables: 148 complete independent tree walks": true,
+              "WCN transport: 39 startup/I/O/clock fault cases": true,
+              "Ran 31 tests": true,
+              "Ran 11 tests": true,
+              "AUDIT RESULT: PASSED": true
+            }
+          }
+        ],
+        "current": []
+      },
+      {
+        "id": 53131286295,
+        "run_number": 101,
+        "run_attempt": 1,
+        "name": "checks",
+        "head_sha": "94fe7ae9566c12df82d7ae1f7c15011afcfd4d52",
+        "status": "completed",
+        "conclusion": "success",
+        "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53131286295",
+        "logs": [
+          {
+            "job_id": 164528143804,
+            "bytes": 65754,
+            "sha256": "90c03a1a17045fff621e04df68e6d6f9dccbe2a0c170c3d48ee910edea58e069",
+            "proof": {
+              "WCN production stack: maximum static frame": true,
+              "Bluetooth patch+NVM setup transaction passed": true,
+              "30000 bounded synthetic QMI/BT envelope mutations passed": true,
+              "WCN transport: strict independent peer accepted Linux startup order and refused old order": true,
+              "negative replies with pending early indications never apply them or release grants": true,
+              "test_failed_shutdown_retains_qmi_grants": true,
+              "Ran 42 tests": true,
+              "test_delayed_master (test_hes_touch_dma.": true,
+              "test_stale_rx_reset (test_hes_touch_dma_upstream.": true,
+              "test_cancel_master_stuck (test_hes_touch_dma_upstream.": true,
+              "test_hes_touch_proto: all 26 test groups passed": true,
+              "test_hes_fan_hw_proto: all tests passed (simulation only)": true,
+              "WCN SMMU tables: 148 complete independent tree walks": true,
+              "WCN transport: 39 startup/I/O/clock fault cases": true,
+              "Ran 31 tests": true,
+              "Ran 11 tests": true,
+              "AUDIT RESULT: PASSED": true
+            }
+          }
+        ],
+        "current": []
+      }
+    ],
+    "hardware_tested": false,
+    "manifest": {
+      "device": "hes-w00",
+      "stage": "4a-a840-kernel",
+      "os_profile": "macos-27.3-26C5035r",
+      "commit": "94fe7ae9566c12df82d7ae1f7c15011afcfd4d52",
+      "kernel_raw_bytes": 148865024,
+      "kernel_raw_sha256": "bd31e301f41d8ef0f36a7b2bfd0dea9aff83498e6c782949c65c1e553ceabc38",
+      "kernel_lzma_bytes": 24555462,
+      "kernel_lzma_sha256": "b81dcf8d66a3a88781835d5efb101daadd1f64715f6bb2241024c78b3c7b74bc"
+    }
+  },
+  "download": {
+    "id": 18398849233,
+    "name": "hes-w00-stage4a-kernel",
+    "size_in_bytes": 24594674,
+    "digest": "sha256:f26788779b8519176629dd7feb6e0f9062fe00d7b801c092c3bf0e28517ba797",
+    "created_at": "2027-01-01T11:39:49Z",
+    "expires_at": "2027-01-08T11:39:46Z",
+    "kernel_commit": "94fe7ae9566c12df82d7ae1f7c15011afcfd4d52"
+  },
+  "kernel_manifest": {
+    "device": "hes-w00",
+    "stage": "4a-a840-kernel",
+    "os_profile": "macos-27.3-26C5035r",
+    "commit": "94fe7ae9566c12df82d7ae1f7c15011afcfd4d52",
+    "kernel_raw_bytes": 148865024,
+    "kernel_raw_sha256": "bd31e301f41d8ef0f36a7b2bfd0dea9aff83498e6c782949c65c1e553ceabc38",
+    "kernel_lzma_bytes": 24555462,
+    "kernel_lzma_sha256": "b81dcf8d66a3a88781835d5efb101daadd1f64715f6bb2241024c78b3c7b74bc"
+  },
+  "linked_symbols": {
+    "kernel_raw_sha256": "bd31e301f41d8ef0f36a7b2bfd0dea9aff83498e6c782949c65c1e553ceabc38",
+    "symbols": {
+      "_armcpu_irq_classify": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "b7143cb58e0b3d7284c052d5832bcba55b434d1becf277f119ec03985b5aae59"
+      },
+      "_armcpu_irq_needs_eoi": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "b7143cb58e0b3d7284c052d5832bcba55b434d1becf277f119ec03985b5aae59"
+      },
+      "_armcpu_lpi_attach": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "e58e6e62f87724375de6685c1396826806d06a01171f1f68baf7709d730bee3d"
+      },
+      "_armcpu_lpi_count": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "5b9aa9d34d0993212bad9fc7c7014e07d43deef8c9508ab584e14c0dd4af6932"
+      },
+      "_armcpu_lpi_route_add": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "27f06b11d8d13606b686c14dd67a99ef7decb692840eb1ea79bf335630bdc403"
+      },
+      "_armcpu_lpi_route_count": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "acf54db7a28a777cdbfd3a944a09630251d8f945e40391ddd871d65b0eb9908d"
+      },
+      "_armcpu_lpi_route_dispatch": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "125644749db959933dc1fff32de52dc1b75da625e8592eb789f1071b369da399"
+      },
+      "_armcpu_lpi_route_used": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "5102fc595ecfb9c983620a7aa821c3e1bb67800d192fe0821da40edb6384d885"
+      },
+      "_hes_touch_dma_format": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "1e5d3e08cb42541de3d93e9883eb071b498fe571a0ec5c00fe4b06e6303a89c9"
+      },
+      "_hes_touch_dma_halted": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "68cf5d23f16bd6607dbc3df13a1d55011d05b2ac760788398341ae84f974e67b"
+      },
+      "_hes_touch_dma_read": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "fa84c4de1fc80e2e965c0292e12873bf2c967431b772de8c9618caa45231fd94"
+      },
+      "_hes_touch_dma_start": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "64257e6a70ea1217fdba3f6925478ca709cde7650603f4f90cd8981edf2b17c6"
+      },
+      "_hes_touch_dma_stop": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "55b74d0cd570c7afd4384bd1fc15e320c77cd939e9faca6d0dafa9c531ded5d3"
+      },
+      "_hes_touch_dma_write": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "ea203d78e39d96cf5745d53de8f6db46f4a460faf056a755e2ad0fbebe990264"
+      },
+      "_hes_wcn_bt_rx_init": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "8878382fcc3ad0ee171dfbe1d58666e0696dd4b8f887dc198f3bbe4960c4b240"
+      },
+      "_hes_wcn_bt_setup_init": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "14a9a62131ecdc307f5294d4622e3e8f45cc33953d9e20686277bb58d8dfdbe3"
+      },
+      "_hes_wcn_bt_setup_run": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "35591abc1390e93f1a5b8df44bfa57304030621750044e6b60d471105bea27c6"
+      },
+      "_hes_wcn_bt_uart_event_stream": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "2a2eed2a774fdfe58f31005425d10b9a486ea750b4f6c58a66158b4c3ac4281a"
+      },
+      "_hes_wcn_fw_event": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "1c78f5e58c214392b17765288c2adb5d9817016a7283f51421256cff5c371dc5"
+      },
+      "_hes_wcn_qmi_fresh": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "ad9fb372676a4af6b242673ddc60fc16ed695d11669345e7b9f29fe1f52cf1fc"
+      },
+      "_hes_wcn_qmi_indication": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "38ceea770bd2e69f4efc29301fdf88087accfdd4ca520c5985cd604c5a5c4a57"
+      },
+      "_hes_wcn_qmi_retire_memory": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "aed8df2d76ac1f5aae18f0086f4d729ee283b21edf7ad839b611de51b73fbfde"
+      },
+      "_hes_wcn_qrtr_decode": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "9f2563be66f5082e186e229ae8d903ffc0419ea18b45592a1f5b124123332347"
+      },
+      "_hes_wcn_qrtr_encode": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "0eaf5c046d203b221c39552a52892c502fe910bb8a8fd23fe0645dc92a6f3aff"
+      },
+      "_hes_wcn_smmu_table_bytes": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "ec3bb0931ecda679a89fd615db96a6d941a86594cf6121f368bbe5948360cb5f"
+      },
+      "_hes_wcn_smmu_tables_build": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "88d0784a12db6a190b84f3259b730386c374e601a360ad7e23c774cc4a165ae3"
+      },
+      "_hes_wcn_transport_exchange": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "0aca4c75f5512b1dd851e55755bb1fa89e3b8c603c539fe65aa7d3dcef006af9"
+      },
+      "_hes_wcn_transport_init": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "1e763b5de4f682e997569a2ded04655fe1ecee36e3b5237df1e40648eb507ed2"
+      },
+      "_hes_wcn_transport_open": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "34e050be2d219198ee466211d3bd09882d08109c99d8fcca5427508c441631c8"
+      },
+      "_hes_wcn_transport_receive": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "316305552b29605c035503c74796c51b1cfe46aec88f6060a36ae2d3d168f0d7"
+      }
+    },
+    "source_commit": "94fe7ae9566c12df82d7ae1f7c15011afcfd4d52"
+  },
+  "local_validation": "WIRELESS_PROTOCOL_VALIDATION_20270101.json",
+  "clang_o2": {
+    "sanitizer": false,
+    "checks": [
+      {
+        "name": "proto",
+        "exit_code": 0,
+        "output": "WCN QRTR: v1/v2 wire fixtures, 256 extension lengths and control ports passed\nHES-W00 WCN7850: SMMU Stage-1 and QUP3 SE5 UART passed\nHES-W00 WCN7850: reservations, staged blobs, Apple80211 and UART dividers passed\nHES-W00 WCN7850: QMI TLV, WLFW and segmented BDF passed\nHES-W00 WCN7850: Bluetooth patch+NVM setup transaction passed\nHES-W00 WCN7850: Bluetooth TLV, EDL and firmware download passed\nHES-W00 WCN7850: PCIe, iATU, MHI, BHI/BHIe, QRTR and H4 passed\n"
+      },
+      {
+        "name": "transport",
+        "exit_code": 0,
+        "output": "WCN transport: strict independent peer accepted Linux startup order and refused old order\nWCN transport: compact, legacy and mixed RX handshakes passed (149 requests each)\nWCN transport: REQUEST_MEM/HOST_CAP, FW_MEM_READY/RESPOND_MEM and FW_READY/M3 interleavings passed\nWCN transport: negative replies with pending early indications never apply them or release grants\nWCN transport: unexpected, duplicate and queue-overflow indications did not advance state\nWCN transport: missing, refusing, partial and misaligned owner grants failed closed and retained\nWCN transport: request/indication timeouts failed closed and retained live DMA grants until retire\nWCN transport: 39 startup/I/O/clock fault cases plus stale and negative QMI passed\nWCN transport: production DMA, EE, START_CH, dual events, HELLO, RESUME_TX, WLFW ordering, asynchronous indications, ownership and wraparound passed\n"
+      },
+      {
+        "name": "tables",
+        "exit_code": 0,
+        "output": "WCN SMMU tables: 148 complete independent tree walks, 16384 size plans, sparse MSI/Device attributes and invalid/overlap/40-bit boundaries passed\n"
+      },
+      {
+        "name": "envelopes",
+        "exit_code": 0,
+        "output": "Combined BT setup envelope accepted=4859; all absent-owner runs rejected\n30000 bounded synthetic QMI/BT envelope mutations passed; QMI accepted=733 BT accepted=9774; no hardware\n"
+      }
+    ],
+    "hardware_tested": false
+  },
+  "hardware_tested": false,
+  "new_efi_built": false,
+  "opencode_latest_model": "opencode-go/deepseek-v4.1-flash#high",
+  "complete_project_goals": "active",
+  "physical_tablet": "On the separately authorized #47 RAM boot, the user first confirmed the macOS desktop and initial touch, then replied 正常 to the requested approximate five-minute touch/two display-cycle check. This is user-reported short-duration evidence only. #40 root cause remains undetermined; #48 has not been booted.",
+  "pretest_return_check": {
+    "checked_local": "2027-01-01T19:35:14+08:00",
+    "user_report": "already_returned_to_magicos",
+    "return_verified_by_adb": true,
+    "touch_fault_root_cause": "undetermined; no fault-time sysctl was captured",
+    "build_47_hardware_tested": false,
+    "build_48_hardware_tested": false,
+    "device_writes": 0,
+    "reboot_requested": false,
+    "fan_activation_requested": false,
+    "adb_exit": 0,
+    "device_count": 1,
+    "states": [
+      "device"
+    ],
+    "model_matches": true,
+    "boot_completed": true,
+    "root_uid_zero": true,
+    "battery": {
+      "AC powered": "false",
+      "USB powered": "true",
+      "status": "2",
+      "level": "98",
+      "temperature": "290"
+    }
+  },
+  "separate_build47_attended_evidence": "DAILY_47_ATTENDED_20270101.json",
+  "separate_build47_summary": {
+    "desktop_verified": true,
+    "touch_verified": true,
+    "long_term_touch_stability": "not_yet_verified; user-reported short-duration touch/display check passed, not long-term evidence",
+    "current_system": "47_macos_desktop_user_confirmed",
+    "five_minute_check_passed": true,
+    "short_duration_check": {
+      "result": "passed_user_reported",
+      "approximate_duration_minutes": 5,
+      "display_off_on_cycles_reported": 2,
+      "touch_normal_throughout_user_reported": true,
+      "duration_and_cycle_count_source": "user response to the requested check; not independently timed or instrumented",
+      "long_term_stability_verified": false,
+      "true_sleep_tested": false
+    },
+    "latest_user_feedback": "正常"
+  },
+  "reference_review": "HONOR_WIN_PAD_REFERENCE_20270101.md"
+}

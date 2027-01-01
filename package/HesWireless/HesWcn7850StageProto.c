@@ -31,6 +31,7 @@ bool
 hes_wcn_stage_blob(enum hes_wcn_blob_kind kind, const uint8_t *data, size_t size)
 {
 	struct hes_wcn_bt_tlv tlv;
+	struct hes_wcn_bt_nvm nvm;
 	if (!data || !size)
 		return false;
 	switch (kind) {
@@ -41,8 +42,11 @@ hes_wcn_stage_blob(enum hes_wcn_blob_kind kind, const uint8_t *data, size_t size
 	case HES_WCN_BDF:
 		return size <= HES_WCN_BDF_MAX;
 	case HES_WCN_BT_PATCH:
-		return size <= HES_WCN_BT_MAX && hes_wcn_bt_tlv_parse(data, size, &tlv) &&
-		       tlv.type == HES_BT_PATCH;
+		return size <= HES_WCN_BT_MAX &&
+		       hes_wcn_bt_patch_parse(data, size, &tlv);
+	case HES_WCN_BT_NVM:
+		return size <= HES_WCN_BT_MAX &&
+		       hes_wcn_bt_nvm_parse(data, size, &nvm);
 	default:
 		return false;
 	}

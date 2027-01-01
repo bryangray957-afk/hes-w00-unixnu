@@ -33,6 +33,48 @@ static void put_le32(uint8_t *p, uint32_t word)
 		p[i] = (uint8_t)(word >> (8U * i));
 }
 
+bool hes_power_gauge_request(uint8_t *dst, size_t size)
+{
+	if (!dst || size < HES_HONOR_GAUGE_REQ_BYTES)
+		return false;
+	put_le32(dst, HES_HONOR_GAUGE_OWNER);
+	put_le32(dst + 4, 1U);
+	put_le32(dst + 8, HES_HONOR_GAUGE_GET);
+	put_le32(dst + 12, HES_HONOR_GAUGE_PROPERTY);
+	put_le32(dst + 16, HES_HONOR_GAUGE_DATA_BYTES);
+	return true;
+}
+
+bool hes_power_gauge_valid(const struct hes_honor_gauge *sample)
+{
+	/* .117's unconfigured gauge reports 4000 mAh, sometimes with a plausible
+	 * remaining value. A real 50% reading is allowed once the pack is valid. */
+	return sample && sample->capacity_hundredths <= 10000U &&
+	       sample->full_mah >= 1000U && sample->full_mah <= 20000U &&
+	       sample->full_mah != 4000U && sample->remaining_mah <= sample->full_mah;
+}
+
+enum hes_honor_gauge_result hes_power_gauge_response(
+    const uint8_t *src, size_t size, struct hes_honor_gauge *out)
+{
+	if (!src || !out || size < 16U || get_le32(src) != HES_HONOR_GAUGE_OWNER ||
+	    get_le32(src + 4) != 1U || get_le32(src + 8) != HES_HONOR_GAUGE_GET ||
+	    get_le32(src + 12) != HES_HONOR_GAUGE_PROPERTY)
+		return HES_HONOR_GAUGE_IGNORE;
+	if (size != HES_HONOR_GAUGE_RESP_BYTES ||
+	    get_le32(src + 528) != HES_HONOR_GAUGE_DATA_BYTES || get_le32(src + 16) != 1U)
+		return HES_HONOR_GAUGE_REJECTED;
+	const struct hes_honor_gauge sample = {
+		.capacity_hundredths = get_le32(src + 20),
+		.full_mah = get_le32(src + 36),
+		.remaining_mah = get_le32(src + 48)
+	};
+	if (!hes_power_gauge_valid(&sample))
+		return HES_HONOR_GAUGE_REJECTED;
+	*out = sample;
+	return HES_HONOR_GAUGE_VALID;
+}
+
 static bool get_opcode(uint32_t opcode)
 {
 	return opcode == HES_BATTMGR_BATTERY_GET || opcode == HES_BATTMGR_USB_GET;
@@ -136,7 +178,8 @@ bool hes_power_read_battery(const struct hes_power_poll *poll,
 	    (format->polarity != HES_POSITIVE_CHARGES && format->polarity != HES_NEGATIVE_CHARGES))
 		return false;
 
-	if (hes_power_is_placeholder_gauge(poll))
+	const bool honor = poll->gauge_valid && hes_power_gauge_valid(&poll->gauge);
+	if (!honor && hes_power_is_placeholder_gauge(poll))
 		return false;
 
 	const int32_t *v = poll->raw;
@@ -144,7 +187,8 @@ bool hes_power_read_battery(const struct hes_power_poll *poll,
 	const int32_t scale = (int32_t)format->units_per_c;
 	const int64_t max_current = INT64_C(30000) * (int64_t)format->units_per_ma;
 	if (v[HES_BAT_PRESENT] != 1 || status < HES_BAT_CHARGING || status > HES_BAT_FULL ||
-	    v[HES_BAT_CAPACITY] < 0 || (uint32_t)v[HES_BAT_CAPACITY] > 100U * format->units_per_percent ||
+	    (!honor && (v[HES_BAT_CAPACITY] < 0 ||
+	     (uint32_t)v[HES_BAT_CAPACITY] > 100U * format->units_per_percent)) ||
 	    v[HES_BAT_VOLTAGE] < 2000000 || v[HES_BAT_VOLTAGE] > 6000000 ||
 	    v[HES_BAT_TEMP] < -50 * scale || v[HES_BAT_TEMP] > 120 * scale ||
 	    (int64_t)v[HES_BAT_CURRENT] < -max_current || (int64_t)v[HES_BAT_CURRENT] > max_current)
@@ -160,7 +204,8 @@ bool hes_power_read_battery(const struct hes_power_poll *poll,
 
 	*out = (struct hes_battery){
 		.status = (enum hes_battery_status)status,
-		.percent = (uint32_t)v[HES_BAT_CAPACITY] / format->units_per_percent,
+		.percent = honor ? poll->gauge.capacity_hundredths / 100U :
+		           (uint32_t)v[HES_BAT_CAPACITY] / format->units_per_percent,
 		.voltage_mv = (uint32_t)v[HES_BAT_VOLTAGE] / 1000U,
 		.net_ma = net_raw / (int32_t)format->units_per_ma,
 		.temp_deci_c = v[HES_BAT_TEMP] / (scale / 10)

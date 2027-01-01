@@ -130,6 +130,17 @@ jobs:
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_apps_smmu.py' -v
 
+      - name: verify shared Apps RSC request lifetime and runtime
+        working-directory: device
+        run: |
+          set -euo pipefail
+          gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -fno-omit-frame-pointer -Wframe-larger-than=2048 -Ipackage/HesTouch \
+            tests/test_hes_apps_rsc.c package/HesTouch/HesAppsRscProto.c \
+            package/HesTouch/HesQcomRpmh.c -o /tmp/hes-apps-rsc
+          /tmp/hes-apps-rsc
+          python3 -m unittest discover -s tests -p 'test_hes_apps_rsc_runtime.py' -v
+
       - name: verify owned Honor Wi-Fi memory and immutable translation tables
         working-directory: device
         run: |

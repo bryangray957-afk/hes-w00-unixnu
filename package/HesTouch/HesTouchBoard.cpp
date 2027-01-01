@@ -31,6 +31,7 @@
 #include <sys/errno.h>
 
 #include "HesQcomRpmh.h"
+#include "HesAppsRscProto.h"
 #include "HesTouchProto.h"
 #include "HesTouchTrack.h"
 
@@ -83,9 +84,6 @@ constexpr uint32_t kIntrEnable   = 1U;
 constexpr uint32_t kSummaryIntid = 240U;
 
 /* ---- RPMh ---- */
-constexpr uint32_t kTcsBlock     = 0xD00U;
-constexpr uint32_t kTcsIrqEnable = 0x0U;
-constexpr uint32_t kTcsIdle      = 1U;     /* status bit 0: the TCS is free */
 constexpr size_t   kCmdDbBytes   = 0x20000U;
 
 /* ---- Timing ---- */
@@ -112,7 +110,7 @@ struct ParkedBank {
 
 enum class Read { New, Same, Bad, Bus };
 
-Window gVote, gHalt, gRcg, gSe, gWrapper, gRsc, gCmdDb, gPads, gReset, gIrqPin;
+Window gVote, gHalt, gRcg, gSe, gWrapper, gCmdDb, gPads, gReset, gIrqPin;
 
 uint32_t gStarted;
 uint32_t gIrqPending; /* also the event the worker sleeps on */
@@ -205,7 +203,6 @@ mapAll()
 	       mapWindow(gRcg, 0x00118000ULL, 0x1000ULL) &&
 	       mapWindow(gSe, 0x00A88000ULL, 0x4000ULL) &&
 	       mapWindow(gWrapper, 0x00AC0000ULL, 0x2000ULL) &&
-	       mapWindow(gRsc, 0x18920000ULL, 0x10000ULL) &&
 	       mapWindow(gCmdDb, 0x81C60000ULL, kCmdDbBytes) &&
 	       mapWindow(gPads, 0x0F128000ULL, 0x4000ULL) &&
 	       mapWindow(gReset, 0x0F10D000ULL, 0x1000ULL) &&
@@ -271,53 +268,18 @@ setReset(bool high)
 	       ((rd(gReset, kPinIo) & 2U) != 0U) == high;
 }
 
-/* One active-only request in TCS0 of DRV2. A TCS that is busy, still set up or
- * has an unhandled completion belongs to somebody else. */
+/* The shared DRV2 owner serializes touch and future WCN power requests. */
 bool
 voteRail(const char *name, uint32_t address, uint32_t millivolts)
 {
-	const struct hes_rsc_layout l = hes_rpmh_rsc_layout(rd(gRsc, 0U));
-	const uint32_t status = rd(gRsc, kTcsBlock + l.status);
-	const uint32_t enabled = rd(gRsc, kTcsBlock + l.cmd_enable);
-	const uint32_t irq = rd(gRsc, kTcsBlock + l.irq_status);
-	if ((status & kTcsIdle) == 0U || enabled != 0U || (irq & 1U) != 0U) {
-		printf("HES TOUCH: %s: TCS0 in use (status=%x cmds=%x irq=%x)\n", name, status, enabled, irq);
-		return false;
-	}
-
 	/* Enable last, so the regulator comes up at its voltage in high-power mode. */
 	const uint32_t addresses[] = { address + HES_RPMH_VRM_VOLTAGE, address + HES_RPMH_VRM_MODE,
 	                               address + HES_RPMH_VRM_ENABLE };
 	const uint32_t values[] = { millivolts, HES_RPMH_VRM_MODE_HPM, 1U };
-	struct hes_rpmh_write writes[HES_RPMH_MAX_WRITES];
-	unsigned n = hes_rpmh_active_request(&l, 0U, addresses, values, 3U, writes, HES_RPMH_MAX_WRITES);
-	if (n == 0U) {
-		return false;
-	}
-	const uint32_t irqEnable = rd(gRsc, kTcsBlock + kTcsIrqEnable);
-	wr(gRsc, kTcsBlock + kTcsIrqEnable, irqEnable | 1U);
-	for (unsigned i = 0U; i < n; ++i) {
-		wr(gRsc, kTcsBlock + writes[i].offset, writes[i].value);
-	}
-	bool done = false;
-	for (unsigned i = 0U; i < 2000U && !done; ++i) {
-		done = (rd(gRsc, kTcsBlock + l.irq_status) & 1U) != 0U;
-		if (!done) {
-			IODelay(1);
-		}
-	}
-	if (done) {
-		n = hes_rpmh_finish(&l, 0U, writes, HES_RPMH_MAX_WRITES);
-		for (unsigned i = 0U; i < n; ++i) {
-			wr(gRsc, kTcsBlock + writes[i].offset, writes[i].value);
-		}
-		wr(gRsc, kTcsBlock + l.wait_for_cmpl, 0U);
-	} else {
-		/* Leave the request alone: the RSC may still be sending it. */
-		printf("HES TOUCH: %s: RPMh request timed out\n", name);
-	}
-	wr(gRsc, kTcsBlock + kTcsIrqEnable, irqEnable);
-	return done;
+	const auto result = hes_apps_rsc_vote(addresses, values, 3U);
+	if (result != HES_APPS_RSC_OK)
+		printf("HES TOUCH: %s: shared RPMh request rc=%u\n", name, unsigned(result));
+	return result == HES_APPS_RSC_OK;
 }
 
 bool

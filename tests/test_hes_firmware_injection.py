@@ -86,4 +86,16 @@ class FirmwareInjection(unittest.TestCase):
         self.assertEqual(self.inject(),len(old))
         self.assertEqual(decode(self.output),{'firmware/'+n:(0o644,b'new '+n.encode()) for n in INJECT.BOARD_FW_NAMES})
 
+    def test_both_original_wifi_pairs_preserve_legacy_and_gpu_entries(self):
+        legacy=[('firmware/amss.bin',0o600,b'synthetic original base firmware'),
+                ('firmware/m3.bin',0o600,b'legacy renamed helper'),
+                ('firmware/gen80200_gmu.bin',0o640,b'existing GPU')]
+        self.source.write_bytes(addon(legacy))
+        added=('amss20.bin','phy_ucode.elf','phy_ucode20.elf','hes_w00_bdwlan.elf')
+        for name in added:(self.fw/name).write_bytes(b'synthetic '+name.encode())
+        self.assertEqual(self.inject(),len(added))
+        expected={n:(m,d) for n,m,d in legacy}
+        expected.update({'firmware/'+n:(0o644,b'synthetic '+n.encode()) for n in added})
+        self.assertEqual(decode(self.output),expected)
+
 if __name__=='__main__':unittest.main()

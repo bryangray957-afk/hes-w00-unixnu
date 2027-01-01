@@ -224,7 +224,7 @@ struct CachedA840Blob {
     uint32_t len;
 };
 
-CachedA840Blob gA840Cache[14] = {
+CachedA840Blob gA840Cache[] = {
     {"firmware/gen80200_gmu.bin", "gen80200_gmu.bin", nullptr, 0},
     {"firmware/gen80200_sqe.fw", "gen80200_sqe.fw", nullptr, 0},
     {"firmware/gen80200_aqe.fw", "gen80200_aqe.fw", nullptr, 0},
@@ -239,6 +239,14 @@ CachedA840Blob gA840Cache[14] = {
     {"firmware/hmtbtfw20.tlv", "hmtbtfw20.tlv", nullptr, 0},
     {"firmware/hmtnv20.bin", "hmtnv20.bin", nullptr, 0},
     {"firmware/usb-qmp.bin", "usb-qmp.bin", nullptr, 0},
+    // Keep original stock names so the radio owner can select a matched
+    // pair after observing hardware revision, before starting MHI.
+    {"firmware/amss20.bin", "amss20.bin", nullptr, 0},
+    {"firmware/phy_ucode.elf", "phy_ucode.elf", nullptr, 0},
+    {"firmware/phy_ucode20.elf", "phy_ucode20.elf", nullptr, 0},
+    {"firmware/hes_w00_bdwlan.elf", "hes_w00_bdwlan.elf", nullptr, 0},
+    {"firmware/hes_regdb.bin", "hes_regdb.bin", nullptr, 0},
+    {"firmware/qdss_trace_config_v1.cfg", "qdss_trace_config_v1.cfg", nullptr, 0},
 };
 uint32_t gA840PrecacheStarted = 0;
 
@@ -278,8 +286,9 @@ extern "C" unsigned baldur_addon_fw_precache_a840(void)
             ++count;
         }
     }
-    IOLog("BALDUR AddonFw: precached %u/14 blobs (gmu=%u sqe=%u aqe=%u zap=%u touch=%u acf=%u vpu=%u amss=%u m3=%u bdf=%u b2=%u bt=%u nvm=%u qmp=%u)\n",
+    IOLog("BALDUR AddonFw: precached %u/%u blobs (gmu=%u sqe=%u aqe=%u zap=%u touch=%u acf=%u vpu=%u amss=%u m3=%u bdf=%u b2=%u bt=%u nvm=%u qmp=%u)\n",
           count,
+          static_cast<unsigned>(sizeof(gA840Cache) / sizeof(gA840Cache[0])),
           gA840Cache[0].len,
           gA840Cache[1].len,
           gA840Cache[2].len,

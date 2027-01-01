@@ -136,6 +136,10 @@ jobs:
             /tmp/$unit
           done
           python3 -m unittest discover -s tests -p 'test_hes_owned_wifi_arena.py' -v
+          gcc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -Ipackage/HesWireless tests/test_hes_honor_wifi_firmware.c \
+            package/HesWireless/HesHonorWifiFirmware.c -o /tmp/hes-honor-wifi-firmware
+          /tmp/hes-honor-wifi-firmware
 
       - name: host-test production battery freshness and cable state
         working-directory: device

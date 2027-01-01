@@ -37,6 +37,12 @@ BOARD_FW_NAMES = (
     "hmtbtfw20.tlv",
     "hmtnv20.bin",
     "usb-qmp.bin",
+    "amss20.bin",
+    "phy_ucode.elf",
+    "phy_ucode20.elf",
+    "hes_w00_bdwlan.elf",
+    "hes_regdb.bin",
+    "qdss_trace_config_v1.cfg",
 )
 
 

@@ -247,6 +247,7 @@ CachedA840Blob gA840Cache[] = {
     {"firmware/hes_w00_bdwlan.elf", "hes_w00_bdwlan.elf", nullptr, 0},
     {"firmware/hes_regdb.bin", "hes_regdb.bin", nullptr, 0},
     {"firmware/qdss_trace_config_v1.cfg", "qdss_trace_config_v1.cfg", nullptr, 0},
+    {"firmware/wifi-qmp.bin", "wifi-qmp.bin", nullptr, 0},
 };
 uint32_t gA840PrecacheStarted = 0;
 

@@ -13,6 +13,7 @@
 #include "HesWcn7850Fw.h"
 #include "HesWcn7850Qmi.h"
 #include "HesWcn7850Stage.h"
+#include "HesHonorWifiLink.h"
 #include "../BaldurMacos27Services/HesAppsSmmu.h"
 
 extern "C" bool hes_display_first_flip_seen(void);
@@ -422,6 +423,7 @@ void start(Job &job, const char *bootArg, const char *tag)
 
 extern "C" void baldur_wifi_start(void)
 {
+	if (hes_honor_wifi_link_start()) return;
 	start(wifiJob, "hes-wifi", "HES WIFI:");
 }
 

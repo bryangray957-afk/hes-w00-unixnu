@@ -173,6 +173,17 @@ jobs:
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_battery_publication.py' -v
 
+      - name: verify Honor Wi-Fi physical link sequence
+        working-directory: device
+        run: |
+          set -euo pipefail
+          flags='-O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer'
+          gcc -std=c11 $flags -Ipackage/HesWireless -c package/HesWireless/HesHonorWifiLinkProto.c -o /tmp/hes-wifi-link.o
+          gcc -std=c11 $flags -Ipackage/HesWireless -c package/HesWireless/HesHonorWifiFirmware.c -o /tmp/hes-wifi-link-fw.o
+          g++ -std=c++17 $flags -Ipackage/HesWireless tests/test_hes_honor_wifi_link.cpp /tmp/hes-wifi-link.o /tmp/hes-wifi-link-fw.o -o /tmp/hes-wifi-link
+          /tmp/hes-wifi-link
+          python3 -m unittest discover -s tests -p 'test_hes_honor_wifi_link_runtime.py' -v
+
       - name: bound optimized production wireless C stack frames
         working-directory: device
         run: |

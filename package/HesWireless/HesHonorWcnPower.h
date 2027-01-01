@@ -21,7 +21,7 @@ struct hes_honor_bt_reset_io {
 };
 /* IO is restricted by its platform adapter to SPMI bus 1, PPID 0x98c. */
 int hes_honor_wcn_bt_set_reset(const struct hes_honor_bt_reset_io *, bool high);
-/* Thread-context platform calls. No startup path invokes these yet. A failed
+/* Thread-context platform calls. The opt-in Honor link owner uses these. A failed
  * hardware sequence remains quarantined; shared votes are never unvoted. */
 int hes_honor_wcn_power_get(unsigned radio); /* 0 WLAN, 1 BT */
 int hes_honor_pcie0_phy_power_get(void);

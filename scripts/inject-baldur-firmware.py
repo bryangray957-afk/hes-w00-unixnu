@@ -43,6 +43,7 @@ BOARD_FW_NAMES = (
     "hes_w00_bdwlan.elf",
     "hes_regdb.bin",
     "qdss_trace_config_v1.cfg",
+    "wifi-qmp.bin",
 )
 
 

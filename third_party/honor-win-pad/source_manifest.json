@@ -66,7 +66,7 @@
     "Accept exact observed low Power mode2 handoff, then program reference mode1/VIN1/pull5/drive2.",
     "Read-only baseline before arming; tach uses INT_RT_STS."
   ],
-  "scope": "Fan and USB3 hardware acceptance complete for the tested paths; WCN supply adapter integrated without startup callers. Wi-Fi/BT bring-up pending.",
+  "scope": "Accepted fan one-shot and tested USB3 paths; WCN supplies and opt-in physical link integrated. Host checks do not establish wireless connectivity. Kernel/hardware regression pending.",
   "derivations": {
     "package/HesWireless/HesHonorWcnPowerProto.c": {
       "adapted_sha256": "12adc4931247828a3d90c54e2831211683684ce3536b53e3148a77a1e12be92f",
@@ -87,6 +87,54 @@
         }
       ],
       "change": "Retain composed rail values and acknowledged mode/voltage/enable order; validate all required resources before writes and use the production shared RSC/SPMI owners."
+    },
+    "package/HesWireless/HesHonorWifiLinkProto.c": {
+      "adapted_sha256": "18b9a537dff326f14ff11743e7d1dcfca60922a2d8638b8d692dcfb35bac2562",
+      "inputs": [
+        {
+          "repository": "xiangyongjun/UniXNU-Honor-Win-Pad",
+          "commit": "8f78c3a0de1e1c803d7ae1dc0eb5a20ac06dc9f0",
+          "path": "hes/daily/build.py",
+          "git_blob_sha256": "47479d801a52f8032e0fbe46443954c6fbf2db5d38f9e9d96a1e560a9235d7af"
+        },
+        {
+          "repository": "UniXNU/UniXNU-iceland",
+          "commit": "ed9dc17c91cfc994d755c8bc76c2de70aed3c20d",
+          "path": "package/wifi/IcelandWifiPower.inc",
+          "git_blob_sha256": "efed3e516327f238b47794813fa783950970e712d29e54291823c0d8358c86a4"
+        },
+        {
+          "repository": "UniXNU/UniXNU-iceland",
+          "commit": "ed9dc17c91cfc994d755c8bc76c2de70aed3c20d",
+          "path": "package/wifi/IcelandWifiPcie.inc",
+          "git_blob_sha256": "30f225e849d05c8a5ee575918d836ea98e92626d90ec8ccd4665aec49539bb2d"
+        }
+      ],
+      "change": "Adapt composed power/PCIe link order to shared supplies, bounded explicit MMIO, checked reset/clock/PHY/config/BAR, revision-selected cached firmware, disabled DMA and exclusive opt-in startup. Private stock PHY data remains local."
+    },
+    "package/HesWireless/HesHonorWifiLink.cpp": {
+      "adapted_sha256": "a114d14ad223be2814aa1884df8a5d30337bd284136a7008bf69b47c1a361db1",
+      "inputs": [
+        {
+          "repository": "xiangyongjun/UniXNU-Honor-Win-Pad",
+          "commit": "8f78c3a0de1e1c803d7ae1dc0eb5a20ac06dc9f0",
+          "path": "hes/daily/build.py",
+          "git_blob_sha256": "47479d801a52f8032e0fbe46443954c6fbf2db5d38f9e9d96a1e560a9235d7af"
+        },
+        {
+          "repository": "UniXNU/UniXNU-iceland",
+          "commit": "ed9dc17c91cfc994d755c8bc76c2de70aed3c20d",
+          "path": "package/wifi/IcelandWifiPower.inc",
+          "git_blob_sha256": "efed3e516327f238b47794813fa783950970e712d29e54291823c0d8358c86a4"
+        },
+        {
+          "repository": "UniXNU/UniXNU-iceland",
+          "commit": "ed9dc17c91cfc994d755c8bc76c2de70aed3c20d",
+          "path": "package/wifi/IcelandWifiPcie.inc",
+          "git_blob_sha256": "30f225e849d05c8a5ee575918d836ea98e92626d90ec8ccd4665aec49539bb2d"
+        }
+      ],
+      "change": "Adapt composed power/PCIe link order to shared supplies, bounded explicit MMIO, checked reset/clock/PHY/config/BAR, revision-selected cached firmware, disabled DMA and exclusive opt-in startup. Private stock PHY data remains local."
     }
   }
 }

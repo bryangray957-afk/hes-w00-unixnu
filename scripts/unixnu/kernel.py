@@ -10,19 +10,32 @@ import tempfile
 from pathlib import Path
 
 from . import components, ipsw, patches
-from .config import load_toml
+from .config import active_page_size, load_toml, parse_config
 from .util import Error, expand, log, run, sha256_file, tool
 
 
 def xnu_env(ctx):
     """CONFIG_XNU_* of the defconfig become XNU_* variables of the legacy kernel build script."""
+    config = ctx.need_config()
     env = {}
-    for key, value in ctx.need_config().items():
+    for key, value in config.items():
         if not key.startswith('XNU_'):
             continue
         if isinstance(value, str):
             value = value.replace('{tree}', str(ctx.tree))
         env[key] = '1' if value is True else '0' if value is False else str(value)
+    page_size = active_page_size(ctx)
+    env.setdefault('XNU_ARM64_16K_PAGES', '1' if page_size == 16384 else '0')
+    if env['XNU_ARM64_16K_PAGES'] == '1':
+        # 16 KiB native pages verify 16 KiB code-signature hashes directly; disable the 4K derived hash
+        # cache by default unless the board's own defconfig (or standalone .config) explicitly overrides it.
+        explicit_override = 'XNU_NATIVE_CS_HASH_CACHE' in config
+        if getattr(ctx, 'config_name', None) and getattr(ctx, 'device', None):
+            selected = Path(ctx.device) / 'configs' / ctx.config_name
+            if selected.is_file():
+                explicit_override = 'XNU_NATIVE_CS_HASH_CACHE' in parse_config(selected.read_text())
+        if not explicit_override:
+            env['XNU_NATIVE_CS_HASH_CACHE'] = '0'
     return env
 
 
@@ -83,16 +96,21 @@ def toolchain_path(path=None):
     return os.pathsep.join(extra + [path if path is not None else os.environ.get('PATH', '')])
 
 
-def linux_env(ctx):
+def linux_env(ctx, env=None):
     """Environment of the kernel step on a Linux host, with the toolchain of scripts/linux/setup-toolchain.py.
 
-    The xcrun shim answers every --sdk query with the fakeroot this build makes. The target is plain arm64 for
-    iOS 17, so the clang wrapper adds only the flag that keeps C++ static destructors in __mod_term_func.
+    The xcrun shim answers every --sdk query with the fakeroot this build makes. The selected architecture and
+    iOS-platform deployment target also apply when the kernel serves macOS userspace.
     CCC_OVERRIDE_OPTIONS (read by the clang driver itself, so also by the archive builders that replay xnu's
     compile records) turns off two warnings that upstream clang has and Apple clang does not; the builders compile
     with -Werror.
     """
-    toolchain = Path(os.environ.get('UNIXNU_TOOLCHAIN', '/opt/unixnu-linux'))
+    env = env if env is not None else os.environ
+    arch, version = env.get('UNIXNU_XNU_ARCH', 'arm64'), env.get('UNIXNU_IOS_VERSION', '17.0')
+    extra_flags = '-mllvm -disable-atexit-based-global-dtor-lowering'
+    if arch == 'arm64e':
+        extra_flags = '-fptrauth-function-pointer-type-discrimination ' + extra_flags
+    toolchain = Path(env.get('UNIXNU_TOOLCHAIN', '/opt/unixnu-linux'))
     clt, xctoolchain = toolchain / 'CommandLineTools/usr', toolchain / 'XcodeDefault.xctoolchain/usr'
     for path in (toolchain / 'llvm/bin/clang', clt / 'bin/ld', clt / 'bin/xnu-host-cc', clt / 'libexec/migcom',
                  xctoolchain / 'bin/iig', Path('/usr/bin/xcrun'), toolchain / 'bin/lzfse'):
@@ -102,10 +120,10 @@ def linux_env(ctx):
     return {'PATH': os.pathsep.join([str(clt / 'bin'), str(toolchain / 'bin'), os.environ.get('PATH', '')]),
             'LC_ALL': 'C', 'CLT_PREFIX': str(clt), 'XCTOOLCHAIN_PREFIX': str(xctoolchain),
             'XNU_TOOLCHAIN_BIN': f'{clt / "bin"} {xctoolchain / "bin"}',
-            'UNIXNU_SDKROOT': str(fakeroot), 'UNIXNU_SDK_VERSION': '17.0',
+            'UNIXNU_SDKROOT': str(fakeroot), 'UNIXNU_SDK_VERSION': version,
             'UNIXNU_PLATFORM_PATH': str(fakeroot / 'Platforms/iPhoneOS.platform'),
-            'CROSS_CLANG': str(toolchain / 'llvm/bin/clang'), 'DARWIN_TRIPLE': 'arm64-apple-ios17.0',
-            'CROSS_EXTRA_FLAGS': '-mllvm -disable-atexit-based-global-dtor-lowering',
+            'CROSS_CLANG': str(toolchain / 'llvm/bin/clang'), 'DARWIN_TRIPLE': f'{arch}-apple-ios{version}',
+            'CROSS_EXTRA_FLAGS': extra_flags,
             'CCC_OVERRIDE_OPTIONS': '# +-Wno-missing-designated-field-initializers +-Wno-unused-but-set-global'}
 
 
@@ -179,12 +197,22 @@ def build_archives(ctx, env):
         else:
             parts = shlex.split(entry)
             label = f'archive-{index:02d}-{Path(parts[0]).stem}'
-        executable = Path(parts[0])
-        if executable.suffix in ('.py', '.sh'):
-            script = executable if executable.is_absolute() else ctx.tree / 'scripts' / executable
+        raw = parts[0]
+        if raw.startswith('device:'):
+            script = ctx.device / raw[len('device:'):]
             if not script.is_file():
                 raise Error(f'{label}: build script missing: {script}')
-            parts = ['python3' if executable.suffix == '.py' else 'bash', str(script), *parts[1:]]
+            if script.suffix in ('.py', '.sh'):
+                parts = ['python3' if script.suffix == '.py' else 'bash', str(script), *parts[1:]]
+            else:
+                parts = [str(script), *parts[1:]]
+        else:
+            executable = Path(raw)
+            if executable.suffix in ('.py', '.sh'):
+                script = executable if executable.is_absolute() else ctx.tree / 'scripts' / executable
+                if not script.is_file():
+                    raise Error(f'{label}: build script missing: {script}')
+                parts = ['python3' if executable.suffix == '.py' else 'bash', str(script), *parts[1:]]
         log(f'kernel: {label}')
         run(parts, cwd=ctx.tree, env=env, log_file=ctx.logs / f'{label}.log')
         components.sync_outputs(ctx, ctx.modules)
@@ -205,7 +233,13 @@ def preflight(ctx):
                  ('tool', 'data_seed_tool', 'audio_tool', 'wifi_tool', 'bluetooth_tool') if runtime.get(name)]
     commands += [shlex.split(command) for command in runtime.get('firmware_tools', [])]
     for parts in commands:
-        command = Path(parts[0])
+        raw = parts[0]
+        if raw.startswith('device:'):
+            source = ctx.device / raw[len('device:'):]
+            if not source.is_file():
+                missing.append(str(source))
+            continue
+        command = Path(raw)
         if command.suffix in ('.py', '.sh'):
             source = command if command.is_absolute() else ctx.tree / (command if command.parts[0] == 'scripts' else Path('scripts') / command)
             if not source.is_file():
@@ -244,23 +278,31 @@ def build(ctx, modules):
     env = dict(os.environ)
     # ar records each member's mtime; without this the archives change on every build and the release reference never hits its cache.
     env['ZERO_AR_DATE'] = '1'
+    env.update(xnu_env(ctx))
+    env.update(version_env(modules, ctx))
     if platform.system() == 'Linux':
         for name in ('git', 'make', 'cmake', 'ninja', 'unifdef'):
             tool(name, 'run sudo scripts/linux/setup-toolchain.py')
-        env.update(linux_env(ctx))
+        env.update(linux_env(ctx, env))
     else:
         for name in ('git', 'make', 'clang', 'cmake', 'ninja', 'unifdef'):
             tool(name, 'brew install ' + name)
         tool('xcodebuild', 'the kernel step builds with the Xcode iphoneos SDK')
-    env.update(xnu_env(ctx))
-    env.update(version_env(modules, ctx))
     if ctx.schema_version == 2:
         env['UNIXNU_PATCH_LIST'] = str(patches.prepare(ctx, modules, env=env))
         generated = ctx.tree / 'build/generated'
         generated.mkdir(parents=True, exist_ok=True)
         env['UNIXNU_GENERATED_DIR'] = str(generated)
     env['JOBS'] = str(ctx.jobs)
-    record = ctx.tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'
+    obj_dir = ctx.tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837'
+    page_stamp = obj_dir / '.page-size-mode'
+    page_mode = env.get('XNU_ARM64_16K_PAGES', '0')
+    if obj_dir.is_dir():
+        previous_mode = page_stamp.read_text().strip() if page_stamp.is_file() else '0'
+        if previous_mode != page_mode:
+            log(f'kernel: page size mode changed ({previous_mode} -> {page_mode}); cleaning {obj_dir}')
+            shutil.rmtree(obj_dir)
+    record = obj_dir / 'osfmk/DEVELOPMENT/startup.o.json'
     framework = ctx.tree / '.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A'
     headers_ready = any((framework / directory / 'kern/clock.h').is_file()
                         for directory in ('Headers', 'PrivateHeaders'))
@@ -274,8 +316,10 @@ def build(ctx, modules):
         try:
             run(['bash', script], cwd=ctx.tree, env=subprocess_env, log_file=ctx.logs / 'kernel-bootstrap.log')
         except Error:
-            if not record.is_file() or not any((framework / directory / 'kern/clock.h').is_file()
-                                              for directory in ('Headers', 'PrivateHeaders')):
+            if not record.is_file() or not (obj_dir / 'link.filelist').is_file() or not any(
+                (framework / directory / 'kern/clock.h').is_file()
+                for directory in ('Headers', 'PrivateHeaders')
+            ):
                 raise
     # Revalidate the selected source and regenerate headers on every archive build.
     # A pre-existing directory can belong to a different OS profile/revision.
@@ -321,13 +365,16 @@ def stage_native(kernel, output, adreno_abi=None):
 def check_prelink_regressions(record, policy):
     """An experimental allow-missing build may improve, but cannot add gaps."""
     slide = int(record['collection_slide'], 16)
+    regressions = []
     for kind in ('missing', 'stubbed'):
         for owner, targets in record[kind].items():
             for target, count in targets.items():
                 original = hex((int(target, 16) - slide) & ((1 << 64) - 1))
                 allowed = policy[kind].get(owner, {}).get(original, 0)
                 if count > allowed:
-                    raise Error(f'prelink regression: {kind} {owner} original {original}, {count} sites (allowed {allowed})')
+                    regressions.append(f'{kind} {owner} original {original}, {count} sites (allowed {allowed})')
+    if regressions:
+        raise Error('prelink regression: ' + '; '.join(regressions))
     branches = {entry['symbol'] for entry in record.get('native_original_branches', [])}
     if set(policy.get('required_original_branches', [])) - branches:
         raise Error('prelink lacks required absolute adapter branch relocations')
@@ -370,7 +417,10 @@ def prelink(ctx, adreno_abi=None):
         command += ['--root', root]
     if spec.get('early_security_init'):
         command += ['--early-security-init', spec['early_security_init']]
-    command += spec.get('extra_args', [])
+    extra_args = list(spec.get('extra_args', []))
+    if not any(arg == '--page-size' or str(arg).startswith('--page-size=') for arg in extra_args):
+        extra_args += ['--page-size', str(active_page_size(ctx))]
+    command += extra_args
     # A failed rebuild must not remove the last candidate or its record.
     with tempfile.TemporaryDirectory(dir=output.parent, prefix='.prelink-') as directory:
         candidate = Path(directory) / output.name
@@ -384,7 +434,14 @@ def prelink(ctx, adreno_abi=None):
             if not candidate.is_file():
                 raise Error('prelink completed without writing a kernel candidate')
             if spec.get('regression_policy'):
-                policy = json.loads((ctx.tree / spec['regression_policy']).read_text())
+                policy_raw = spec['regression_policy']
+                if policy_raw.startswith('device:'):
+                    policy_path = ctx.device / policy_raw[len('device:'):]
+                else:
+                    policy_path = ctx.tree / policy_raw
+                    if not policy_path.is_file() and (ctx.device / policy_raw).is_file():
+                        policy_path = ctx.device / policy_raw
+                policy = json.loads(policy_path.read_text())
                 if policy['kernelcache_sha256'] != sha256_file(cache):
                     raise Error('prelink regression policy names another kernelcache')
                 check_prelink_regressions(json.loads(candidate.with_suffix('.json').read_text()), policy)

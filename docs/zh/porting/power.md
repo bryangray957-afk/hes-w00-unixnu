@@ -22,9 +22,9 @@
 
 | 源码 | 阅读内容 |
 | --- | --- |
-| [AdspProbe.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/516a780473a2ac59c8b438e132bb60204dda9e22/package/AdspProbe.cpp) | 固件加载、SMEM、SMP2P、GLINK、邮箱和资源初始化 |
-| [ShengAdsp.h](https://github.com/UniXNU/UniXNU-sheng/blob/516a780473a2ac59c8b438e132bb60204dda9e22/package/ShengAdsp.h#L15) | `ShengAdspClient`、通道注册和发送队列 |
-| [LegacyDisplayProbe.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/516a780473a2ac59c8b438e132bb60204dda9e22/package/LegacyDisplayProbe.cpp#L493) | DSP 与消费者的初始化顺序 |
+| [AdspProbe.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/AdspProbe.cpp) | 固件加载、SMEM、SMP2P、GLINK、邮箱和资源初始化 |
+| [ShengAdsp.h](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/ShengAdsp.h) | `ShengAdspClient`、通道注册和发送队列 |
+| [LegacyDisplayProbe.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/LegacyDisplayProbe.cpp) | DSP 与消费者的初始化顺序 |
 
 链接的文件提供 Qualcomm GLINK 集成参考。使用该接口时：
 
@@ -47,9 +47,9 @@ Qualcomm AudioReach/GPR 固件按执行顺序参考以下源码：
 
 | 源码 | 用途 |
 | --- | --- |
-| [ShengGpr.h](https://github.com/UniXNU/UniXNU-sheng/blob/552b67499135bae191f415f444d782a6942c252e/package/ShengGpr.h)、[ShengAudioReach.h](https://github.com/UniXNU/UniXNU-sheng/blob/552b67499135bae191f415f444d782a6942c252e/package/ShengAudioReach.h) | 包头、APM 就绪查询、graph 打开与配置、内存映射、PRM 投票和时钟 |
-| [AudioProbe.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/552b67499135bae191f415f444d782a6942c252e/package/AudioProbe.cpp)、[ShengCs35l43.c](https://github.com/UniXNU/UniXNU-sheng/blob/552b67499135bae191f415f444d782a6942c252e/package/ShengCs35l43.c) | 通过 I2C 配置功放、graph 启动、周期缓冲区流程、codec SoundWire 启动、麦克风采集 |
-| [ShengAudioService.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/552b67499135bae191f415f444d782a6942c252e/package/ShengAudioService.cpp)、[ShengAudioPlugIn.c](https://github.com/UniXNU/UniXNU-sheng/blob/552b67499135bae191f415f444d782a6942c252e/hal/ShengAudioPlugIn.c) | 供系统音频服务使用的音频服务及其插件 |
+| [ShengGpr.h](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/ShengGpr.h)、[ShengAudioReach.h](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/ShengAudioReach.h) | 包头、APM 就绪查询、graph 打开与配置、内存映射、PRM 投票和时钟 |
+| [AudioProbe.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/AudioProbe.cpp)、[ShengCs35l43.c](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/ShengCs35l43.c) | 通过 I2C 配置功放、graph 启动、周期缓冲区流程、codec SoundWire 启动、麦克风采集 |
+| [ShengAudioService.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/ShengAudioService.cpp)、[ShengAudioPlugIn.c](https://github.com/UniXNU/UniXNU-sheng/blob/main/hal/ShengAudioPlugIn.c) | 供系统音频服务使用的音频服务及其插件 |
 | [Linux q6apm.h](https://github.com/torvalds/linux/blob/v6.12/sound/soc/qcom/qdsp6/q6apm.h)、[q6apm.c](https://github.com/torvalds/linux/blob/v6.12/sound/soc/qcom/qdsp6/q6apm.c) | 图生命周期、内存映射和读写请求 |
 | [Linux audioreach.c](https://github.com/torvalds/linux/blob/v6.12/sound/soc/qcom/qdsp6/audioreach.c)、[topology.c](https://github.com/torvalds/linux/blob/v6.12/sound/soc/qcom/qdsp6/topology.c) | 模块配置、图连接、媒体格式和端点参数 |
 | [Linux q6apm-dai.c](https://github.com/torvalds/linux/blob/v6.12/sound/soc/qcom/qdsp6/q6apm-dai.c) | `q6apm_dai_prepare`、流事件和周期缓冲区数据流 |
@@ -117,9 +117,9 @@ Linux 提供协议和流生命周期参考。使用选定 XNU 的接口实现其
 
 | 源码 | 用途 |
 | --- | --- |
-| [ShengBattmgr.h](https://github.com/UniXNU/UniXNU-sheng/blob/516a780473a2ac59c8b438e132bb60204dda9e22/package/ShengBattmgr.h#L30)、[ShengBattmgr.c](https://github.com/UniXNU/UniXNU-sheng/blob/516a780473a2ac59c8b438e132bb60204dda9e22/package/ShengBattmgr.c) | 请求/响应格式、刷新状态机和单位转换 |
-| [ShengBattery.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/516a780473a2ac59c8b438e132bb60204dda9e22/package/ShengBattery.cpp#L39) | `IOPMPowerSource` 属性、工作循环、计时器和通知处理 |
-| [BatteryProbe.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/516a780473a2ac59c8b438e132bb60204dda9e22/package/BatteryProbe.cpp#L16) | 类注册与服务启动 |
+| [ShengBattmgr.h](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/ShengBattmgr.h)、[ShengBattmgr.c](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/ShengBattmgr.c) | 请求/响应格式、刷新状态机和单位转换 |
+| [ShengBattery.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/ShengBattery.cpp) | `IOPMPowerSource` 属性、工作循环、计时器和通知处理 |
+| [BatteryProbe.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/BatteryProbe.cpp) | 类注册与服务启动 |
 | [XNU IOPMPowerSource.h](https://github.com/apple-oss-distributions/xnu/blob/xnu-10063.141.1/iokit/IOKit/pwr_mgt/IOPMPowerSource.h) | power-source 属性设置与状态发布 API，使用时匹配选定 XNU 版本 |
 | [Linux qcom_battmgr.c](https://github.com/torvalds/linux/blob/v6.12/drivers/power/supply/qcom_battmgr.c) | Qualcomm 电池管理器协议变体和属性处理 |
 
@@ -196,9 +196,9 @@ python3 ../UniXNU-sheng/scripts/run-sheng-charge-test.py \
 
 ## 5. 实现调频与电源操作 {#power}
 
-阅读 [CpuFreqProbe.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/552b67499135bae191f415f444d782a6942c252e/package/CpuFreqProbe.cpp) 的 EPSS LUT 和 CPU/L3 工作点访问、[QcomRpmh.h](https://github.com/UniXNU/UniXNU-sheng/blob/516a780473a2ac59c8b438e132bb60204dda9e22/package/QcomRpmh.h) 的资源投票，
-以及 [ShengPlatformPower.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/516a780473a2ac59c8b438e132bb60204dda9e22/package/ShengPlatformPower.cpp) 的 OS 平台电源集成。这些实现供对应 Qualcomm 硬件接口参考。
-[GpuPowerProbe.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/552b67499135bae191f415f444d782a6942c252e/package/GpuPowerProbe.cpp) 包含 GPU 调频。
+阅读 [CpuFreqProbe.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/CpuFreqProbe.cpp) 的 EPSS LUT 和 CPU/L3 工作点访问、[QcomRpmh.h](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/QcomRpmh.h) 的资源投票，
+以及 [ShengPlatformPower.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/ShengPlatformPower.cpp) 的 OS 平台电源集成。这些实现供对应 Qualcomm 硬件接口参考。
+[GpuPowerProbe.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/GpuPowerProbe.cpp) 包含 GPU 调频。
 
 1. 将 CPU affinity 映射到性能域。读取目标 LUT、参考时钟和使能状态，按该控制器编码换算频率。
 2. 实现工作点请求和状态回读，按规定顺序执行目标稳压器、互连和温控要求。
@@ -215,6 +215,78 @@ SM8550 上的调频输入：
 - fence 等待：等待者睡眠到 fence 中断为止，最长 1 ms（`gpu-pause-us`），不再轮询。
 
 **结果：** 频率请求和电源转换产生可观察效果，并保持依赖设备正常运行。
+
+### Sheng CPU 频率快照 {#sheng-cpufreq}
+
+包含板级 `CpuFreqSnapshot.h` 接口的内核提供本地用户可读的只读快照：
+
+```sh
+sysctl -n kern.unixnu_cpufreq
+# 每秒读取四次；按 Ctrl-C 停止。
+while :; do sysctl -n kern.unixnu_cpufreq; sleep 0.25; done
+```
+
+`cpufreq=4` 每个 governor 窗口更新缓存，标称间隔为 16 ms。模式 1-3 随板级日志
+轮询更新，`busy_valid=0`。读取时在 governor 锁内复制缓存，解锁后格式化；读取路径
+不访问 MMIO、不投频率、不导出诊断、不做存储 I/O。快照独立于 `diag`、`gpu-trace`
+和 `diag-export`。
+
+| 行或字段 | 含义 |
+| --- | --- |
+| `version=1`、`available`、`sequence` | 文本格式版本、是否已有样本、样本序号。探针初始化前 `available=0`，此时频率和负载字段不可用。 |
+| `sample_ns`、`age_ns`、`interval_ns` | 换算为纳秒的 Mach absolute 采样时间、读取时的样本年龄、governor 负载窗口长度。序号不变而年龄持续增加表示采样停止；`available=1` 时仍须检查年龄。 |
+| `mode`、`busy_valid`、`touch_boost`、`frame_floor` | 配置模式、是否已采负载、当前 governor 触摸 boost 和帧频率下限标志。 |
+| `d0`、`d1`、`d2` | EPSS 调频域：CPU0-2 A510/E；CPU3-6 A715/A710/P；CPU7 X3/P。这是三个频率域；XNU 将这些核归入 E/P 两类调度组。 |
+| `mapped`、`enabled`、`ready` | MMIO 是否映射、采样时硬件是否使能、governor 档位表是否就绪。未使能或未映射域的当前状态和投票无效；模式 1-3 也为 `ready=0`。 |
+| `state_khz` | EPSS domain-state 寄存器换算的 kHz。空闲时可下降；这是硬件状态观测，不是周期计数器测频或性能分数。 |
+| `vote_khz`、`vote_valid` | 最近一次软件频率请求，仅在 `vote_valid=1` 时有效，与 `state_khz` 分开判断。 |
+| `busy_pm`、`cpu_busy_pm` | 窗口内域中最忙 CPU、以及 CPU0-7 的利用率，单位千分比，1000 表示 100%；仅在 `busy_valid=1` 时有效。 |
+| `lut_min_khz`、`lut_max_khz` | 原始非 turbo LUT 上下界，不含配置的 floor/cap；在域首次使能时缓存。 |
+| `min_khz`、`max_khz` | 经过 floor/cap 筛选的 governor 档位表上下界，表建立前为零；不保证硬件能持续运行在最高档。 |
+
+接口需要构建包含板级修改的内核，并启动该内核后才能读取。设备仓库的
+`scripts/check-cpufreq-snapshot-host.py` 使用模拟寄存器验证采样及有界输出；实际
+EPSS 数值、开销和持续频率需要实机验证。调整调度策略前，将 boot 标识、负载、
+序号/年龄、频率和利用率放在同一轮记录中。
+
+### 原始 LUT 缓存与受门禁控制的 turbo {#sheng-cpufreq-boost}
+
+运行配套内核后，按二进制保存 LUT，再从设备源码目录运行解码器：
+
+```sh
+sysctl -b kern.unixnu_cpufreq_lut > sheng-cpufreq-lut.bin
+python3 scripts/decode-cpufreq-lut.py sheng-cpufreq-lut.bin
+```
+
+ABI v2 包含三个频域，每个已采集频域保留全部 40 个原始行、采集/启用
+标志和第一组相邻相同频率的后一个行索引。重复索引只供分析，不会令
+解码器丢弃后续行，也不证明硬件表终止位置。读取仅复制锁保护的缓存，
+不执行实时 MMIO 或调频。source-storage builder 将 CpuFreqSnapshot.h
+纳入输入哈希，ABI 头变化会使对应增量产物失效。
+
+Governor 将末尾单核 turbo 行与普通档位分开。已核验 sheng LUT 的
+域 2 提供 3187200 kHz，普通上限为 2956800 kHz；cpufreq-cap 同样限制
+turbo。触摸 boost 和帧频率下限仅使用普通档位。Turbo 要求
+cpufreq-boost=1、负载至少 900‰、ThermalProbe 就绪、温度有效，且没有
+thermal-over 或 LMh 拒绝；硬件状态低于前次投票的 80% 也会拒绝。
+Boost 期间触发限制会立即回落普通档位。
+
+通用实现初始关闭，配套 sheng macOS 的 BootWatchdogPolicy.c 通过
+内建 cpufreq-boost=1 开启；显式 cpufreq-boost=0 可关闭。
+cpufreq-boost-max-c 默认 85°C，限制在 50..105°C；
+cpufreq-boost-resume-c 默认低七度，并必须低于上限。降至回差阈值
+或以下才解除温度锁存。未显式选择 thermal 时，开启 turbo 会启用
+只读温度采样；显式 thermal=0 会令 turbo 因温控未就绪而被拒绝。
+
+文本快照新增 boost_enabled、boost_khz、boost_active。boost_active
+表示软件投票，不等于持续实测频率。保存的 cf2 / macOS 27.3 日志
+确认投票 3187200 kHz 和保护回退，但对应满载硬件采样仍是
+2956800 kHz；sc2 确认策略启用并识别 turbo 档。这些证据证明请求和
+保护路径，不证明持续运行 3.1872 GHz 或性能收益。
+
+运行设备 scripts/check-cpufreq-snapshot-host.py 检查十种生产快照/
+governor 场景和 ABI v2 解码。实机资格化应同时记录 boot ID、负载、
+软件投票与硬件状态。
 
 ### Sheng 平台睡眠
 
@@ -233,7 +305,7 @@ PSCI CPU_OFF 关闭，启动 CPU 等待开盖、电源键或 `platform-sleep-wak
 ## 6. 构建并验证接口
 
 按[驱动接入步骤](/zh/porting/drivers#build-integration)加入源码、ABI 绑定、初始化调用和归档输入。
-参考 [build-gop-legacy-display.py](https://github.com/UniXNU/UniXNU-sheng/blob/516a780473a2ac59c8b438e132bb60204dda9e22/scripts/build-gop-legacy-display.py#L253) 中 DSP、电池服务和音频探测的编译方式，以及 [LegacyDisplayProbe.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/516a780473a2ac59c8b438e132bb60204dda9e22/package/LegacyDisplayProbe.cpp#L493) 中的调用顺序。
+参考 [build-gop-legacy-display.py](https://github.com/UniXNU/UniXNU-sheng/blob/main/scripts/build-gop-legacy-display.py) 中 DSP、电池服务和音频探测的编译方式，以及 [LegacyDisplayProbe.cpp](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/LegacyDisplayProbe.cpp) 中的调用顺序。
 为目标选择满足平台、传输和 OS 依赖的初始化时机。
 
 选定目标后，从主仓库运行：
@@ -248,3 +320,21 @@ PSCI CPU_OFF 关闭，启动 CPU 等待开盖、电源键或 `platform-sleep-wak
 构建前准备选定 OS 和[本地输入](/zh/reference/configuration#local-build-inputs)，
 使用目标文档中的启用参数。在[适配记录](/zh/porting/records)中保存协议响应、图或服务发布、
 数据流和重启行为，再继续[启动验证](/zh/porting/bring-up)。
+
+### 热快照与内存带宽投票
+
+板级代码通过 IOLock 发布完整热采样，拒绝未知 LMh 状态以及超过
+max(1秒，三个采样周期)的样本。LMh pending 使用 EPSS GT_IRQ_STATUS bit 2 确认。
+
+governor 模式默认启用内存投票，可用 `cpufreq-mem-bcm=0` 关闭。
+负载选择 MC0/SH0 档位，升档立即执行、降档延后。`cpufreq-e-min` 设置
+E域下限，默认768 MHz。文本快照中的L3和mem_bcm是缓存投票状态，并非实测带宽。
+
+BCM以RSC IRQ状态，或控制器idle加各命令完成状态确认完成。有限等待结束后，
+governor仍保留共享apps-SMMU锁，在后续窗口继续检查；确认后才发布保存的目标档位
+与投票值，再按当前负载调整。缺少所有权接口时拒绝投票。硬件永久不完成时会
+继续持锁并阻塞其他共享调用方，恢复机制需另行实机验证，不能以经过时间或启动成功
+推断请求已完成。
+
+在设备树运行 `python3 scripts/check-cpufreq-snapshot-host.py`。回归包含共享
+所有权、未完成/延迟完成和零档释放；主机模拟不能替代实机压力与睡眠唤醒检查。

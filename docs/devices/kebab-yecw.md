@@ -4,668 +4,531 @@
 
 <div v-pre>
 
-OnePlus 8T \(KB2000\). Firmware, menu, payload volume and DarwinBoot are device-verified: the menu renders, the keys work, the hand-off reports EL1, 4 KiB granule support and a successful ExitBootServices, and the entry probe paints its green, blue and magenta bands. The kernel then stops inside PE\_create\_console, before PE\_init\_printf and machine\_startup; stubbing the console out does not move the stop. The PMGR bridge is linked \(XNU\_SHENG\_PMGR\), the panic log region is compiled in \(XNU\_DT\_PANIC\_REGION\) and the panic screen can draw from a retained boot video record filled in machine\_startup. The next diagnostic is the official boot progress hooks, whose ramoops zone matches this board live DTB.
+OnePlus 8T KB2000，XNU 8796.141.3，16 KiB，20H392。已合并原版 IOSurface 和设备仓布局计划，完成主机回放与离线内核构建，尚未做本轮实机验证。
 
-Source record: [porting.toml](https://github.com/yecw/UniXNU-kebab/blob/84631897b0b1805ebbfa56c78cab823705e93e6a/porting.toml), `84631897b0b1805ebbfa56c78cab823705e93e6a`.
+Source record: [porting.toml](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/porting.toml), `3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2`.
 
 This page is generated from the device record.
 
 | Area | Status |
 | --- | --- |
 | [Configuration](#configuration) | `implemented` |
-| [Firmware and boot](#firmware) | `device-verified` |
+| [Firmware and boot](#firmware) | `implemented` |
 | [CPU and interrupts](#cpu) | `implemented` |
 | [Memory and DMA](#memory) | `implemented` |
 | [Storage and root](#storage) | `implemented` |
-| [Display](#display) | `device-verified` |
-| [Input](#input) | `device-verified` |
+| [Display](#display) | `implemented` |
+| [Input](#input) | `implemented` |
 | [GPU](#gpu) | `planned` |
 | [Network](#network) | `planned` |
 | [Audio](#audio) | `planned` |
-| [Power](#power) | `planned` |
-| [Image assembly](#packaging) | `device-verified` |
-| [Diagnostics](#diagnostics) | `device-verified` |
+| [Power](#power) | `implemented` |
+| [Image assembly](#packaging) | `implemented` |
+| [Diagnostics](#diagnostics) | `implemented` |
 
 ## Configuration {#configuration}
 
 `implemented`
 
-Components: `ArmDTPlatform`, `ArmCpu`, `SoftwareAES`, `XnuPrelink`, `DarwinBoot`.
+Components: `XnuPrelink`, `DarwinBoot`.
 
-### Hardware and dependencies
+### Hardware and dependencies {#configuration-inputs}
 
-- UniXNU format 1 device repository \(old-fw branch\)
-- UniXNU-sm8250-common SoC feed pinned in feeds.toml
-- iPad7,1 17.7.11 21H461 donor IPSW
+- SM8250 f5e358f1b691
+- iPhone10,3 d22ap 20H392
+- XNU 1b191cb58250
 
-### Configuration
+### Configuration {#configuration-configuration}
 
-- board.toml schema\_version = 1 \(old-fw branch\)
-- components include ArmDTPlatform, ArmCpu, SoftwareAES, XnuPrelink and DarwinBoot
-- kernel.prelink slide -0x1000000 against kernelcache f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7
-- kernel archives add build-arm-driver.py ArmDTPlatform and ArmCpu
-- kebab\_defconfig selects XNU\_SHENG\_PMGR and XNU\_DT\_PANIC\_REGION
-- kernel patch series adds 10063-kebab-panic-vinfo and 10063-kebab-fb-aperture
-- archives add build-platform-power.py and package/ShengPlatformPower.cpp supplies the original PMGR bridge
+- schema\_version = 2，kebab\_defconfig，device:patches/xnu/series
 
-### Procedure
+### Procedure {#configuration-procedure}
 
-- Clone UniXNU, UniXNU-kebab and UniXNU-sm8250-common as siblings
-- Run ./unixnu fetch and ./unixnu defconfig kebab\_defconfig
-- ./unixnu status --json reports the resolved pins
+- 用配套的 20H392 profile 依次运行 defconfig、status、tree 和 release --check --no-deps。
 
-### Development findings
+### Development findings {#configuration-findings}
 
-- The format 2 builder exports an arm-io child only for device tree nodes that carry a unixnu,adt-name property, so an untagged tree yields an empty arm-io and the kernel has no interrupt controller.
-- The boot image has to use the phone own device tree; the tree shipped with Mu-Silicium lacks cont\_splash\_region@9c000000 and ABL then keeps the panel dark.
-- Two inputs are not in any repository and must be captured per handset: the live device tree from /sys/firmware/fdt and the kernel built on a macOS runner. proprietary-files.txt names both with their hashes and consumers.
-- Every change to a file an area owns has to update that area findings or evidence in the same commit; the catalog workflow fails otherwise and names the path.
-- The device summary is what the generated page shows first, so it has to name the current stage rather than the first blocker found.
-- The README status table names the 2026-11-03 bsd\_init/root-wait state and links docs/bring-up.md.
-- The shared ADT generator gained platform\_node\(\) for nested \[adt.\*\] nodes and reads unixnu,cluster-type \(E or P\) from a cpu node, so kebab's 1+3+4 clusters can be described without a device-side patch.
-- The ADT generator emits a plain phandle property, while IOKit registers and looks up AAPL,phandle. Until the generator maps one to the other, no device tree node is reachable by phandle inside XNU.
+- 8796 清单采用 495 个板级补丁和 5 个兼容补丁。0641、0642 来自同板 8d89f94，保留原版 IOKit Sandbox 检查，不含 0643。
+- 官方布局迁移进行中。dts/kebab.dts 与 local.toml.example 已加入仓库，生产 ADT 仍是 scripts/make-kebab-adt.py。布局文件补齐不是资格化里程碑。
 
-### Completion criteria
+### Completion criteria {#configuration-completion}
 
-- Every source pin resolves and the selected components have records; unixnu status reports the intended overrides.
+- 核对 500 项顺序、内容摘要、版本、构建树和组件依赖。
 
-### Current limits
+### Current limits {#configuration-limits}
 
-- No device-side repository record was published before this file; the entries below are the first complete record.
+- 主线没有随附该 OS profile，配套文件位于 UniXNU-main 的 profiles/os 下。
 
-### Next action
+### Next action {#configuration-next_action}
 
-- Use the full QEMU device build once the Linux toolchain is ready, or fix the raw QEMU fixture boot\_args window; the kernel entry and arm\_init stack are valid, and the remaining fault is in the \_\_BOOTDATA/early-bootstrap path. UFS and IOFindBSDRoot are downstream.
+- 发布时同时标明设备仓和含 20H392 profile 的主仓版本。
 
-### Evidence
+### Evidence {#configuration-evidence}
 
-- `source`: [Format 2 board description with the SM8250 SoC feed and the five components above.](https://github.com/yecw/UniXNU-kebab/blob/84631897b0b1805ebbfa56c78cab823705e93e6a/board.toml)
-- `source`: [Thirteen areas with measured facts; python3 scripts/porting-record.py check --device ../UniXNU-kebab passes.](https://github.com/yecw/UniXNU-kebab/blob/84631897b0b1805ebbfa56c78cab823705e93e6a/porting.toml)
+- `source`: [选用 SM8250、20H392 和独立的 8796 补丁系列。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/board.toml)
+- `source`: [500 项顺序和内容逐一匹配同板 8d89f94 的前 500 项和本轮 16 KiB 构建输入。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/patches/xnu/series)
+- `source`: [记录官方布局差距。生产 ADT 仍由 scripts/make-kebab-adt.py 生成。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/docs/OFFICIAL-LAYOUT-MIGRATION.md)
 
 ## Firmware and boot {#firmware}
 
-`device-verified`
+`implemented`
 
 Components: `DarwinBoot`.
 
-### Hardware and dependencies
+### Hardware and dependencies {#firmware-inputs}
 
-- Mu-Silicium Platforms/OnePlus/kebabPkg
-- Phone's own live device tree as the boot image DTB
-- boot\_a, 96 MiB, header v2 with 4096-byte pages
+- UniXNU/DarwinBoot 28bf7ae，nuwa 8796 参数布局，独立 EFI 使用 Mu\_Basecore cfb93724，整机 FD 使用本地 Mu-Silicium a4c986f9
 
-### Configuration
+### Configuration {#firmware-configuration}
 
-- FD\_BASE 0x9FC00000, FD\_SIZE 0x4600000 \(3 MiB firmware volume plus a raw payload region at 0x00300000\)
-- UFSDxe removed from DXE.inc; SEC disables the APSS watchdog at 0x17C10008
-- ScmDxeLA and SdccDxe are included; TzDxeLA is commented out
-- Framebuffer PCDs 1080x2400x32
-- unixnu bootimg passes the live DTB; ABL refuses images without the splash region node
+- 保留 UniXNU-kebab 的固件配置。下列固件记录来自 P33 参考仓，本次仅验证内核。
 
-### Procedure
+### Procedure {#firmware-procedure}
 
-- Build firmware with ./unixnu build firmware -D ../UniXNU-kebab --uefi &lt;Mu-Silicium&gt;
-- ./unixnu bootimg -D ../UniXNU-kebab --uefi &lt;Mu-Silicium&gt; --fd &lt;SILICIUM\_UEFI.fd&gt; --dtb &lt;live.dtb&gt; --ramdisk none
-- fastboot flash boot\_a &lt;image&gt;; fastboot reboot
+- 运行 unixnu build package、scripts/build-darwinboot.sh 和 unixnu build firmware，解开固件卷，对照 PE、PDB 与内核 DWARF。
 
-### Development findings
+### Development findings {#firmware-findings}
 
-- ABL hands the framebuffer over only when the boot image carries the phone's own device tree; the tree shipped with Mu-Silicium has no cont\_splash\_region@9c000000 and the panel stays black.
-- A payload file inside the firmware volume is impossible: the FFS size field is 24 bits, so the 64 MiB payload is a raw FDF region instead.
-- FrameBufferSerialPortLib handled newline and carriage return but ignored form feed, so DarwinBoot's clear screen did nothing and the left half of every log line was cut off.
-- The payload builder injects the nodes XNU looks up by property \(gic with interrupt-controller master, a one-cell redistributor stride, virtual-timer-intid, a timer node, pram and the panic log size\); without them the kernel stops before PE\_init\_platform returns.
-- KebabBootLog reads the 32 checkpoint bytes at 0xB9000010, prints the set list and clears the flags; CacheMaintenanceLib flushes the clear.
-- The current firmware has SCM and SDCC but no UFS block device: UFSDxe is removed for the vendor assert, TzDxeLA is disabled and SdccDxe does not replace UFS.
-- DarwinBootVideoFromGop passes the GOP frame buffer as a plain physical address; XNU only maps it when bit 0 marks it physical, so DarwinBoot now sets Args-&gt;Video\[0\] \|= 1.
+- FD 仅含一个 DarwinBoot，匹配整机编译的 PE。按 nuwa 使用 608 字节命令行，结构大小 0x2e0，使用官方 32 MiB L2 对齐。
+- P33 的 0236、0610 已随 498 项清单回放。同步 P33 的 GOP 和背光服务，DarwinBoot 主机解析通过，未写入 Preboot 或刷写固件。
 
-### Completion criteria
+### Completion criteria {#firmware-completion}
 
-- Firmware boots from boot\_a, the menu is rendered on the panel, the keys navigate it and the log is readable.
+- 确认匹配的固件、ADT、入口与内核参数，取得同一版实机交接日志。
 
-### Current limits
+### Current limits {#firmware-limits}
 
-- USB is not brought up in the firmware; the only log transport is the panel.
+- DEBUG 固件沿用同板 ENABLE\_SECUREBOOT=0、DEVICE\_MODEL=0。原始 FD 的空白区已在打包时注入 64 MiB FAT。
 
-### Next action
+### Next action {#firmware-next_action}
 
-- Publish a firmware image revision alongside each kernel change.
+- 保持相同加载器、原始清单及信任缓存，核对完整用户态。
 
-### Evidence
+### Evidence {#firmware-evidence}
 
-- `device`: [UniXNU menu on the KB2000 panel listing the payload entry, keys working, full firmware and DarwinBoot log readable.](https://github.com/yecw/UniXNU-kebab/blob/84631897b0b1805ebbfa56c78cab823705e93e6a/docs/bring-up.md)
-  Command: <code>fastboot flash boot_a out/darwin-boot.img; fastboot reboot</code>. Revision: `97f6fea12dae49a1bbc30ccd22c098b82b97dbe4`.
+- `source`: [编译时断言 BootFlags 位于 0x2d0，MemorySizeActual 位于 0x2d8。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/drivers/DarwinBoot/DarwinBootPkg/Driver/BootArgs.h)
+- `source`: [保留历史启动镜像和预链接摘要，用于核对来源。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/docs/CHECKPOINT-16K-t12keys0615-20261205.md)
 
 ## CPU and interrupts {#cpu}
 
 `implemented`
 
-Components: `ArmCpu`.
+### Hardware and dependencies {#cpu-inputs}
 
-### Hardware and dependencies
+- SM8250 GIC 和架构定时器
 
-- Eight cores at MPIDR affinities 0x000 through 0x700
-- PSCI method smc
-- 19.2 MHz timebase
+### Configuration {#cpu-configuration}
 
-### Configuration
+- KEBAB，XNU\_NATIVE\_ARCH\_TIMER=y，XNU\_ARMCPU=n
 
-- cpus node with one cpu per affinity and state running/waiting
-- timebase-frequency 0x124f800
-- arm-io/gic interrupt-controller master, virtual-timer-intid 27
-- PE\_init\_platform hands the console a phystokv\(\) aperture address \(patches/xnu/10063-kebab-fb-aperture.patch\) so initialize\_screen\(\) does not call ml\_io\_map\_unmappable
-- kernel args -v debug=0x14e armcpu-self-ipi=1 armcpu-spi-ipi=1 armcpu-diagnostics=1 sheng-pmgr=2
+### Procedure {#cpu-procedure}
 
-### Procedure
+- 检查 KEBAB 编译记录和内建 CPU 源，核对链接归档。
 
-- Install the kernel entry probe with entry\_probe\_reset\_delay and a symbol to bisect
-- Read the stage bars: blue is kernel entry with the MMU off, magenta is just before the MMU is on
-- A reboot six seconds after the bars proves the probe point was reached
-- Run scripts/patch-xnu-log-probe.py on a private kernel copy, build the payload and read the 32 flags in KebabBootLog
+### Development findings {#cpu-findings}
 
-### Development findings
+- KebabCPU 和 KebabPlatformExpert 已在 XNU 内建，无需再链接 ArmCpu。
 
-- The kernel is entered and enables the MMU once ExitBootServices is allowed to finish; the timed reset after the MMU enable proves it.
-- With PE\_create\_console replaced by a ret, the kernel completes PE\_init\_printf, PE\_init\_cpu, machine\_conf, vm\_mem\_bootstrap, console\_init, sched\_init and kernel\_thread\_create, and reaches the bootstrap thread with its first context switch.
-- \_machine\_startup is four instructions and tail-branches into \_kernel\_bootstrap, so a probe placed after that call can never fire; earlier readings of it measured nothing.
-- \_arm\_init calls PE\_init\_platform twice and kernel\_startup\_initialize\_upto is called once per init stage, so a probe needs entry\_probe\_reset\_occurrence when the call appears more than once.
-- The kernel clears the screen when it creates the console, so a black panel after the stage bars does not mean the kernel died.
-- The kernel removes its identity map in arm\_vm\_init and the physical aperture starts at gPhysBase. The ring is below both window configurations' kernel base, so the stub uses ml\_phys\_write\_byte, which maps the unmanaged page through the uncached CPU copy window instead of phystokv.
-- A call-site stub can save x0-x8 and LR, call ml\_phys\_write\_byte, restore and tail-call the original callee, so arguments and return address are unchanged.
-- The 32 calls between PE\_init\_iokit and the first bsd\_init locks name the gap: the last set byte is the call entered, and the next unset byte is the callee that did not return.
-- The 4 GiB window loads the kernel at physical 0x20007C000 \(base A, measured by a temporary DarwinBoot colour band\). A one-stub BSS write at 0x7B281B0, dc cvac and PSCI reset reboots, but the next reader still sees no prefix, so normal DRAM does not carry the flag across the reset; pram 0x17F00FE0 is the persistent page.
-- The 2026-10-29 checkpoints reach IOLibInit, OSlibkernInit, IOMachPortInitialize, the OSSymbol interners, OSSet::withObjects, interruptAccountingInit and the IOPlatformExpertDevice allocation on the boot CPU.
-- cpus=1, and ret patches on ml\_wait\_max\_cpus, kperf\_init\_early and platform\_stall\_panic\_or\_spin, do not move the PE\_init\_iokit stall.
-- PE\_create\_console\(\) runs before machine\_startup\(\) in \_arm\_init, so a probe at \_machine\_conf or a marker in machine\_startup can never fire; the order is arm\_vm\_init, serial\_init, PE\_create\_console, PE\_init\_printf, cpu\_machine\_idle\_init, the second PE\_init\_platform, machine\_startup.
-- initialize\_screen\(\) treats a frame buffer base as virtual unless bit 0 marks it physical \(kernel\_map is already up\); DarwinBoot now sets Args-&gt;Video\[0\] \|= 1 and the entry probe masks the bit before drawing, because an odd base faults on the first store with the MMU off.
-- With PE\_create\_console\(\) stubbed to return, the kernel still does not reach machine\_startup: the next candidates are the printf path that PE\_init\_printf installs \(dump\_kva\_space is the first heavy caller in DEBUG\) and the second PE\_init\_platform.
+### Completion criteria {#cpu-completion}
 
-### Completion criteria
+- 启动后核对 CPU 枚举、定时器和中断递送。
 
-- Every enabled CPU reaches its entry checkpoint and timer and IPI handling works on each enabled CPU.
+### Current limits {#cpu-limits}
 
-### Current limits
+- 本轮未验证 SMP。
 
-- Only the boot CPU runs; secondary cores are not started and \_machine\_conf does not complete.
-- The kernel stops inside PE\_create\_console before PE\_init\_printf, with or without the physical-bit and aperture changes.
+### Next action {#cpu-next_action}
 
-### Next action
+- 对照历史串口记录核对各 CPU 上线状态。
 
-- Confirm the pram one-stub at 0x17F00FE0 \(out/prammap-boot.img\), then move the 32 checkpoint bytes from the ring to pram and read last/next in KebabBootLog.
-- Stub dump\_kva\_space and add colour-band checkpoints after PE\_init\_printf and around the second PE\_init\_platform instead of panic probes, which park while vinfo is empty.
+### Evidence {#cpu-evidence}
 
-### Evidence
-
-- `device`: [Reboot six seconds after the stage bars with the probe after the MMU enable; no reboot with the probe after \_machine\_conf, so the kernel reached \_machine\_startup and stopped inside it.](https://github.com/yecw/UniXNU-kebab/blob/84631897b0b1805ebbfa56c78cab823705e93e6a/docs/bring-up.md)
-  Command: <code>flash the reset-probe image and observe the panel</code>. Revision: `97f6fea12dae49a1bbc30ccd22c098b82b97dbe4`.
-- `source`: [Resolves 32 call sites, verifies every original bl, places 80-byte stubs in \_\_TEXT\_EXEC padding and checks each branch.](https://github.com/yecw/UniXNU-kebab/blob/84631897b0b1805ebbfa56c78cab823705e93e6a/scripts/patch-xnu-log-probe.py)
+- `source`: [包含 KEBAB 的 GIC 和虚拟定时器接入。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/patches/xnu-8796-kebab/0031-gic-vtimer-kebab.patch)
 
 ## Memory and DMA {#memory}
 
 `implemented`
 
-Components: `ArmDTPlatform`.
+### Hardware and dependencies {#memory-inputs}
 
-### Hardware and dependencies
+- 16 KiB 页和 32 MiB L2 块
 
-- DRAM banks 0x80000000+0x39900000, 0xC0000000+0xC0000000 and 0x200000000+0x200000000
-- DarwinBoot window request of 3 GiB
+### Configuration {#memory-configuration}
 
-### Configuration
+- arch.page\_size = 16384，ARM64\_LINK\_ADDR=0xfffffe0006004000
 
-- dram-base, dram-size and darwinboot-memory-size all 0xC0000000
-- /memory node in dts/kebab.dts restricted to the 0xC0000000 window
-- DarwinBoot skips conventional-memory runs below 0x40000000
+### Procedure {#memory-procedure}
 
-### Procedure
+- 检查 KEBAB 编译宏、Mach-O 段、入口和 DarwinBoot 解析结果。
 
-- Build the payload so the generated ADT carries the window, then boot and read the DarwinBoot log line with the kernel virtual and physical base
+### Development findings {#memory-findings}
 
-### Development findings
+- 保留 0486 和 0489 的页表修正，移除固定 64 MiB 引导参数代填。
 
-- The kernel first-fit allocated at 0x7D000 and faulted during relocation; loading above 0x40000000 moved it to DRAM.
-- A 256 MiB window leaves too little room in arm\_vm\_init's early I/O page-table reservation for the 0x2300000-byte framebuffer region; only after the window became 3 GiB did the kernel reach the MMU enable and \_machine\_startup.
-- The physical aperture starts at gPhysBase and maps upward, so the 0xB9000000 ring has no phystokv mapping. ml\_phys\_write\_data falls back to the uncached CPU copy window for this unmanaged page, which is how the stage-1 stub writes it.
-- The 4 GiB test window put the kernel physical base at 0x20007C000, measured by a temporary DarwinBoot colour band; the 3 GiB build's 0xC007C000 is not the current local base.
-- Normal DRAM does not carry the checkpoint flags across the reset: the 0xB9000010 ring, 0xC0001000/0x200001000 and a real \_\_DATA BSS page all lose the byte after a reboot. The pram page at 0x17F00FE0 is the reset-persistent page; UEFI must map it before it can read the flags.
-- The ADT handed to the kernel is 13980 bytes with 21 nodes, 122 properties and maximum depth two, so a tree that small cannot make a walk loop; a stall inside IODeviceTreeAlloc would be a lock or a fault.
-- SecureDTIsLockedDown\(\) is false because the ADT sits physically after the kernel, so arm\_vm\_prot\_init does not treat it as EXTRADATA; the tree stays mapped through the boot\_args window up to topOfKernelData.
+### Completion criteria {#memory-completion}
 
-### Completion criteria
+- 确认固件交接值有效且早期内存初始化完成。
 
-- All handoff regions are accounted for and each enabled DMA engine uses the documented cache policy.
+### Current limits {#memory-limits}
 
-### Current limits
+- 静态检查不覆盖物理地址与 DMA。
 
-- Only 3 GiB of the 12 GiB is handed to the kernel; no DMA or SMMU work is done yet.
+### Next action {#memory-next_action}
 
-### Next action
+- 核对匹配固件的 TopOfKernelData 和窗口布局。
 
-- Widen the window or describe all three banks once the platform expert completes.
+### Evidence {#memory-evidence}
 
-### Evidence
-
-- `device`: [DarwinBoot reports the kernel at physical 0xC007C000 inside the 3 GiB window, and the kernel reaches the MMU enable.](https://github.com/yecw/UniXNU-kebab/blob/84631897b0b1805ebbfa56c78cab823705e93e6a/docs/bring-up.md)
-  Command: <code>flash the entry-probe image and read the DarwinBoot physical base line</code>. Revision: `97f6fea12dae49a1bbc30ccd22c098b82b97dbe4`.
+- `source`: [KEBAB 设置 \_\_ARM\_16K\_PG\_\_。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/patches/xnu-8796-kebab/0000-kebab-machine-config.patch)
 
 ## Storage and root {#storage}
 
 `implemented`
 
-### Hardware and dependencies
+### Hardware and dependencies {#storage-inputs}
 
-- UFS host controller 0x1D84000
-- root /kebab-ufs ADT node reg &lt;0x01d84000 0x30000&gt;
-- userdata GPT partition on LUN 0
+- 内建 Kebab UFS 和 20H392 IOStorageFamily
 
-### Configuration
+### Configuration {#storage-configuration}
 
-- BSD bdevsw driver bsd/dev/kebab\_ufs.c added through bsd/conf/files; no IOKit IOBlockStorageDevice or VerifiedRoot
-- boot args rd=ufsroot0 ufsroot=userdata rootrw=0
-- read-only unless ufsrw=1
-- polled UFSHCI legacy transfer list, one physically contiguous DMA allocation, 512-byte BSD sectors over 4 KiB device blocks
+- XNU\_NATIVE\_UFS=n，使用 0070 板级驱动。
 
-### Procedure
+### Procedure {#storage-procedure}
 
-- Apply patches/xnu/kebab-ufs-10063.patch and add /kebab-ufs with reg &lt;0x01d84000 0x30000&gt; to the ADT
-- Build payload/firmware and flash boot\_a
-- Read the KEBAB UFS and BSD root colour markers in the framebuffer logger
+- 使用本次编译树的 KebabPrelinkBindings.cpp 和 IOBlockStorageDevice.h 运行 audit-storage-abi.py。
 
-### Development findings
+### Development findings {#storage-findings}
 
-- The BSD UFS driver compiles and links; kebab\_ufs\_rootdev is present in the kernel image and the ADT carries the absolute controller window.
-- GFander's source-level GICv3 path \(HAS\_GIC\_V3, pe\_fiq Group-1 setup, sleh\_irq Group-1 dispatch\) is ported as patches/xnu/10063-kebab-gic-vtimer.patch and builds in CI.
-- The source-GIC hardware images srcgic5/srcgic6 show only cyan/blue/magenta bars and no text; the standalone framebuffer logger maps PE\_state.video and hooks \_kprintf, so this is a console/panic transport gap, not the old binary-stub scratch dependency.
-- On the binary-GIC path, retting platform\_stall\_panic\_or\_spin, mac\_policy\_initmach and PE\_lockdown\_iokit reaches bsd\_init and the late kernel\_bootstrap chain \(band 14\); the no-early control kernel confirms it.
-- Probe stubs placed at call sites inside bsd\_init \(kminit, IOKitBSDInit, loopattach, net\_init\_run, inittodr, IOFindBSDRoot, kebab\_ufs\_rootdev\) stop the new kernel around the GIC bands, while a single probe on the bsd\_init call itself works; the framebuffer text logger is also silent on the new kernel.
-- Source-level band markers \(10063-kebab-bsd-markers.patch, hardcoded GOP base, bands 10-13 at bsd\_init start, kauth\_init, proc\_ro\_alloc and setconf\) are built in CI run 41861722320 to locate the bsd\_init stop without probe stubs.
-- ufsprobe2 was flashed; the IOFindBSDRoot -&gt; kebab\_ufs\_rootdev probe never appeared, so IOFindBSDRoot is not reached yet.
+- 移除 0490 的首块诊断读取。按同板 1335cfd 同步新 Preboot UUID，重编后通过供体 ABI 检查。
+- 三卷补丁 0615 与 0255、0256 配套回放。P3.1 离线副本的存储 ABI 核对通过 10 个绑定和 22 个桥接槽位，设备卷标识尚未核实。
+- 0640 的独立映射副本再次通过 10 个绑定和 22 个槽位检查。GOP 主机测试使用同目录 ADT 编解码器，未读写设备卷。
+- 0641 包含 Preboot GPU overlay，缺少 staging 属性时不执行该写入。本轮仅主机模拟，默认内核和编译对照均通过存储绑定检查。
 
-### Completion criteria
+### Completion criteria {#storage-completion}
 
-- IOFindBSDRoot selects ufsroot0 and the root APFS volume mounts read-only from the userdata partition.
+- 核对 10 个绑定与 22 个桥接槽位，再验证 APFS、SystemOS 和加密 Data 挂载。
 
-### Current limits
+### Current limits {#storage-limits}
 
-- No UFS hardware result yet; the UFS host, PHY, clocks and IOMMU state are owned by the firmware and no UART is attached.
+- 20H392 userdata 写入有 121 组成功回执。当前镜像仅含 System 与 Preboot，无旧 Data。
 
-### Next action
+### Next action {#storage-next_action}
 
-- Read the band 10-13 markers from CI run 41861722320 to locate the bsd\_init stop; then route the root path around it and retest rd=ufsroot0.
+- 0256 新增一次失败，APFS slot 1 已占用。工具 3 只读恢复通过，Data 未挂载。只查能保留 Preboot 的匹配参考，禁止重建、覆盖和重放。
 
-### Evidence
+### Evidence {#storage-evidence}
 
-- `source`: [Adds bsd/dev/kebab\_ufs.c, the bsd/conf/files entry and the rd=ufsroot0 hook in IOFindBSDRoot.](https://github.com/yecw/UniXNU-kebab/blob/84631897b0b1805ebbfa56c78cab823705e93e6a/patches/xnu/kebab-ufs-10063.patch)
-- `device`: [Early kernel log appears, but the last line is the btlog vm-tag warning and no bsd\_init/IOFindBSDRoot/KEBAB UFS marker appears.](https://github.com/yecw/UniXNU-kebab/blob/84631897b0b1805ebbfa56c78cab823705e93e6a/docs/bring-up.md)
-  Command: <code>flash the old-fw kernel with GIC/FB/bring-up and rd=ufsroot0</code>. Revision: `fab2f0f31aa13fa3a86579611c5df8b5e93c174a`.
+- `source`: [重放三个版本的卷查找实现，正式 Data 查询一致。30 份同板日志均在 disk1s2 匹配 Data，本机工具 3 在该位置匹配 Preboot。0459 补充主机测试通过两组基线并拒绝 18 个错误变体，严格编译仍失败。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/docs/16K-P32-20261227.md)
+- `source`: [提供供体存储类与编译头文件的 ABI 审计。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/scripts/driver-standardization/audit-storage-abi.py)
 
 ## Display {#display}
 
-`device-verified`
+`implemented`
 
-Components: `ArmDTPlatform`.
+### Hardware and dependencies {#display-inputs}
 
-### Hardware and dependencies
+- KB2000 当前 GOP 和 CPU 合成显示链路
 
-- Samsung AMB655X panel oplus20828samsung\_amb655x\_1080\_2400\_cmd
-- Framebuffer base 0x9C000000, 1080x2400, row 4320 bytes, 32 bpp
+### Configuration {#display-configuration}
 
-### Configuration
+- 保留 0377 CPU framebuffer 策略，XNU\_NATIVE\_LEGACY\_DISPLAY=n。
 
-- PcdFrameBufferWidth 1080, PcdFrameBufferHeight 2400, PcdFrameBufferColorDepth 32
-- DarwinEnter paints the hand-off band from the GOP base and flushes it from the data cache
+### Procedure {#display-procedure}
 
-### Procedure
+- 核对 framebuffer、帧提交与实际面板画面。
 
-- Read the DarwinBoot video line, then confirm the panel shows text at the expected coordinates
+### Development findings {#display-findings}
 
-### Development findings
+- GOP 与缩放脚本使用同一个 ADT 编解码器。主机测试拒绝 6 个非法显示描述和 9 个非法缩放或树结构。启动显示 5 组、CPU 缩放核心 31 例、客户端 15 例和面板呈现 21 例通过。CPU 合成与 GPU 加速的验收独立。
+- 0629 和 0631 移除内置 scaler 和 KebabSurface 编译项。0632 只开关原版客户端，0633 从 GOP 读取来源 2 并拒绝来源 3，0634 使用 NLD 垂直同步快照。
+- 16 KiB 内核已链接 GOP 显示库。预链接清单含 IOSurface、IOGPUFamily 和 IOMobileGraphicsFamily，未验收原版表面寿命与后段帧。
+- 回放助手加入 0641 和 0642。kebab GOP 显示入口仍使用原版表面与未发布 AGX 探测路径。
 
-- The stride used while drawing a glyph row must remain \(FB\_WIDTH - FONT\_WIDTH \* FontScale\) \* FB\_BPP; using a full scanline there shears every glyph.
-- The framebuffer is a DSC command-mode panel; the firmware console renders correctly with the inherited GOP.
-- PE\_create\_console blocks in ml\_io\_map\_wcomb while it maps the framebuffer, so the bring-up kernel replaces it with a ret; vcattach and vc\_progress\_initialize block on the same mapping and are patched the same way.
-- initialize\_screen is the next call after PE\_init\_iokit in kernel\_bootstrap\_thread; it reaches the same framebuffer mapping that blocks PE\_create\_console, so it is the next checkpoint.
-- initialize\_screen\(\) maps a physical v\_baseAddr with ml\_io\_map\_unmappable\(\); that call is where the console stops on this board. Marking the address physical \(bit 0\) or handing it phystokv\(\) of the aperture does not move the stop, so the block is inside console creation rather than the address form.
-- The XNU video console convention is "virtual address unless b0 set", so DarwinBoot must mark the GOP frame buffer physical in Args-&gt;Video\[0\].
+### Completion criteria {#display-completion}
 
-### Completion criteria
+- 面板持续更新，触摸反馈与熄屏唤醒可见。
 
-- The kernel presents the boot logo and later the SpringBoard frame through the controller or GOP.
+### Current limits {#display-limits}
 
-### Current limits
+- 没有本轮画面或刷新率测量。原版 IOSurface 收口仍缺实机 create/lookup/map 与后段帧证据。
 
-- Only the firmware text console is verified; the kernel has no display driver, so kernel output is limited to the entry probe bands.
+### Next action {#display-next_action}
 
-### Next action
+- 经设备测试授权后，仅 boot\_b 核对原版 IOCoreSurfaceRoot、表面寿命和后段帧。
 
-- Add a kernel-side framebuffer console or the native display driver once \_machine\_conf completes.
+### Evidence {#display-evidence}
 
-### Evidence
-
-- `device`: [Menu, firmware log and DarwinBoot log render at 1080x2400 with correct geometry.](https://github.com/yecw/UniXNU-kebab/blob/84631897b0b1805ebbfa56c78cab823705e93e6a/docs/bring-up.md)
-  Command: <code>boot the firmware and read the panel</code>. Revision: `97f6fea12dae49a1bbc30ccd22c098b82b97dbe4`.
+- `source`: [保留线性 CPU framebuffer 路线。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/patches/xnu-8796-kebab/0377-kebab-configure-original-CA-linear-CPU-framebuffer-policy.patch)
+- `source`: [记录原版 IOSurface 双栈残留、0625 至 0627 源码补丁和未完成的实机核对。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/docs/IOSURFACE-MIGRATION.md)
+- `source`: [停止匹配并注册内置 KebabSurfaceRoot，让原版 IOSurface 继续提供 IOCoreSurfaceRoot。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/patches/xnu-8796-kebab/0625-kebab-orig-iosurface-unpublish-builtin-surface-root.patch)
 
 ## Input {#input}
 
-`device-verified`
+`implemented`
 
-### Hardware and dependencies
+### Hardware and dependencies {#input-inputs}
 
-- Synaptics S3908 touch controller on i2c 0xa94000, address 0x4B, reset GPIO 38, IRQ GPIO 39
-- Power and volume keys
+- S3908、GPIO7、PON、IOHIDFamily
 
-### Configuration
+### Configuration {#input-configuration}
 
-- Volume and power keys drive the UniXNU menu
+- 预链接根包含 IOHIDFamily 与 IOHIDEventDriver。
 
-### Procedure
+### Procedure {#input-procedure}
 
-- Move the selection with the volume keys and confirm with the power key
+- 核对 HID 依赖和 0612 至 0614，后续验证真实按键与触摸事件。
 
-### Development findings
+### Development findings {#input-findings}
 
-- The keys navigate the menu and start the payload, which is enough to drive the bring-up without touch.
+- 17 份维护 ADT 的 GENI 匹配和资源窗口符合编译树，HID 掩码为 3。IOHIDEventDriver 是无可执行代码的组件。全画布和边缘触控主机测试通过。
 
-### Completion criteria
+### Completion criteria {#input-completion}
 
-- Touch reports contacts under the kernel and the menu is usable without the physical keys.
+- 触摸坐标、按键及唤醒在实际界面可观察。
 
-### Current limits
+### Current limits {#input-limits}
 
-- Only the UEFI key path is verified; touch has no driver in firmware or kernel.
+- 只读启动未启用触控电源写入。供电失败会在 GENI 映射前返回，资源拒绝日志不足以判定 ADT 有误。
 
-### Next action
+### Next action {#input-next_action}
 
-- Port the S3908 driver once the kernel reaches the driver-matching stage.
+- 将实际界面反应与 HID 事件逐项对应。
 
-### Evidence
+### Evidence {#input-evidence}
 
-- `device`: [Menu selection and confirmation work with the physical keys.](https://github.com/yecw/UniXNU-kebab/blob/84631897b0b1805ebbfa56c78cab823705e93e6a/docs/bring-up.md)
-  Command: <code>boot the firmware and press volume and power</code>. Revision: `97f6fea12dae49a1bbc30ccd22c098b82b97dbe4`.
+- `source`: [保留 S3908 触摸驱动。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/patches/xnu-8796-kebab/0119-kebab-touch-s3908.patch)
 
 ## GPU {#gpu}
 
 `planned`
 
-### Hardware and dependencies
+### Hardware and dependencies {#gpu-inputs}
 
-- Adreno 650 with GMU firmware from the phone's own Android partitions
+- SM8250 Adreno 650
 
-### Configuration
+### Configuration {#gpu-configuration}
 
-- No GPU driver is built or loaded
+- XNU\_NATIVE\_ADRENO=n，板级历史补丁随 series 保留。
 
-### Procedure
+### Procedure {#gpu-procedure}
 
-- Not started
+- 区分时钟、离屏输出和实际桌面合成证据。
 
-### Development findings
+### Development findings {#gpu-findings}
 
-- No GPU work has been attempted; the bring-up stops before IOKit matching.
+- 同板 0609 客户端契约和 A6xx 中断解码主机测试通过。Adreno650 089f006 的 11 项测试中 10 项通过，队列控制字检查失败。该版本和 d9113c6 仍要求 4 KiB CPU 页。官方 8518725 有混合页测试，未验证 A650 硬件支持。
+- pipa a45eb59 的 9 组 C++ 主机测试和 0609 基础契约通过。其内核仍要求 4 KiB CPU 页，方法 19 和 21 返回不支持。NativeMetal 9a01f21 的补丁可应用，A740 PM4 主机回归通过。
+- P33 0640 构建归档了 35 个 A650 对象。已核对 20H392 两张虚表的布局、5 个入口摘要与 3 个绑定。AGXAccelerator 延迟初始化，未启用发布。插件 a62c1f8 的 iOS 构建通过，610 个导入匹配 20H392，尚未在设备上加载。
+- 0642 主线与 alioth 编译对照均完成预链接。r514 插件 613 个导入匹配，126 项 Rust 测试和 589 项挂载模拟通过。旧 owner 记录拒绝新包。
+- 20H392 QuartzCore 四组参考样本的 7 个独立阶段输入均生成 A650 IR3。隐式 imageblock 有 4 个拒绝，实际桌面着色器参数与像素结果待验。
 
-### Completion criteria
+### Completion criteria {#gpu-completion}
 
-- A Metal or OpenGL ES surface is presented through the available scanout path.
+- 确认 20H392 上实际加速和可见输出。
 
-### Current limits
+### Current limits {#gpu-limits}
 
-- No GPU firmware is collected and no driver component exists.
+- 20H392 的 \_MTLDevice 为 528 字节，a28c12e 的 arm64 前端要求 536。新内核尚无 GPU IRQ、硬件离屏回读或 20H392 Metal 实测。
+- 17 份维护 ADT 均无 0609 要求的四个 GPU 固件属性。原厂 Recovery 未提供可用的 ADB 文件读取通道，未取得手机原件。
 
-### Next action
+### Next action {#gpu-next_action}
 
-- Collect the Adreno firmware after the platform expert completes.
+- 查找保留原版安全检查且适配 kebab GOP 实际启动路径的同板注册实现。现有 16K 内核没有读取 hios-gpu-metal 的入口。
+- 查找同时满足内核参数间隔检查、32 MiB 物理基址对齐、版本 2 内存表和独立低地址 DMA 保留记录的同板 EFI 与测量流程。保留 CPU 显示路径，不回退 EFI。
 
-### Evidence
+### Evidence {#gpu-evidence}
 
-Collect evidence using the next action.
+- `source`: [主机调用同板编码器所得 72 字节策略匹配 0592、0593 和 0606 记录。当前加载器没有在参数页偏移 0x300 和 0x380 写入两项必需记录。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/docs/16K-P32-20261227.md)
+- `source`: [GMU 解析和四项固件的 ADT 内存往返通过。当前 DarwinBoot 的 16 KiB 间隔在原版 KldcCapture 主机复现中返回 4，旧版 4 KiB 间隔和空保留记录返回 1。本地独立 EFI 及 87 份同布局启动镜像中的两种加载器均未匹配 0592。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/docs/16K-P32-20261227.md)
+- `source`: [列出客户端版本、混合页测试、pipa 提交能力及失败项。公开来源的 GMU、SQE 和两份 ZAP 原件均符合编译树的长度与完整摘要。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/docs/16K-P32-20261227.md)
+- `source`: [历史 Soft GPU 记录只覆盖部分初始化步骤。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/docs/16K-BRING-UP-20261203.md)
+- `source`: [记录 0640 的预链接摘要、主机测试与 M4 冲突。未验证真实应用。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/docs/GPU-16K-20261231.md)
+- `source`: [两种预链接内核、r514 导入核对、权限回归与尚未实测的 M4 入口。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/docs/GPU-M4-20H392.md)
 
 ## Network {#network}
 
 `planned`
 
-### Hardware and dependencies
+### Hardware and dependencies {#network-inputs}
 
-- WCN6855 Wi-Fi and Bluetooth combo
+- KB2000 无线硬件及对应固件
 
-### Configuration
+### Configuration {#network-configuration}
 
-- No network driver is built or loaded
+- 当前组件清单未选择无线驱动。
 
-### Procedure
+### Procedure {#network-procedure}
 
-- Not started
+- 核对硬件型号、固件及 20H392 接口。
 
-### Development findings
+### Development findings {#network-findings}
 
-- No network work has been attempted.
+- 现有记录未验收 Wi-Fi 或蜂窝网络。
 
-### Completion criteria
+### Completion criteria {#network-completion}
 
-- Association, DHCP and packet transfer work under the kernel.
+- 实机完成联网和双向数据传输。
 
-### Current limits
+### Current limits {#network-limits}
 
-- Firmware, calibration data and driver are all missing.
+- 本阶段没有网络功能验证。
 
-### Next action
+### Next action {#network-next_action}
 
-- Defer until userspace starts.
+- 确认板级资源和匹配的参考驱动。
 
-### Evidence
+### Evidence {#network-evidence}
 
-Collect evidence using the next action.
+- `source`: [网络功能仍缺完整实机验收。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/README.md)
 
 ## Audio {#audio}
 
 `planned`
 
-### Hardware and dependencies
+### Hardware and dependencies {#audio-inputs}
 
-- WCD9385 codec and the ADSP firmware
+- KB2000 音频硬件和路由
 
-### Configuration
+### Configuration {#audio-configuration}
 
-- No audio driver is built or loaded
+- 当前组件清单未选择音频驱动。
 
-### Procedure
+### Procedure {#audio-procedure}
 
-- Not started
+- 核查板级编解码器和音频路由。
 
-### Development findings
+### Development findings {#audio-findings}
 
-- No audio work has been attempted.
+- 现有记录未验收音频。
 
-### Completion criteria
+### Completion criteria {#audio-completion}
 
-- Playback and capture work through the DSP.
+- 通过实机播放与录音验证。
 
-### Current limits
+### Current limits {#audio-limits}
 
-- DSP firmware and driver are missing.
+- 内核构建不覆盖音频功能。
 
-### Next action
+### Next action {#audio-next_action}
 
-- Defer until userspace starts.
+- 寻找同硬件与供体版本的参考实现。
 
-### Evidence
+### Evidence {#audio-evidence}
 
-Collect evidence using the next action.
+- `source`: [历史记录区分音量键 HID 和音频用户态。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/docs/16K-BRING-UP-20261203.md)
 
 ## Power {#power}
 
-`planned`
+`implemented`
 
-### Hardware and dependencies
+### Hardware and dependencies {#power-inputs}
 
-- PM8150 and PM8150B PMICs
-- APSS watchdog at 0x17C10008
+- PMIC RTC、SPMI、原版 watchdog
 
-### Configuration
+### Configuration {#power-configuration}
 
-- SEC disables the APSS watchdog so a fault leaves the panel readable
+- 保留 0611 和原版 AppleARMWatchdogTimer 预链接根。
 
-### Procedure
+### Procedure {#power-procedure}
 
-- Not started beyond the watchdog disable
+- 对比计时与唤醒记录，审计 watchdog 类名映射和原组件代码摘要。
 
-### Development findings
+### Development findings {#power-findings}
 
-- Without the watchdog disable a fault reboots the phone before the log can be read.
+- 参考映射只修改已核对的 21 字节只读类名。
 
-### Completion criteria
+### Completion criteria {#power-completion}
 
-- Regulators, clocks and battery reporting match the board.
+- 时钟稳定且原监控路径有效。
 
-### Current limits
+### Current limits {#power-limits}
 
-- No PMIC driver; only the watchdog is handled.
+- 未实测休眠或功耗。
 
-### Next action
+### Next action {#power-next_action}
 
-- Defer until the kernel reaches the platform driver stage.
+- 核对固件时间源与唤醒后的 RTC。
 
-### Evidence
+### Evidence {#power-evidence}
 
-Collect evidence using the next action.
+- `source`: [保留现有 RTC 处理。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/patches/xnu-8796-kebab/0611-kebab-rtc-sheng-counter-regress.patch)
 
 ## Image assembly {#packaging}
 
-`device-verified`
+`implemented`
 
-Components: `XnuPrelink`, `DarwinBoot`.
+Components: `XnuPrelink`.
 
-### Hardware and dependencies
+### Hardware and dependencies {#packaging-inputs}
 
-- XNU built from source on a macOS runner against kernelcache f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7
-- iPadOS 17.7.11 21H461 userland image
-- 64 MiB payload FAT image
+- 20H392 kernelcache、KEBAB 原生内核、FairPlay 重定位配置
 
-### Configuration
+### Configuration {#packaging-configuration}
 
-- header\_version 2, pagesize 4096, kernel\_offset 0x8000, tags\_offset 0x100, dtb section from the live device tree
-- payload as a raw FDF region at 0x00300000, published by KebabRamDisk over BlockIo
-- kernel args -v keepsyms=1 kt\_fixed\_zones=120
+- os\_overrides 使用 kits/XnuPrelink/emit\_prelink.py，子模块固定 yecw/XnuPrelink 117891a9171d 和 20H392 重定位配置。
 
-### Procedure
+### Procedure {#packaging-procedure}
 
-- ./unixnu build payload, then run scripts/pack-payload-mbr.py on the FAT image, point the FDF FILE region at the wrapped image, rebuild the firmware and run ./unixnu bootimg
-- ./unixnu bootimg --uefi &lt;Mu-Silicium&gt; --dtb desktop-kebab.dtb --ramdisk none verifies the gzip payload, firmware volume and appended DTB before flashing
+- unixnu build kernel 生成中间文件，再执行已有 watchdog 映射和存储审计。
 
-### Development findings
+### Development findings {#packaging-findings}
 
-- The payload cannot be an FFS file, and RamDiskDxe refused the buffer with EFI\_INVALID\_PARAMETER, so KebabRamDisk publishes the region as a BlockIo device with a device path for PartitionDxe.
-- unixnu bootimg needs the patched mkbootimg call that passes the DTB for header version 2.
-- The payload builder now injects the device tree nodes XNU looks up by property, and scripts/patch-func-ret.py replaces a single kernel function with a ret when one call has to be skipped without a kernel rebuild.
-- The exported firmware patch keeps every edited firmware file, including the two kebab drivers and the BootShim, so the tree can be rebuilt from the patch alone.
-- The bring-up kernel is reproducible: the CI Mach-O with a ret in \_PE\_create\_console, \_vcattach, \_vc\_progress\_initialize and \_PE\_get\_default is sha256 db666dcf2b930fac1ed5da95accf2a4ed5f9e6c780ab7445284bbcbeedcc7d96, and the entry probe refuses to apply unless that base is un-probed.
-- The payload FAT volume has to be wrapped in an MBR disk before it becomes the FDF FILE region: a type 0x0c partition at LBA 2048 plus a 1 MiB pad, written by scripts/pack-payload-mbr.py.
-- The working boot image DTB is desktop-kebab.dtb \(sha256 8ba6ed34b8396102eac4d95769c56317aece50cf95b69cd3d98aa8353b27f293\); the 11 MiB raw live dump carries trailing data past the FDT totalsize and fails the bootimg check.
-- The bring-up kernel grew to six ret patches on 2026-10-30: PE\_create\_console, vcattach, vc\_progress\_initialize, PE\_get\_default, initialize\_screen and kperf\_init\_early \(sha256 9531eef048f30eba31d159194260e19044fec25b9cd605cbbb2c82ca997d1461\).
-- The 2026-10-30 evening bring-up kernel grew to eight ret patches: the six above plus vm\_commpage\_init and vm\_commpage\_text\_init \(sha256 63ac20f91988a04f96396408f1d0b1248784d805a5c2e0eee3632082cbef49f4\), used to bisect past the commpage stall.
-- The 2026-10-31 bring-up kernel is kernel-bsd9: sixteen patches on top of the source build - ret for PE\_create\_console, vcattach, vc\_progress\_initialize, PE\_get\_default, initialize\_screen, kperf\_init\_early, vm\_commpage\_init, vm\_commpage\_text\_init, OSKextLog, OSKextRemoveKextBootstrap, machine\_lockdown, kernel\_list\_tests, kernel\_do\_post and PE\_lockdown\_iokit, mov x0,\#0 over the OSKext::copyKexts call in loadSecurityExtensions, and a nop over the ml\_set\_interrupts\_enabled\(1\) call in kernel\_bootstrap\_thread.
-- The 2026-10-31 evening bring-up kernel is kernel-bsd11: kernel-bsd9 plus a ret for vm\_set\_restrictions and a mov x0,\#0; ret for kernel\_do\_post, whose return value kernel\_bootstrap\_thread checks with cbnz before the Assert path at 0xfffffff007984414.
+- 主线 0ac4483 缺少 --relocation-profile。使用设备提供的组件对同一 P3 原生内核回放，两阶段均逐字节一致。
+- scripts/package.sh 与 package.yml 已加入官方布局位置。干净公开检出仍不能复现可刷镜像，打包脚本失败关闭。
+- ioaccelerator-base-abi-20H392.json 对应本轮预链接的 IOGPUFamily 代码摘要。未封装启动镜像。
 
-### Completion criteria
+### Completion criteria {#packaging-completion}
 
-- The boot image loads, the menu appears and the kernel is entered.
+- 原版代码哈希、预链接和存储 ABI 一致，后续单独验证启动镜像。
 
-### Current limits
+### Current limits {#packaging-limits}
 
-- The payload image must be rebuilt whenever the ADT node injection changes.
+- 已回读 64 MiB FAT 并按同板脚本封装 Android v2 镜像。尚未跑通完整 schema 2 打包命令。
 
-### Next action
+### Next action {#packaging-next_action}
 
-- Fold the ADT node injection into the payload step so the wrapper step disappears.
+- 保持首次维护和正常启动配置分离，先验收新加密 Data。
 
-### Evidence
+### Evidence {#packaging-evidence}
 
-- `device`: [The image boots to the menu, the payload volume mounts and the kernel entry bar appears after the DarwinBoot hand-off.](https://github.com/yecw/UniXNU-kebab/blob/84631897b0b1805ebbfa56c78cab823705e93e6a/docs/bring-up.md)
-  Command: <code>fastboot flash boot_a out/probe-final-boot.img; fastboot reboot</code>. Revision: `97f6fea12dae49a1bbc30ccd22c098b82b97dbe4`.
-- `source`: [MBR wrapper for the payload FAT volume: status 0, type 0x0c partition at LBA 2048, 1 MiB pad.](https://github.com/yecw/UniXNU-kebab/blob/84631897b0b1805ebbfa56c78cab823705e93e6a/scripts/pack-payload-mbr.py)
+- `source`: [提供 20H392 的重定位参数接口。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/scripts/p1-run/prelink-fix/emit_prelink.py)
+- `source`: [官方打包入口失败关闭，公开检出不能产出可刷镜像。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/scripts/package.sh)
 
 ## Diagnostics {#diagnostics}
 
-`device-verified`
+`implemented`
 
-Components: `DarwinBoot`.
+### Hardware and dependencies {#diagnostics-inputs}
 
-### Hardware and dependencies
+- 现有 USB CDC ACM 串口和早期控制台
 
-- Panel as the only output
-- kernel entry probe and timed reset from patch-xnu-entry-probe.py
+### Configuration {#diagnostics-configuration}
 
-### Configuration
+- 保留 0091、0092 和 0165，XNU\_BOOT\_PROGRESS=n。
 
-- DEBUG output routed to the framebuffer console
-- entry\_probe\_reset\_delay with entry\_probe\_reset\_after and entry\_probe\_reset\_in selects the bisect point
-- payload panic probe via scripts/patch-xnu-entry-probe.py --panic-at SYMBOL --panic-text TEXT
-- retained boot video info \_boot\_progress\_panic\_vinfo filled in machine\_startup \(patches/xnu/10063-kebab-panic-vinfo.patch\), which also paints the top eighth red as a checkpoint
+### Procedure {#diagnostics-procedure}
 
-### Procedure
+- 将串口时间线与启动记录和实际画面核对。
 
-- Build the payload with the probe, flash, boot and read the panel
-- A reboot after the delay means the probe point was reached
+### Development findings {#diagnostics-findings}
 
-### Development findings
+- 移除 0485、0487、0488、0490 和 0699。保留同板 0637 至 0640 的零亮度保护和显示属性诊断。
+- 保留同板 0641、0642 的 overlay 和外部模块只读报告入口，未向手机发送命令。
 
-- Stage bars mark kernel entry and the point just before the MMU is on; a timed reset is the only signal available once the kernel runs without a console.
-- A probe registered after the exit-boot-services notifications proved those notifications never returned; skipping them made the hand-off complete.
-- Probes can mislead: an inline-assembly probe hardcoded to an identity mapping crashes after arm\_vm\_init closes that mapping and looks like a kernel hang.
-- A checkpoint ring at 0xB9000000 and a BSS probe were tried. A one-stub BSS write + dc cvac + PSCI reset reboots, but the next reader still reads no prefix, so normal DRAM does not carry the flag across the reset; the 0xB9000010, 0xC0001000 and 0x200001000 probes behaved the same way.
-- pram 0x17F00FE0 is the panic-log page that survives the reset. UEFI leaves it unmapped; a reader that adds it to the GCD and sets it uncached with gDS-&gt;AddMemorySpace and gDS-&gt;SetMemorySpaceAttributes was built, together with a one-stub ml\_phys\_write\_byte\(0x17F00FE0,1\) + reset image \(out/prammap-boot.img\).
-- Do not clear the flag page from the firmware: pram may be read-only to UEFI and the kernel clears its own BSS. The prefix check must accept only the value 1, not any non-zero byte.
-- debug=0x144 enables a branch that calls SecureDTLookupEntry on /chosen/iBoot and stalls before any IOKit code, so debug stays out of kernel\_args.
-- The 2026-10-29 chain uses entry\_probe\_reset\_after and entry\_probe\_reset\_in on \_InitIOKit and IOPlatformExpertDevice::init: the patched bl performs the call, waits six seconds of the 19.2 MHz counter and issues PSCI SYSTEM\_RESET, so one flash answers exactly one question.
-- 2026-10-30 bisection of IODeviceTreeAlloc: the checkpoint after IODeviceTreeAlloc did not fire, the one after the first child MakeReferenceTable fired, getRegistryRoot fired and IORegistryIterator::iterateOver fired, which left the interrupt-mapping loop as the stall.
-- The device tree carried interrupts and interrupt-parent on the gic node. IODTFindInterruptParent resolves the phandle through gIODTPHandles, which AddPHandle fills only from AAPL,phandle; the ADT has none, so the parent was NULL and IODTGetICellCounts\(NULL\) dereferenced it. A CPU exception screen after repeated resets is the bootloader crash dump for that fault.
-- Removing the gic interrupts property from dts/kebab.dts clears IODeviceTreeAlloc, InitIOKit and ConfigureIOKit; the kernel now reaches initialize\_screen in kernel\_bootstrap\_thread.
-- kernel\_bootstrap\_thread calls PE\_init\_iokit, then initialize\_screen, vm\_commpage\_init, mac\_policy\_initmach, OSKextRemoveKextBootstrap, machine\_lockdown, kernel\_do\_post, PE\_lockdown\_iokit, vm\_set\_restrictions and kperf\_init\_early before bsd\_init.
-- 2026-10-30, after the gic fix: the checkpoint after PE\_init\_iokit fired, and the one after ConfigureIOKit fired too, so InitIOKit and ConfigureIOKit both return.
-- kernel\_bootstrap\_thread runs kernel\_startup\_initialize\_upto\(16\) \(THREAD\_CALL\) right after PE\_init\_iokit; that checkpoint fires. The next checkpoints - after initialize\_screen, mac\_policy\_initmach and vm\_commpage\_text\_init - do not, so the stall is in vm\_commpage\_init.
-- vm\_commpage\_init calls commpage\_populate, whose first call is pmap\_create\_commpages; it is the current bisection target.
-- vm\_commpage\_init calls commpage\_populate, whose first call is pmap\_create\_commpages. The checkpoint after pmap\_create\_commpages did not fire, and inside it the one after the second pmap\_enter\_options\_addr did not either, so the commpage pmap creation stops in its first half \(page allocation, pmap\_create\_options, ASID or the first enter\).
-- Replacing vm\_commpage\_init and vm\_commpage\_text\_init with ret lets the boot continue; the next checkpoint after OSKextRemoveKextBootstrap still fails, so the stall moves into mac\_policy\_initmach, vnguard\_policy\_init, dtrace\_early\_init, sdt\_early\_init or OSKextRemoveKextBootstrap.
-- The stall after the commpage is mac\_policy\_initmach: the checkpoints after vnguard\_policy\_init and dtrace\_early\_init never fire and the one after mac\_policy\_initmach does not either.
-- mac\_policy\_initmach calls load\_security\_extensions\_function, which the libsa KLDBootstrap static constructor points at bootstrapLoadSecurityExtensions. That walks com.apple.\* kexts and calls OSKext::loadKextWithIdentifier for every kAppleSecurityExtension kext, so the boot is now inside prelinked kext loading \(AMFI and friends\) before PE\_lockdown\_iokit.
-- Inside KLDBootstrap::loadSecurityExtensions the checkpoint after OSKext::copyKexts already fails, and the one after the first OSKext::loadKextWithIdentifier fails too, so the boot stops in OSKext::copyKexts itself.
-- OSKext::copyKexts takes sKextLock with IORecursiveLockLock and then copies sKextsByID with copyCollection. Nothing else in this path runs, so either the lock is held by another thread \(deadlock\) or the kext registry is not usable at this point.
-- The sKextLock acquisition inside OSKext::copyKexts returns, so the lock is fine and the stall is sKextsByID-&gt;copyCollection\(\).
-- OSKext::initialize creates both sKextLock and sKextsByID and asserts them, and \_\_PRELINK\_INFO lists 38 bundle identifiers, so a valid registry of that size should copy instantly; the copy is most likely faulting on a corrupt entry recorded by readStartupExtensions rather than looping.
-- Correction, 2026-10-31: OSKext::copyKexts has three callers - KLDBootstrap::loadSecurityExtensions, KLDBootstrap::loadKernelExternalComponents \(which runs inside InitIOKit\) and IOCatalogue::resetAndAddDrivers. The 2026-10-30 checkpoint inside copyKexts therefore fired during InitIOKit, not at mac\_policy\_initmach, and patching the whole function broke InitIOKit so every later checkpoint failed.
-- With only the copyKexts call inside loadSecurityExtensions neutralised, the checkpoint after OSKextLog at the top of that function still does not fire, so the stop is at that log call or the jump into the bootstrap segment rather than in the kext registry copy.
-- 2026-10-31 chain with kernel-bsd9: startup step 16, initialize\_screen, vm\_commpage\_init, vm\_commpage\_text\_init, mac\_policy\_initmach, vnguard\_policy\_init, dtrace\_early\_init, sdt\_early\_init, mbuf\_tag\_init all return; machine\_lockdown, kernel\_do\_post and PE\_lockdown\_iokit only return because they are patched out.
-- The stop after that is vm\_set\_restrictions, whose argument is machine\_info.max\_cpus and whose body starts with assert\(num\_cpus &gt; 0\); machine\_conf derives the value from the topology max\_cpu\_id, so a zero there panics before kperf\_init\_early and bsd\_init.
-- Checkpoints at or after ml\_set\_interrupts\_enabled\(1\) never fire unless that call is nop'd, which is why the earlier bisection reported contradictory results: with IRQs unmasked the checkpoint cave cannot complete its wait either.
-- With kernel-bsd11 the checkpoint after kperf\_init\_early fires: the whole kernel\_bootstrap\_thread completes and bsd\_init is entered. The checkpoint after bsd\_init does not fire, so bsd\_init itself now holds the boot.
-- A plain ret on kernel\_do\_post sent the boot to the Assert path at 0xfffffff007984414 because cbnz w0 tested a garbage return value; returning zero fixes it.
-- Inside bsd\_init the boot stops in throttle\_init: the checkpoints after throttle\_init and after its first thread\_call\_allocate never fire, while the earlier bsd\_init calls \(platform\_stall\_panic\_or\_spin, whose stall value is disabled\) do not stall.
-- throttle\_init first calls throttle\_init\_throttle\_window, which reads three kern.io\_throttle\_window\_tier\* defaults through PE\_get\_default. Restoring the real PE\_get\_default and replacing it with a clean mov x0,\#0; ret both leave the stop unchanged, so the PE\_get\_default bring-up patch is not what blocks it; the remaining suspects inside throttle\_init are its PE\_parse\_boot\_argn calls and the lck\_mtx\_init of each throttle lock.
-- throttle\_init stops in thread\_call\_allocate, which does not reach zalloc but kalloc\_type\_impl\_internal, the typed allocator; setup itself is trivial, so the allocation is what blocks.
-- bsd\_init's first printf also never returns: kprintf's disabled-output branch calls os\_log\_with\_args, and printf itself formats through console\_printbuf\_putc, which needs a console that PE\_create\_console and vcattach currently never create. Patching os\_log\_with\_args out is not enough; patching printf out moves the boot to kauth\_init, which then does not return either.
-- The interrupt controller is not part of the kernel image: the symbols are ArmCpu::mapGic, ArmCpu::prepareGic and ArmCpu::enableGic in the prelinked AppleARMCPU kext. Without kext loading and IOKit matching there is no GIC, so the bring-up kernel has to keep IRQs masked, and every wait that needs an interrupt or a timer never returns.
-- The devicetree generator added the arm-io window base to the GIC reg but pe\_arm\_map\_interrupt\_controller already maps soc\_phys + reg, so the GIC and timer landed at 0x2EA00000 instead of 0x17A00000. The injected reg now keeps the window offsets \(0xa00000, 0xa60000\) and the mapping resolves to the real addresses.
-- Restoring the real PE\_lockdown\_iokit \(IOKit matching\) with the printf/os\_log/throttle stubs in place still does not return, so driver matching is the next thing to walk.
-- PE\_lockdown\_iokit is zalloc\_iokit\_lockdown\(\) followed by a tail branch to StartIOKitMatching; StartIOKitMatching calls IOPlatformExpertDevice::startIOServiceMatching, which stops in IOWorkLoop::workLoop, whose first step is OSObject\_typed\_operator\_new - so the stop could never be about drivers: it is kalloc\_type\_impl\_internal.
-- kalloc\_type\_impl\_internal ends in zalloc\_ext with the Z\_NOFAIL flag set, and Z\_NOFAIL retries forever; with one CPU, no interrupt controller and IRQs masked, a zone that cannot reach a page never returns. ArmCpu::start \(drivers/ArmCpu/ArmCpu.cpp\) is what would call prepareGic/mapGic/enableGic, so the GIC, the kext matching and the allocator are one dependency cycle.
-- The panic screen reads vinfo, which only vcattach fills during PE\_create\_console, so an early panic parks instead of drawing; the retained \_boot\_progress\_panic\_vinfo filled from boot\_args gives it a frame buffer before the console exists.
-- A panic probe placed before the console creates a partial clear \(rows from v\_height/8\) and no text, which is how the PE\_create\_console wall was measured.
-- With PE\_create\_console stubbed the three entry bands stay unchanged and no later marker appears, so the stall is not the console alone.
+### Completion criteria {#diagnostics-completion}
 
-### Completion criteria
+- 可区分启动阶段、故障与实际界面状态。
 
-- A failed boot leaves enough on the panel or over a transport to identify the failed stage.
+### Current limits {#diagnostics-limits}
 
-### Current limits
+- 已有实机 USB 日志和 PID 1 栈，仍缺实际画面与日志的对应记录。
 
-- No USB or storage log transport yet; the RAM ring did not survive the reset in the 2026-10-28 test; the pram reader mapping is the current work.
+### Next action {#diagnostics-next_action}
 
-### Next action
+- 保留阶段性检查记录，区分预期的维护结束与意外 panic。
 
-- Break the cycle at the GIC: either build the kernel with the generic gic\_v3\_irq.c driver \(add it to osfmk/arm64/Makefile, it is not in the object list today, and it reads /arm-io/gic whose reg the ADT now encodes correctly\), or get ArmCpu::prepareGic to run before matching. Also confirm why zalloc\_ext cannot reach a page at that point.
-- Port the official boot progress hooks: zzz-boot-progress.patch applies with fuzz except two owner-root hunks and one PMGR hunk, the build guard requires NATIVE\_UFS and OWNER\_ROOT\_AUDIT, and its ramoops zone 0xB0000000 matches this board live DTB.
+### Evidence {#diagnostics-evidence}
 
-### Evidence
-
-- `device`: [Seventeen exit-boot-services notifications, a hung notification phase and a passing hand-off after skipping them; kernel entry, MMU enable and \_machine\_startup all confirmed by bars and timed resets.](https://github.com/yecw/UniXNU-kebab/blob/84631897b0b1805ebbfa56c78cab823705e93e6a/docs/bring-up.md)
-  Command: <code>flash each bisect image and photograph the panel</code>. Revision: `97f6fea12dae49a1bbc30ccd22c098b82b97dbe4`.
+- `source`: [保留 USB 控制台。](https://github.com/yecw/UniXNU-kebab/blob/3aa4401ce7a5c48d317adf5975ec95b2ba1e19a2/patches/xnu-8796-kebab/0092-kebab-usb-console.patch)
 
 </div>

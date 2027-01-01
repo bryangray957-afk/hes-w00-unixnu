@@ -100,6 +100,11 @@ jobs:
             -Ipackage/HesPower tests/test_hes_fan_reference.cpp /tmp/hes-fan-hw.o /tmp/hes-fan-gate.o \
             -o /tmp/test_hes_fan_reference
           /tmp/test_hes_fan_reference
+          g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -fno-pie -no-pie -Ipackage/HesPower tests/test_hes_fan_automatic.cpp \
+            /tmp/hes-fan-hw.o -o /tmp/test_hes_fan_automatic
+          /tmp/test_hes_fan_automatic
+          python3 -m unittest discover -s tests -p 'test_hes_fan_automatic_board.py' -v
 
       - name: verify pinned Honor USB3 policy and bounded MMIO
         # USB policy runs with synthetic input; stock tuning is kept local.

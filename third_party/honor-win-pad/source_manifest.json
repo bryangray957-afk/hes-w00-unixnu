@@ -66,7 +66,7 @@
     "Accept exact observed low Power mode2 handoff, then program reference mode1/VIN1/pull5/drive2.",
     "Read-only baseline before arming; tach uses INT_RT_STS."
   ],
-  "scope": "Accepted fan one-shot and tested USB3 paths; WCN supplies and opt-in physical link integrated. Host checks do not establish wireless connectivity. Kernel/hardware regression pending.",
+  "scope": "Accepted fan one-shot and tested USB3 paths; separate opt-in automatic fan owner, shared SOCCP recovery and Wi-Fi clock diagnostics. Automatic fan hardware and wireless connectivity remain unverified.",
   "derivations": {
     "package/HesWireless/HesHonorWcnPowerProto.c": {
       "adapted_sha256": "12adc4931247828a3d90c54e2831211683684ce3536b53e3148a77a1e12be92f",
@@ -149,6 +149,30 @@
         }
       ],
       "change": "Adapt request-latch timeout/backoff to the single local worker and all scalar/gauge/USB senders; preserve busy buffers, exact payloads and scalar GET epoch deadlines; ACK alone cannot retire a later unnumbered request."
+    },
+    "package/HesPower/HesFanAutomatic.h": {
+      "adapted_sha256": "4b977ebbb0efff04ec37bf6fc8d6a06d8f2e6b2a417ab1d8756891e125d3e712",
+      "inputs": [
+        {
+          "repository": "xiangyongjun/UniXNU-Honor-Win-Pad",
+          "commit": "4b012c0a75a9c35283357d10c84422cf20bbc0b3",
+          "path": "hes/daily/HesFan.h",
+          "sha256": "031129dfc0de669d9b730ce76e65469243c3dc87e49322beedf82420ed4c86fb"
+        }
+      ],
+      "change": "Connect pinned demand/GPIO/PWM with one persistent owner, full thermal/RT tach evidence, serialized expiring gate and one independent shutdown attempt; omit lamp and upstream restart policy."
+    },
+    "package/HesPower/HesPowerBoard.cpp": {
+      "adapted_sha256": "a1f11c6b76af7de403e80ac9fae9742586f931af46a110d34d0bf564d79134a8",
+      "inputs": [
+        {
+          "repository": "xiangyongjun/UniXNU-Honor-Win-Pad",
+          "commit": "4b012c0a75a9c35283357d10c84422cf20bbc0b3",
+          "path": "hes/daily/HesFan.h",
+          "sha256": "031129dfc0de669d9b730ce76e65469243c3dc87e49322beedf82420ed4c86fb"
+        }
+      ],
+      "change": "Connect pinned demand/GPIO/PWM with one persistent owner, full thermal/RT tach evidence, serialized expiring gate and one independent shutdown attempt; omit lamp and upstream restart policy."
     }
   }
 }

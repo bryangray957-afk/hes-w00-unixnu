@@ -17,6 +17,7 @@
 #include "HesFanTrialProto.h"
 #include "HesFanTach.h"
 #include "HesUpstreamFanTrial.h"
+#include "HesFanAutomatic.h"
 #include "HesSpmiHw.h"
 #include "HesSpmiProto.h"
 
@@ -163,6 +164,12 @@ IOLock *fanTrialLock;
 hes_fan_trial_gate fanTrialGate;
 const hes_fan_trial_profile *fanTrialProfile;
 uint32_t fanTrialWatchdogReady, fanTrialArmed, fanTrialDone;
+IOLock *fanAutomaticLock;
+HesFanAutomaticGate fanAutomaticGate;
+HesFanAutomatic fanAutomatic;
+hes_fan_thermal fanAutomaticThermal{};
+bool fanAutomaticCensusOK,fanAutomaticReady;
+uint32_t fanAutomaticWatchdogReady,fanAutomaticWatchdogDone;
 
 struct Window {
 	IOMemoryMap *map;
@@ -360,12 +367,19 @@ void initFanHardware()
 			printf("HES POWER: fan-census passive FG unavailable\n");
 		return;
 	}
-	if (fanLevel == 3U) {
+	if (fanLevel == 3U || fanLevel == 4U) {
 		const hes_fan_hw_identity ids[HES_FAN_HW_BLOCKS] = {
 			{ pwmType, pwmSub, pwmOwner }, { pwmGType, pwmGSub, pwmGOwner },
 			{ fgType, fgSub, fgOwner }, { pwrType, pwrSub, pwrOwner }
 		};
 		fanTrialCensusOK = okPwm && okPwmG && okFg && okPwr && hes_fan_hw_identity_matches(ids);
+		if (fanLevel == 4U) {
+			fanAutomaticCensusOK = fanTrialCensusOK && fanPpr == 2U && fanTestPct == 0U &&
+			    baldur_spmi_write8 && baldur_spmi_write16le;
+			printf("HES POWER: fan automatic census=%s; owner/watchdog preparation pending\n",
+			       fanAutomaticCensusOK ? "matched" : "unmatched");
+			return;
+		}
 		printf("HES POWER: fan one-shot census=%s; automatic policy stays disconnected\n",
 		       fanTrialCensusOK ? "matched" : "unmatched");
 		return;
@@ -483,6 +497,7 @@ void sweep(bool report)
 	const hes_fan_thermal sample = {
 		complete ? HES_FAN_SENSOR_OK : HES_FAN_SENSOR_ERROR, hottest, start
 	};
+	fanAutomaticThermal = sample;
 
 	uint32_t edges = 0U;
 	hes_fan_tach tachSample = {};
@@ -566,6 +581,116 @@ int fanTrialWrite16(void *, hes_fan_hw_block block, uint8_t reg, uint16_t value)
 }
 
 const hes_fan_hw_io fanTrialIo = { nullptr, fanTrialOwner, fanTrialRead, fanTrialWrite, fanTrialWrite16 };
+
+int fanAutomaticOwner(void *,hes_fan_hw_block block,uint32_t *owner)
+{
+	uint32_t bus=0,ppid=0;
+	if(!owner || !hes_fan_hw_endpoint(block,&bus,&ppid))return HES_SPMI_EINVAL;
+	IOLockLock(fanAutomaticLock);
+	const int rc=hes_spmi_channel_info(bus,ppid,nullptr,owner);
+	IOLockUnlock(fanAutomaticLock);return rc;
+}
+int fanAutomaticRead(void *,hes_fan_hw_block block,uint8_t reg,uint8_t *value)
+{
+	uint32_t bus=0,ppid=0;
+	const bool allowed=reg==4 || reg==5 || (reg>=0x40 && reg<=0x47) ||
+	    (reg==0x4a && (block==HES_FAN_HW_POWER_GPIO || block==HES_FAN_HW_PWM_GPIO));
+	if(!allowed || !value || !hes_fan_hw_endpoint(block,&bus,&ppid))return HES_SPMI_EINVAL;
+	IOLockLock(fanAutomaticLock);
+	const int rc=baldur_spmi_read8(bus,ppid,reg,value);
+	IOLockUnlock(fanAutomaticLock);return rc;
+}
+int fanAutomaticWrite(void *,hes_fan_hw_block block,uint8_t reg,uint8_t value)
+{
+	uint32_t bus=0,ppid=0;
+	if(!hes_fan_hw_endpoint(block,&bus,&ppid))return HES_SPMI_EINVAL;
+	IOLockLock(fanAutomaticLock);
+	const int rc=fanAutomaticGate.allow(nowMs(),block,reg,value,1)?
+	    baldur_spmi_write8(bus,ppid,reg,value):HES_SPMI_EACCES;
+	IOLockUnlock(fanAutomaticLock);return rc;
+}
+int fanAutomaticPair(void *,hes_fan_hw_block block,uint8_t reg,uint16_t value)
+{
+	uint32_t bus=0,ppid=0;
+	if(!hes_fan_hw_endpoint(block,&bus,&ppid))return HES_SPMI_EINVAL;
+	IOLockLock(fanAutomaticLock);
+	const int rc=fanAutomaticGate.allow(nowMs(),block,reg,value,2)?
+	    baldur_spmi_write16le(bus,ppid,reg,value):HES_SPMI_EACCES;
+	IOLockUnlock(fanAutomaticLock);return rc;
+}
+const hes_fan_hw_io fanAutomaticIo={nullptr,fanAutomaticOwner,fanAutomaticRead,
+    fanAutomaticWrite,fanAutomaticPair};
+bool fanAutomaticUpdate(void *,uint64_t,uint64_t sampled,unsigned pct,bool opening)
+{
+	IOLockLock(fanAutomaticLock);
+	// Use the transfer-time clock, including time spent in baseline capture.
+	const bool ok=fanAutomaticGate.update(nowMs(),sampled,pct,opening);
+	IOLockUnlock(fanAutomaticLock);return ok;
+}
+void fanAutomaticDisarm(void *,bool terminal)
+{
+	IOLockLock(fanAutomaticLock);fanAutomaticGate.disarm(terminal,nowMs());IOLockUnlock(fanAutomaticLock);
+}
+void fanAutomaticStopped(void *,bool verified)
+{
+	IOLockLock(fanAutomaticLock);fanAutomaticGate.stopped(verified);IOLockUnlock(fanAutomaticLock);
+}
+bool fanAutomaticClosed(void *)
+{
+	IOLockLock(fanAutomaticLock);const bool closed=fanAutomaticGate.closed;
+	IOLockUnlock(fanAutomaticLock);return closed;
+}
+int fanAutomaticMeasure(void *,bool still) { return sampleUpstreamFan(still).rpm; }
+const HesFanAutomaticHooks fanAutomaticHooks={nullptr,fanAutomaticUpdate,fanAutomaticDisarm,
+    fanAutomaticStopped,fanAutomaticClosed,fanAutomaticMeasure};
+
+void fanAutomaticWatchdog(void *,wait_result_t)
+{
+	__atomic_store_n(&fanAutomaticWatchdogReady,1U,__ATOMIC_RELEASE);
+	while(!__atomic_load_n(&fanAutomaticWatchdogDone,__ATOMIC_ACQUIRE)) {
+		IOLockLock(fanAutomaticLock);
+		const uint64_t at=nowMs(),refreshed=fanAutomaticGate.refreshed,sampled=fanAutomaticGate.sampled;
+		const bool expired=fanAutomaticGate.takeBackup(at);
+		IOLockUnlock(fanAutomaticLock);
+		if(expired) {
+			hes_fan_hw_stop_result stop{};
+			const int rc=hes_fan_hw_stop(&fanAutomaticIo,&stop);
+			printf("HES POWER: fan automatic watchdog stop rc=%d verified=0x%x now=%llu heartbeat=%llu sample=%llu\n",
+			       rc,stop.verified,static_cast<unsigned long long>(at),
+			       static_cast<unsigned long long>(refreshed),static_cast<unsigned long long>(sampled));
+			break;
+		}
+		IOSleep(20);
+	}
+	thread_terminate(current_thread());
+}
+void initFanAutomatic()
+{
+	if(!fanAutomaticCensusOK)return;
+	fanAutomaticLock=IOLockAlloc();
+	if(!fanAutomaticLock)return;
+	thread_t guard=THREAD_NULL;
+	if(kernel_thread_start(&fanAutomaticWatchdog,nullptr,&guard)!=KERN_SUCCESS)return;
+	thread_deallocate(guard);
+	const uint64_t began=nowMs();
+	while(!__atomic_load_n(&fanAutomaticWatchdogReady,__ATOMIC_ACQUIRE) && nowMs()-began<1000)
+		IOSleep(10);
+	fanAutomaticReady=__atomic_load_n(&fanAutomaticWatchdogReady,__ATOMIC_ACQUIRE)!=0;
+	if(!fanAutomaticReady)__atomic_store_n(&fanAutomaticWatchdogDone,1U,__ATOMIC_RELEASE);
+	printf("HES POWER: fan automatic owner ready=%u, nominal PPR=2; no startup output writes\n",
+	       fanAutomaticReady?1U:0U);
+}
+void tickFanAutomatic(HesFanAutomaticPort &port,uint64_t now)
+{
+	if(!fanAutomaticReady)return;
+	const unsigned oldDuty=fanAutomatic.duty,oldFault=fanAutomatic.fault,oldStops=fanAutomatic.stops;
+	fanAutomatic.tick(port,now,fanAutomaticThermal,hes_panel_dark_get());
+	if(oldDuty!=fanAutomatic.duty || oldFault!=fanAutomatic.fault || oldStops!=fanAutomatic.stops)
+		printf("HES POWER: fan automatic on=%u target=%u duty=%u rpm=%d fault=%u cause=%u stop=%u verified=0x%x error=%d\n",
+		       fanAutomatic.on?1U:0U,fanAutomatic.target,fanAutomatic.duty,fanAutomatic.rpm,
+		       unsigned(fanAutomatic.fault),unsigned(fanAutomatic.cause),unsigned(fanAutomatic.stopped),
+		       fanAutomatic.verifiedOff,fanAutomatic.stopError);
+}
 
 bool fanTrialDue(uint32_t delay)
 {
@@ -769,11 +894,15 @@ void worker(void *, wait_result_t)
 	if (!mapWindow(tm, first, last - first + HES_TSENS_REGION_SIZE, kIOMapInhibitCache | kIOMapReadOnly))
 		printf("HES POWER: TSENS mapping failed\n");
 	initFanHardware();
+	if(fanLevel==4U)initFanAutomatic();
+	// The adapter caches peripheral subtypes after entryReady(). Keep that
+	// identity for the worker's lifetime, including later PWM adjustments.
+	HesFanAutomaticPort automaticPort(fanAutomaticIo,fanAutomaticHooks);
 	sweep(true);
 	bool soccpMapped = false;
 	bool soccpMapFailed = false;
 	bool initialized = false;
-	const uint64_t sweepMs = fanHw.ready ? 2000ULL : 10000ULL;
+	const uint64_t sweepMs = fanAutomaticReady ? 1000ULL : fanHw.ready ? 2000ULL : 10000ULL;
 	const unsigned reportEvery = fanHw.ready ? 5U : 6U;
 	uint64_t next = nowMs() + sweepMs, retry = 0, expiry = 0;
 	unsigned scans = 1;
@@ -790,6 +919,7 @@ void worker(void *, wait_result_t)
 			sweep(scans++ % reportEvery == 0);
 			next = now + sweepMs;
 		}
+		if(fanLevel==4U)tickFanAutomatic(automaticPort,nowMs());
 		const bool wantClient = __atomic_load_n(&usbClientRegistered, __ATOMIC_ACQUIRE) != 0U;
 		const bool active = (level >= 2U) || wantClient || (usbHostWanted >= 3U);
 		if (active && !soccpMapped && !soccpMapFailed) {
@@ -880,7 +1010,7 @@ extern "C" void baldur_platform_ipc_start(void)
 	(void)PE_parse_boot_argn("hes-fan-ppr", &fanPpr, sizeof(fanPpr));
 	(void)PE_parse_boot_argn("hes-fan-test-pct", &fanTestPct, sizeof(fanTestPct));
 	(void)PE_parse_boot_argn("hes-usb-host", &usbHostWanted, sizeof(usbHostWanted));
-	if (fanLevel > 3U)
+	if (fanLevel > 4U)
 		fanLevel = 0U;
 	if (fanPpr == 0U || fanPpr > 16U)
 		fanPpr = 2U;

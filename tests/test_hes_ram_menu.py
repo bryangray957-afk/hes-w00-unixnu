@@ -58,6 +58,34 @@ def config(default='xnu', args='', *, duplicate=False):
 
 
 class MenuTests(unittest.TestCase):
+    def test_automatic_fan_is_separate_and_opt_in(self):
+        baseline = generate_menu('--stage4c', '--daily-check')
+        self.assertNotIn('xnu-fauto', [e['id'] for e in baseline['entry']])
+        menu = generate_menu('--stage4c', '--daily-check', '--fan-auto')
+        entry = next(e for e in menu['entry'] if e['id'] == 'xnu-fauto')
+        self.assertEqual([e for e in menu['entry'] if e is not entry], baseline['entry'])
+        self.assertEqual(menu['boot']['default'], baseline['boot']['default'])
+        values = dict(t.split('=', 1) for t in entry['args'].split() if '=' in t)
+        for key, value in {'hes-fan': '4', 'hes-power': '1', 'hes-usb-cdc': '2',
+                           'hes-touch': '3', 'hes-touch-wake': '0'}.items():
+            self.assertEqual(values[key], value)
+        self.assertNotIn('hes-fan-test-pct', values)
+        self.assertLessEqual(len(entry['args'].encode('ascii')), 1023)
+        conflicts = PACK.fan_automatic_args('hes-fan-test-pct=100 hes-fan-ppr=1 '
+            'hes-usb-host=3 hes-wifi=3 honorwifi=5 hes-bt=3 hes-pwr-sleep=2')
+        values = dict(t.split('=', 1) for t in conflicts.split() if '=' in t)
+        self.assertEqual(values['hes-fan-ppr'], '2')
+        for key in ('hes-usb-host', 'hes-wifi', 'honorwifi', 'hes-bt', 'hes-pwr-sleep'):
+            self.assertEqual(values[key], '0')
+        for options in (['--kernel', 'missing', '--fan-auto'],
+                        ['--adt-only', '--stage4c', '--fan-auto'],
+                        ['--kernel', 'missing', '--stage4c', '--default-entry', 'xnu-fauto']):
+            with self.subTest(options=options), patch.object(sys, 'argv', ['pack', *options]), \
+                    patch.object(PACK, 'compile_dtb') as compile_dtb:
+                with self.assertRaises(SystemExit):
+                    PACK.main()
+                compile_dtb.assert_not_called()
+
     def test_usb3_check_preserves_existing_entries(self):
         baseline = generate_menu('--stage4c', '--daily-check', '--fan-full-trial')
         menu = generate_menu('--stage4c', '--daily-check', '--fan-full-trial',

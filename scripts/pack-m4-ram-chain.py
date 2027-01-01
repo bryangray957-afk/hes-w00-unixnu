@@ -456,6 +456,16 @@ def fan_full_trial_args(base_str: str) -> str:
     return replace_tokens(fan_trial_args(base_str), {"hes-fan-test-pct": "100"})
 
 
+def fan_automatic_args(base_str: str) -> str:
+    # Separate opt-in owner. Keep CDC and the full thermal sweep, with no
+    # fixed duty floor, radios, host, lamp or deep-sleep worker enabled.
+    result = replace_tokens(fan_trial_args(base_str), {"hes-fan": "4"},
+                            drop=frozenset({"hes-fan-test-pct"}))
+    if any(t.split("=", 1)[0] == "honorwifi" for t in result.split()):
+        result = replace_tokens(result, {"honorwifi": "0"})
+    return result
+
+
 def validate_kernel_menu(toml_text: str) -> tuple[int, str, int]:
     parsed = tomllib.loads(toml_text)
     entries = parsed.get("entry", [])
@@ -506,10 +516,11 @@ def main() -> int:
     ap.add_argument("--usb3-check", action="store_true", help="With --stage4c, add pinned Honor USB3 host acceptance with local QMP tuning (fan off)")
     ap.add_argument("--fan-trial", action="store_true", help="With --stage4c, add an explicit 30-percent, about-five-second fan one-shot after 60 seconds (CDC on)")
     ap.add_argument("--fan-full-trial", action="store_true", help="With --stage4c, add an explicit 100-percent, about-three-second fan one-shot after 60 seconds (CDC on)")
+    ap.add_argument("--fan-auto", action="store_true", help="With --stage4c, add an opt-in automatic thermal fan candidate (CDC on, host and radios off)")
     ap.add_argument(
         "--default-entry",
         default="xnu",
-        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240", "xnu-p1", "xnu-p2", "xnu-p3", "xnu-p3o", "xnu-p3g", "xnu-s1", "xnu-f1", "xnu-f2", "xnu-f3", "xnu-f4", "xnu-u1", "xnu-u2", "xnu-u3", "xnu-u3c", "xnu-u4", "xnu-a1", "xnu-a3", "xnu-w1", "xnu-w3", "xnu-c1", "xnu-c3", "xnu-daily-check"],
+        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240", "xnu-p1", "xnu-p2", "xnu-p3", "xnu-p3o", "xnu-p3g", "xnu-s1", "xnu-f1", "xnu-f2", "xnu-f3", "xnu-f4", "xnu-fauto", "xnu-u1", "xnu-u2", "xnu-u3", "xnu-u3c", "xnu-u4", "xnu-a1", "xnu-a3", "xnu-w1", "xnu-w3", "xnu-c1", "xnu-c3", "xnu-daily-check"],
         help="Default menu entry ID",
     )
     ap.add_argument("--out-name", default="hes-chain-m4-kernel.efi", help="Output EFI filename under --out-dir")
@@ -536,6 +547,10 @@ def main() -> int:
         raise SystemExit("ERROR: --fan-full-trial requires --stage4c and --kernel")
     if args.default_entry == "xnu-f4" and not args.fan_full_trial:
         raise SystemExit("ERROR: xnu-f4 requires --fan-full-trial")
+    if args.fan_auto and (not args.stage4c or not args.kernel):
+        raise SystemExit("ERROR: --fan-auto requires --stage4c and --kernel")
+    if args.default_entry == "xnu-fauto" and not args.fan_auto:
+        raise SystemExit("ERROR: xnu-fauto requires --fan-auto")
 
     chip_id = args.unique_chip_id.strip() or os.environ.get("UNIXNU_UNIQUE_CHIP_ID", "").strip()
     if not chip_id:
@@ -737,6 +752,7 @@ def main() -> int:
         for enabled, trial_id, title, make_args in (
             (args.fan_trial, "xnu-f3", "Fan One-Shot: 30 Percent for About 5s after 60s (CDC On)", fan_trial_args),
             (args.fan_full_trial, "xnu-f4", "Fan One-Shot: 100 Percent for About 3s after 60s (CDC On)", fan_full_trial_args),
+            (args.fan_auto, "xnu-fauto", "Automatic Thermal Fan Candidate (CDC On, Host and Radios Off)", fan_automatic_args),
         ):
             if not enabled:
                 continue

@@ -57,6 +57,7 @@ static struct {
 		uint32_t bytes;
 		uint64_t started;
 		unsigned backoff;
+		bool pending;
 	} grant;
 	uint64_t now;
 	bool clock_seen;
@@ -341,19 +342,22 @@ static void grant_available(uint32_t size)
 
 static void request_intent(uint32_t bytes)
 {
-	if (link.grant.bytes || !link.clock_seen)
+	if (link.grant.pending || !link.clock_seen)
 		return;
 	if (control(INTENT_REQ, 1, bytes)) {
 		link.grant.bytes = bytes;
 		link.grant.started = link.now;
+		link.grant.pending = true;
 	}
 }
 
 static void expire_intent(uint64_t now)
 {
 	static const uint32_t delays[] = { 1000U, 4000U, 15000U, 60000U };
-	if (link.grant.bytes && now - link.grant.started >= delays[link.grant.backoff]) {
-		link.grant.bytes = 0;
+	if (link.grant.pending && now - link.grant.started >= delays[link.grant.backoff]) {
+		/* Retain the requested size across expiry: an unrelated small
+		 * advertisement cannot erase a larger request's timeout history. */
+		link.grant.pending = false;
 		if (link.grant.backoff < 3U)
 			++link.grant.backoff;
 	}

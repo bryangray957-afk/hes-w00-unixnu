@@ -139,7 +139,7 @@
       "diagnostic_change": "Modes3/4/5 retain supplies/maps on success and uncertainty; mode5 stops after bounded clocks with PERST low. No cleanup, firmware selection, fallthrough or retry."
     },
     "package/HesPower/HesSoccpGlink.c": {
-      "adapted_sha256": "03900ebfe5af17a77633fc05a9ecb7e2a5fa1fcd9cabd50e13928a7ffeabf18c",
+      "adapted_sha256": "09703c86e2863be74870e4d20cc644e8d5193663e4b7cfb2c9e79888bc40c63e",
       "inputs": [
         {
           "repository": "xiangyongjun/UniXNU-Honor-Win-Pad",

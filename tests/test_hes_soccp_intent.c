@@ -178,6 +178,15 @@ static void test_data_backpressure(void) {
     assert(poll_at(1101)==HES_SOCCP_READY);
     assert(send_size(544)==-2 && data_count==1 && requests==2);
 }
+static void test_small_grant_at_expiry_preserves_backoff(void) {
+    setup(false);assert(send_size(544)==-2 && requests==1);
+    offer(64,23);assert(poll_at(1100)==HES_SOCCP_READY);
+    assert(send_size(544)==-2 && requests==2);
+    assert(poll_at(2100)==HES_SOCCP_READY);
+    assert(send_size(544)==-2 && requests==2);
+    assert(poll_at(5100)==HES_SOCCP_READY);
+    assert(send_size(544)==-2 && requests==3 && !data_count);
+}
 static void test_request_backpressure_and_clock(void) {
     setup(false);
     /* An unsubmitted request cannot consume the one outstanding slot. */
@@ -217,6 +226,7 @@ int main(void) {
     test_small_busy_and_duplicate_intents();test_shared_scalar_and_raw_requests();
     test_grant_at_timeout_boundary();
     test_data_backpressure();
+    test_small_grant_at_expiry_preserves_backoff();
     test_request_backpressure_and_clock();test_full_table_and_reconnect();
     puts("SOCCP intent recovery: shared requests, bounded backoff, ACK loss, busy buffers, full size, FIFO pressure and reconnect passed");
     return 0;

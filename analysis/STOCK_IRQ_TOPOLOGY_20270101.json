@@ -1,0 +1,278 @@
+{
+  "captures": [
+    {
+      "collected_local": "2027-01-01T08:05:30+08:00",
+      "scope": "bounded IRQ sysfs and GIC/ITS/PCIe device-tree properties only; no debugfs mount, MMIO or writes",
+      "exit_code": 0,
+      "raw_sha256": "9625ba6dc4005f8e3f15cdd0dbee89f9d1f313a3fdd51c8604bcf4e3ef2c6ac9",
+      "metadata": "[IRQ_SYSFS]\nIRQ 329\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 0\n\nATTR type edge\n\nATTR actions bhi\n\nIRQ 330\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 1\n\nATTR type edge\n\nATTR actions mhi,mhi\n\nIRQ 331\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 2\n\nATTR type edge\n\nATTR actions mhi\n\nIRQ 332\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 3\n\nATTR type edge\n\nATTR actions pci0_wlan_ce_0\n\nIRQ 333\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 4\n\nATTR type edge\n\nATTR actions pci0_wlan_ce_1\n\nIRQ 334\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 5\n\nATTR type edge\n\nATTR actions pci0_wlan_ce_2\n\nIRQ 335\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 6\n\nATTR type edge\n\nATTR actions pci0_wlan_ce_3\n\nIRQ 336\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 7\n\nATTR type edge\n\nATTR actions pci0_wlan_ce_4\n\nIRQ 337\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 8\n\nATTR type edge\n\nATTR actions pci0_wlan_ce_5\n\nIRQ 338\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 9\n\nATTR type edge\n\nATTR actions pci0_wlan_ce_6\n\nIRQ 339\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 10\n\nATTR type edge\n\nATTR actions pci0_wlan_ce_7\n\nIRQ 340\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 11\n\nATTR type edge\n\nATTR actions pci0_wlan_ce_8\n\nIRQ 341\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 12\n\nATTR type edge\n\nATTR actions \nIRQ 342\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 13\n\nATTR type edge\n\nATTR actions wlan_wake_irq\n\nIRQ 343\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 14\n\nATTR type edge\n\nATTR actions pci0_wlan_grp_dp_0\n\nIRQ 344\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 15\n\nATTR type edge\n\nATTR actions pci0_wlan_grp_dp_1\n\nIRQ 345\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 16\n\nATTR type edge\n\nATTR actions pci0_wlan_grp_dp_2\n\nIRQ 346\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 17\n\nATTR type edge\n\nATTR actions pci0_wlan_grp_dp_3\n\nIRQ 347\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 18\n\nATTR type edge\n\nATTR actions \nIRQ 348\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 19\n\nATTR type edge\n\nATTR actions pci0_wlan_grp_dp_5\n\nIRQ 349\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 20\n\nATTR type edge\n\nATTR actions pci0_wlan_grp_dp_6\n\nIRQ 350\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 21\n\nATTR type edge\n\nATTR actions pci0_wlan_grp_dp_7\n\nIRQ 351\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 22\n\nATTR type edge\n\nATTR actions \nIRQ 352\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 23\n\nATTR type edge\n\nATTR actions pci0_wlan_grp_dp_9\n\nIRQ 353\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 24\n\nATTR type edge\n\nATTR actions pci0_wlan_grp_dp_10\n\nIRQ 354\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 25\n\nATTR type edge\n\nATTR actions pci0_wlan_grp_dp_11\n\nIRQ 355\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 26\n\nATTR type edge\n\nATTR actions pci0_wlan_grp_dp_12\n\nIRQ 356\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 27\n\nATTR type edge\n\nATTR actions pci0_wlan_grp_dp_13\n\nIRQ 357\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 28\n\nATTR type edge\n\nATTR actions pci0_wlan_grp_dp_14\n\nIRQ 358\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 29\n\nATTR type edge\n\nATTR actions pci0_wlan_grp_dp_15\n\nIRQ 359\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 30\n\nATTR type edge\n\nATTR actions pci0_wlan_grp_dp_16\n\nIRQ 360\nATTR chip_name ITS-PCI-MSI-0000:01:00.0\n\nATTR hwirq 31\n\nATTR type edge\n\nATTR actions pci0_wlan_grp_dp_17\n\n[IRQ_DEBUG_AVAILABILITY]\nunavailable /sys/kernel/debug/irq/irqs/330\nunavailable /sys/kernel/debug/irq/domains\n[DT_GIC_ITS]\nNODE /sys/firmware/devicetree/base/soc/interrupt-controller@17000000\nPROP compatible HEX\n 61 72 6d 2c 67 69 63 2d 76 33 00\nPROP reg HEX\n 00 00 00 00 17 00 00 00 00 00 00 00 00 01 00 00\n 00 00 00 00 17 08 00 00 00 00 00 00 00 20 00 00\nPROP phandle HEX\n 00 00 00 01\nPROP #interrupt-cells HEX\n 00 00 00 03\nPROP interrupt-controller HEX\nNODE /sys/firmware/devicetree/base/soc/interrupt-controller@17000000/msi-controller@17040000\nPROP compatible HEX\n 61 72 6d 2c 67 69 63 2d 76 33 2d 69 74 73 00\nPROP reg HEX\n 17 04 00 00 00 02 00 00\nPROP phandle HEX\n 00 00 00 a1\nPROP #msi-cells HEX\n 00 00 00 01\nPROP msi-controller HEX\nNODE /sys/firmware/devicetree/base/soc/interrupt-controller@b220000\nPROP compatible HEX\n 71 63 6f 6d 2c 63 61 6e 6f 65 2d 70 64 63 00 71\n 63 6f 6d 2c 70 64 63 00\nPROP reg HEX\n 00 00 00 00 0b 22 00 00 00 00 00 00 00 01 00 00\n 00 00 00 00 17 96 00 f0 00 00 00 00 00 00 00 f4\nPROP phandle HEX\n 00 00 00 33\nPROP #interrupt-cells HEX\n 00 00 00 02\nPROP interrupt-controller HEX\n[DT_PCIE_IRQ_MAP]\nNODE /sys/firmware/devicetree/base/soc/pcie@1c00000\nPROP msi-map HEX\n 00 00 00 00 00 00 00 a1 00 00 14 00 00 00 00 01\n 00 00 01 00 00 00 00 a1 00 00 14 01 00 00 00 01\nPROP interrupts HEX\n 00 00 00 00 00 00 00 8c 00 00 00 04 00 00 00 00\n 00 00 00 95 00 00 00 04 00 00 00 00 00 00 00 96\n 00 00 00 04 00 00 00 00 00 00 00 97 00 00 00 04\n 00 00 00 00 00 00 00 98 00 00 00 04\nPROP interrupt-names HEX\n 69 6e 74 5f 67 6c 6f 62 61 6c 5f 69 6e 74 00 69\n 6e 74 5f 61 00 69 6e 74 5f 62 00 69 6e 74 5f 63\n 00 69 6e 74 5f 64 00\nNODE /sys/firmware/devicetree/base/soc/pcie@1c00000/pcie_rp\n",
+      "hardware_writes": false,
+      "rebooted": false
+    },
+    {
+      "collected_local": "2027-01-01T08:05:54+08:00",
+      "scope": "device-tree parent cells and ranges only; no registers or writes",
+      "exit_code": 0,
+      "raw_sha256": "7fe34d4e98c1ed137008460bd7674029f3d2e07a5d341a029aab538c11a7cc20",
+      "metadata": "NODE /sys/firmware/devicetree/base\nPROP #address-cells HEX\n 00 00 00 02\nPROP #size-cells HEX\n 00 00 00 02\nNODE /sys/firmware/devicetree/base/soc\nPROP #address-cells HEX\n 00 00 00 02\nPROP #size-cells HEX\n 00 00 00 02\nPROP ranges HEX\n 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n 00 00 00 10 00 00 00 00\nNODE /sys/firmware/devicetree/base/soc/interrupt-controller@17000000\nPROP #address-cells HEX\n 00 00 00 01\nPROP #size-cells HEX\n 00 00 00 01\nPROP ranges HEX\nNODE /sys/firmware/devicetree/base/soc/pcie@1c00000\nPROP #address-cells HEX\n 00 00 00 03\nPROP #size-cells HEX\n 00 00 00 02\nPROP ranges HEX\n 01 00 00 00 00 00 00 00 40 20 00 00 00 00 00 00\n 40 20 00 00 00 00 00 00 00 10 00 00 02 00 00 00\n 00 00 00 00 40 30 00 00 00 00 00 00 40 30 00 00\n 00 00 00 00 03 d0 00 00 43 00 00 00 00 00 00 04\n 10 10 00 00 00 00 00 04 10 10 00 00 00 00 00 02\n ef f0 00 00\n",
+      "hardware_writes": false,
+      "rebooted": false
+    }
+  ],
+  "decoded": {
+    "its_register_base": 386138112,
+    "its_register_bytes": 131072,
+    "its_phandle": 161,
+    "pci_msi_map": [
+      {
+        "rid_base": 0,
+        "phandle": 161,
+        "msi_base": 5120,
+        "length": 1
+      },
+      {
+        "rid_base": 256,
+        "phandle": 161,
+        "msi_base": 5121,
+        "length": 1
+      }
+    ],
+    "endpoint_rid": 256,
+    "endpoint_its_device_id": 5121,
+    "msi_vectors": [
+      {
+        "linux_irq": 329,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "0",
+        "type": "edge",
+        "actions": "bhi"
+      },
+      {
+        "linux_irq": 330,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "1",
+        "type": "edge",
+        "actions": "mhi,mhi"
+      },
+      {
+        "linux_irq": 331,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "2",
+        "type": "edge",
+        "actions": "mhi"
+      },
+      {
+        "linux_irq": 332,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "3",
+        "type": "edge",
+        "actions": "pci0_wlan_ce_0"
+      },
+      {
+        "linux_irq": 333,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "4",
+        "type": "edge",
+        "actions": "pci0_wlan_ce_1"
+      },
+      {
+        "linux_irq": 334,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "5",
+        "type": "edge",
+        "actions": "pci0_wlan_ce_2"
+      },
+      {
+        "linux_irq": 335,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "6",
+        "type": "edge",
+        "actions": "pci0_wlan_ce_3"
+      },
+      {
+        "linux_irq": 336,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "7",
+        "type": "edge",
+        "actions": "pci0_wlan_ce_4"
+      },
+      {
+        "linux_irq": 337,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "8",
+        "type": "edge",
+        "actions": "pci0_wlan_ce_5"
+      },
+      {
+        "linux_irq": 338,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "9",
+        "type": "edge",
+        "actions": "pci0_wlan_ce_6"
+      },
+      {
+        "linux_irq": 339,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "10",
+        "type": "edge",
+        "actions": "pci0_wlan_ce_7"
+      },
+      {
+        "linux_irq": 340,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "11",
+        "type": "edge",
+        "actions": "pci0_wlan_ce_8"
+      },
+      {
+        "linux_irq": 341,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "12",
+        "type": "edge",
+        "actions": ""
+      },
+      {
+        "linux_irq": 342,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "13",
+        "type": "edge",
+        "actions": "wlan_wake_irq"
+      },
+      {
+        "linux_irq": 343,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "14",
+        "type": "edge",
+        "actions": "pci0_wlan_grp_dp_0"
+      },
+      {
+        "linux_irq": 344,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "15",
+        "type": "edge",
+        "actions": "pci0_wlan_grp_dp_1"
+      },
+      {
+        "linux_irq": 345,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "16",
+        "type": "edge",
+        "actions": "pci0_wlan_grp_dp_2"
+      },
+      {
+        "linux_irq": 346,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "17",
+        "type": "edge",
+        "actions": "pci0_wlan_grp_dp_3"
+      },
+      {
+        "linux_irq": 347,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "18",
+        "type": "edge",
+        "actions": ""
+      },
+      {
+        "linux_irq": 348,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "19",
+        "type": "edge",
+        "actions": "pci0_wlan_grp_dp_5"
+      },
+      {
+        "linux_irq": 349,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "20",
+        "type": "edge",
+        "actions": "pci0_wlan_grp_dp_6"
+      },
+      {
+        "linux_irq": 350,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "21",
+        "type": "edge",
+        "actions": "pci0_wlan_grp_dp_7"
+      },
+      {
+        "linux_irq": 351,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "22",
+        "type": "edge",
+        "actions": ""
+      },
+      {
+        "linux_irq": 352,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "23",
+        "type": "edge",
+        "actions": "pci0_wlan_grp_dp_9"
+      },
+      {
+        "linux_irq": 353,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "24",
+        "type": "edge",
+        "actions": "pci0_wlan_grp_dp_10"
+      },
+      {
+        "linux_irq": 354,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "25",
+        "type": "edge",
+        "actions": "pci0_wlan_grp_dp_11"
+      },
+      {
+        "linux_irq": 355,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "26",
+        "type": "edge",
+        "actions": "pci0_wlan_grp_dp_12"
+      },
+      {
+        "linux_irq": 356,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "27",
+        "type": "edge",
+        "actions": "pci0_wlan_grp_dp_13"
+      },
+      {
+        "linux_irq": 357,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "28",
+        "type": "edge",
+        "actions": "pci0_wlan_grp_dp_14"
+      },
+      {
+        "linux_irq": 358,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "29",
+        "type": "edge",
+        "actions": "pci0_wlan_grp_dp_15"
+      },
+      {
+        "linux_irq": 359,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "30",
+        "type": "edge",
+        "actions": "pci0_wlan_grp_dp_16"
+      },
+      {
+        "linux_irq": 360,
+        "chip_name": "ITS-PCI-MSI-0000:01:00.0",
+        "hwirq": "31",
+        "type": "edge",
+        "actions": "pci0_wlan_grp_dp_17"
+      }
+    ],
+    "gic_lpi_intids": null,
+    "ownership_verified": false,
+    "msi_translation_phys": null
+  },
+  "binding_source": {
+    "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/Documentation/devicetree/bindings/pci/pci-msi.txt",
+    "sha256": "23f6cf3bb423f6e9173c2391cf661bb48f4ccd535e26e4f142ee0ad46b48fb22"
+  },
+  "hardware_writes": false,
+  "rebooted": false
+}

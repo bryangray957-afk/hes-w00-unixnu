@@ -41,6 +41,7 @@
 #include <pexpert/pexpert.h>
 #include <sys/errno.h>
 #include "ArmCpuSleep.h"
+#include "ArmCpuIrq.h"
 #include "BaldurGunyahProbe.h"
 extern "C" volatile uint32_t baldur_screen_state;
 extern "C" void baldur_cpufreq_vm (bool active) __attribute__((weak_import));
@@ -443,6 +444,9 @@ static ArmCpuSpi gSpi[ARMCPU_SPI_SLOTS];
 static uint32_t gSpiRoutes[1024];
 static volatile uint32_t gSpiUsed = 0;
 static uint64_t gBootAffinity = 0;
+// Software routes only. A future ITS owner must reserve the actual INTIDs and
+// keep itself and its handler contexts alive until platform shutdown.
+static armcpu_lpi_table gLpi = {};
 static IOLock *gSpiRegistrationLock;
 static IOLock *spiRegistrationLock (void)
 {
@@ -471,6 +475,13 @@ static bool spiDispatch (uint32_t intid)
 extern "C" {
 volatile uint64_t armcpu_spi_unhandled = 0;
 volatile uint32_t armcpu_spi_unhandled_id = 0;
+volatile uint64_t armcpu_lpi_unhandled = 0;
+volatile uint32_t armcpu_lpi_unhandled_id = 0;
+}
+static void lpiUnhandled (uint32_t intid)
+{
+  __atomic_fetch_add (&armcpu_lpi_unhandled, 1ULL, __ATOMIC_RELAXED);
+  __atomic_store_n (&armcpu_lpi_unhandled_id, intid, __ATOMIC_RELAXED);
 }
 
 IOService *ArmCpu::probe (IOService *provider, SInt32 *score)
@@ -1754,12 +1765,22 @@ void ArmCpu::interrupt (void)
     armcpu_irq_phase=1;
     uint64_t id;
     __asm__ volatile ("mrs %0, icc_iar1_el1" : "=r" (id));
-    armcpu_irq_id=static_cast<uint32_t>(id & 0xffffff);
-    if ((id & 0xffffff) >= 1020) {
+    const uint32_t intid = static_cast<uint32_t> (id & 0xffffff);
+    const auto kind = armcpu_irq_classify (intid);
+    armcpu_irq_id=intid;
+    if (kind == ArmcpuIrqSpecial) {
       armcpu_irq_phase=0;
       if (drained > 128) { armcpu_irq_long_drains = armcpu_irq_long_drains + 1; }
       if (drained > armcpu_irq_drain_most) { armcpu_irq_drain_most = drained; }
       break;
+    }
+    // EPPI/ESPI have different register layouts. Reserved IDs cannot be valid
+    // acknowledgements. Neither may fall into the ordinary SPI disable path.
+    if (kind == ArmcpuIrqInvalid || kind == ArmcpuIrqExtended) {
+      if (armcpu_irq_needs_eoi (intid)) {
+        __asm__ volatile ("msr icc_eoir1_el1, %0\n\tisb" :: "r" (id) : "memory");
+      }
+      panic ("ArmCpu: unsupported architectural INTID %u", intid);
     }
     // Only an interrupt that never stops coming (a level line nobody clears) is a fault: a million in one drain.
     ++drained;
@@ -1789,12 +1810,13 @@ void ArmCpu::interrupt (void)
       if (ipi_handler != nullptr) { ipi_handler (); }
       armcpu_irq_phase = 5;
     } else {
-      const uint32_t intid = static_cast<uint32_t> (id & 0xffffff);
       core.deviceInterrupts = core.deviceInterrupts + 1;
       wokenBy (core, 2);
       armcpu_irq_phase = 7;
-      if (spiDispatch (intid)) {
-      } else if (intid >= 32 && gDist != 0) {
+      if (kind == ArmcpuIrqLpi) {
+        if (!armcpu_lpi_route_dispatch (&gLpi, intid)) { lpiUnhandled (intid); }
+      } else if (spiDispatch (intid)) {
+      } else if (kind == ArmcpuIrqSpi && gDist != 0) {
         armcpu_spi_unhandled = armcpu_spi_unhandled + 1;
         armcpu_spi_unhandled_id = intid;
         write32 (gDist, 0x180 + (intid / 32) * 4, 1U << (intid % 32));
@@ -2053,12 +2075,20 @@ static void sleepArmTimer (uint64_t at)
 
 // Acknowledges and ends the highest pending interrupt (EOImode 0: EOIR1 also deactivates it). A level line still asserted is pending
 // again at once; the wait loop counts that towards a storm.
-static void sleepAcknowledge (void)
+static uint32_t sleepAcknowledge (void)
 {
   uint64_t id;
   __asm__ volatile ("mrs %0, icc_iar1_el1" : "=r" (id));
   id &= 0xffffff;
-  if (id < 1020) { __asm__ volatile ("msr icc_eoir1_el1, %0\n\tisb" :: "r" (id) : "memory"); }
+  const auto kind = armcpu_irq_classify (static_cast<uint32_t> (id));
+  // sleepBootWait refuses registered LPIs. If an unknown message wins the
+  // HPPIR/IAR race, record and EOI it, then make the caller restore the system.
+  if (kind == ArmcpuIrqLpi) { lpiUnhandled (static_cast<uint32_t> (id)); }
+  if (armcpu_irq_needs_eoi (static_cast<uint32_t> (id))) {
+    __asm__ volatile ("msr icc_eoir1_el1, %0\n\tisb" :: "r" (id) : "memory");
+  }
+  if (kind == ArmcpuIrqInvalid) { panic ("ArmCpu: reserved sleep INTID %llu", id); }
+  return static_cast<uint32_t> (id);
 }
 
 // The boot core, interrupts masked: only the board's enabled wake sources stay on at the distributor, and the CPU interface's Group 1 is
@@ -2073,7 +2103,9 @@ static void sleepBootWait (void)
   __asm__ volatile ("msr daifset, #15" ::: "memory");
   const struct armcpu_sleep_board *board = __atomic_load_n (&gSleepBoard, __ATOMIC_ACQUIRE);
   st.phase = 2;
-  if (gDist == 0) {
+  // No ITS/redistributor power-management implementation exists yet. Do not
+  // suspend a registered LPI owner or acknowledge its handler while asleep.
+  if (gDist == 0 || armcpu_lpi_route_used (&gLpi) != 0U) {
     st.unarmed = st.unarmed + 1;
     st.last_reason = ArmcpuWakeNone;
     st.phase = 5;
@@ -2202,7 +2234,12 @@ static void sleepBootWait (void)
     uint64_t hppir;
     __asm__ volatile ("mrs %0, icc_hppir1_el1" : "=r" (hppir));
     intid = static_cast<uint32_t> (hppir & 0xffffff);
-    if (intid >= 1020) { continue; }
+    if (armcpu_irq_classify (intid) == ArmcpuIrqSpecial) { continue; }
+    if (intid >= 1024U) {
+      // Leave a message pending for normal dispatch after the board restores.
+      reason = ArmcpuWakeSource;
+      break;
+    }
     if (intid == kVirtualTimerPpi) {
       uint32_t pending[ARMCPU_SLEEP_SPI_WORDS] = {};
       for (unsigned w = 1; w < words; w++) { pending[w] = read32 (gDist, 0x200 + 4 * w); }   // ISPENDR
@@ -2223,7 +2260,12 @@ static void sleepBootWait (void)
         st.ticks = st.ticks + 1;
       }
       sleepArmTimer ((event == ArmcpuTimerWake || pollWoke) ? ARMCPU_SLEEP_NEVER : armcpu_sleep_next (wakeAt, tickAt));
-      sleepAcknowledge ();
+      const uint32_t acknowledged = sleepAcknowledge ();
+      if (acknowledged >= 1024U) {
+        intid = acknowledged;
+        reason = ArmcpuWakeSource;
+        break;
+      }
       if (pollWoke) {
         intid = 0;
         reason = ArmcpuWakeSource;
@@ -2239,11 +2281,16 @@ static void sleepBootWait (void)
     if (board != nullptr && board->should_wake != nullptr && sleepIsWakeSource (board, intid)) { says = board->should_wake (intid); }
     reason = armcpu_sleep_decide (intid, says, ARMCPU_SLEEP_NO_TIMER);
     if (reason != ArmcpuWakeNone) { break; }
-    sleepAcknowledge ();
+    const uint32_t acknowledged = sleepAcknowledge ();
+    if (acknowledged >= 1024U) {
+      intid = acknowledged;
+      reason = ArmcpuWakeSource;
+      break;
+    }
     st.spurious = st.spurious + 1;
     if (!armcpu_sleep_storm (&storm, intid, counter (), gCounterHz / 1000)) { continue; }
     const uint32_t bit = 1U << (intid % 32);
-    if (intid >= 32 && (keep[intid / 32] & bit) != 0) {
+    if (intid >= 32 && intid < 1020U && (keep[intid / 32] & bit) != 0) {
       keep[intid / 32] &= ~bit;
       write32 (gDist, 0x180 + 4 * (intid / 32), bit);   // ICENABLER: off until the enables are put back
       (void)waitClear (gDist, 0, 1U << 31);
@@ -2438,6 +2485,33 @@ kern_return_t ArmCpu::startCPU (vm_offset_t, vm_offset_t)
 const OSSymbol *ArmCpu::getCPUName (void)
 {
   return cpuName;
+}
+
+// Thread context only, serialized append. No MMIO, LPI allocation, hardware
+// enable, detach or lifetime hand-off occurs here. Register before enabling
+// device messages and serialize registration against platform sleep.
+extern "C" IOReturn armcpu_lpi_attach (uint32_t intid, void (*handler) (void *), void *context)
+{
+  if (!armcpu_gic_ready) { return kIOReturnNotReady; }
+  // A software callback is insufficient to preserve ITS/redistributor state
+  // across CPU_OFF. Until that lifecycle exists, reject sleep-enabled boots.
+  if (gSleepEnabled) { return kIOReturnUnsupported; }
+  IOLock *lock = spiRegistrationLock ();
+  if (lock == nullptr) { return kIOReturnNoResources; }
+  IOLockLock (lock);
+  const auto result = armcpu_lpi_route_add (&gLpi, intid, handler, context);
+  IOLockUnlock (lock);
+  switch (result) {
+    case ArmcpuLpiOk: return kIOReturnSuccess;
+    case ArmcpuLpiBadArgument: return kIOReturnBadArgument;
+    case ArmcpuLpiDuplicate: return kIOReturnExclusiveAccess;
+    case ArmcpuLpiFull: return kIOReturnNoResources;
+  }
+  return kIOReturnError;
+}
+extern "C" uint64_t armcpu_lpi_count (uint32_t intid)
+{
+  return armcpu_lpi_route_count (&gLpi, intid);
 }
 
 // Readback after configuration: bit 0 group 1, bit 1 enabled, bit 2 edge, bits 8..15 priority; IROUTER separately.

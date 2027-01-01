@@ -46,6 +46,7 @@ jobs:
             device/scripts/build-hes-audio-haptics.py \
             device/scripts/build-hes-wireless.py \
             device/scripts/build-hes-camera.py \
+            device/scripts/build-baldur-armcpu.py \
             device/scripts/analyze-hes-fan-clock.py \
             device/scripts/analyze-hes-fan-trace.py \
             device/scripts/make-hes-w00-adt.py \
@@ -82,6 +83,10 @@ jobs:
       - name: host-test production wireless Stage lifetime and DMA retention
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_wcn7850_stage.py' -v
+
+      - name: host-test production ArmCpu interrupt entry and LPI routes
+        working-directory: device
+        run: python3 -m unittest discover -s tests -p 'test_hes_armcpu_irq.py' -v
 
       - name: host-test display, touch, and stage4c2 protocol code
         working-directory: device

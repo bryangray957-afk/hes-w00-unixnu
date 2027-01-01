@@ -1,0 +1,95 @@
+{
+  "local_checks": [
+    {
+      "command": [
+        "wsl",
+        "--exec",
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "/mnt/d/Documents/ChatGPT/\u8363\u8000\u5e73\u677f/build/fan-next/github-checkout/tests",
+        "-p",
+        "test_hes_armcpu_irq.py",
+        "-v"
+      ],
+      "exit_code": 0,
+      "output": "ArmCpu IRQ: all 24-bit IDs, route limits and four concurrent readers passed\nArmCpu IRQ: eight production entry/EOI/registration cases passed\ntest_classification_and_publication (test_hes_armcpu_irq.ArmCpuIrqTest.test_classification_and_publication) ... ok\ntest_production_entry (test_hes_armcpu_irq.ArmCpuIrqTest.test_production_entry) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 1.443s\n\nOK\n"
+    },
+    {
+      "command": [
+        "wsl",
+        "--exec",
+        "env",
+        "CXX=clang++",
+        "HES_IRQ_FLAGS=-O2",
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "/mnt/d/Documents/ChatGPT/\u8363\u8000\u5e73\u677f/build/fan-next/github-checkout/tests",
+        "-p",
+        "test_hes_armcpu_irq.py",
+        "-v"
+      ],
+      "exit_code": 0,
+      "output": "ArmCpu IRQ: all 24-bit IDs, route limits and four concurrent readers passed\nArmCpu IRQ: eight production entry/EOI/registration cases passed\ntest_classification_and_publication (test_hes_armcpu_irq.ArmCpuIrqTest.test_classification_and_publication) ... ok\ntest_production_entry (test_hes_armcpu_irq.ArmCpuIrqTest.test_production_entry) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 0.948s\n\nOK\n"
+    },
+    {
+      "command": [
+        "wsl",
+        "--exec",
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "/mnt/d/Documents/ChatGPT/\u8363\u8000\u5e73\u677f/build/fan-next/github-checkout/tests",
+        "-p",
+        "test_hes_wcn7850_stage.py",
+        "-v"
+      ],
+      "exit_code": 0,
+      "output": "test_failed_shutdown_retains_dma (test_hes_wcn7850_stage.StageLifetime.test_failed_shutdown_retains_dma) ... ok\ntest_invalid_grant_quarantine (test_hes_wcn7850_stage.StageLifetime.test_invalid_grant_quarantine) ... ok\ntest_invalid_grant_shutdown (test_hes_wcn7850_stage.StageLifetime.test_invalid_grant_shutdown) ... ok\ntest_launch_failed (test_hes_wcn7850_stage.StageLifetime.test_launch_failed) ... ok\ntest_normal_claim_release (test_hes_wcn7850_stage.StageLifetime.test_normal_claim_release) ... ok\ntest_prepare_failed (test_hes_wcn7850_stage.StageLifetime.test_prepare_failed) ... ok\ntest_producer_failed (test_hes_wcn7850_stage.StageLifetime.test_producer_failed) ... ok\ntest_ready_failed (test_hes_wcn7850_stage.StageLifetime.test_ready_failed) ... ok\ntest_reservation_refused (test_hes_wcn7850_stage.StageLifetime.test_reservation_refused) ... ok\ntest_table_allocation_failed (test_hes_wcn7850_stage.StageLifetime.test_table_allocation_failed) ... ok\ntest_table_physical_overlap (test_hes_wcn7850_stage.StageLifetime.test_table_physical_overlap) ... ok\ntest_table_prepare_failed (test_hes_wcn7850_stage.StageLifetime.test_table_prepare_failed) ... ok\ntest_table_segment_truncated (test_hes_wcn7850_stage.StageLifetime.test_table_segment_truncated) ... ok\ntest_wrong_root_quarantine (test_hes_wcn7850_stage.StageLifetime.test_wrong_root_quarantine) ... ok\ntest_wrong_root_shutdown (test_hes_wcn7850_stage.StageLifetime.test_wrong_root_shutdown) ... ok\n\n----------------------------------------------------------------------\nRan 15 tests in 1.322s\n\nOK\n"
+    }
+  ],
+  "sources": [
+    {
+      "url": "https://raw.githubusercontent.com/ARM-software/arm-trusted-firmware/v2.12.0/include/drivers/arm/gic_common.h",
+      "sha256": "37d80ed678425f810c8fad091126bc7171cb9fe64498a7d1d953733c074ed43d",
+      "definitions": [
+        "#define MAX_SPI_ID\t\tU(1019)",
+        "#define GIC_SPURIOUS_INTERRUPT\t\tU(1023)"
+      ]
+    },
+    {
+      "url": "https://raw.githubusercontent.com/ARM-software/arm-trusted-firmware/v2.12.0/include/drivers/arm/gicv3.h",
+      "sha256": "511a8ea00e9aa2ca0f29aeac98a79f389586e87188384631af743815d7c9414d",
+      "definitions": [
+        "#define PENDING_G1S_INTID\tU(1020)",
+        "#define PENDING_G1NS_INTID\tU(1021)",
+        "#define MIN_LPI_ID\t\tU(8192)",
+        "#define MIN_EPPI_ID\t\tU(1056)",
+        "#define MAX_EPPI_ID\t\tU(1119)",
+        "#define MIN_ESPI_ID\t\tU(4096)",
+        "#define MAX_ESPI_ID\t\tU(5119)"
+      ]
+    }
+  ],
+  "tsan": {
+    "status": "unavailable",
+    "reason": "WSL ThreadSanitizer unexpected memory mapping; no race-free claim"
+  },
+  "hardware_booted": false,
+  "source_files": {
+    "package/BaldurArmCpu/ArmCpu.cpp": "a67a77a0f43839eea7d209e4e57537c6524f1e9038b57ed0c7b520d13fad6020",
+    "package/BaldurArmCpu/ArmCpuIrq.cpp": "cd45a86ccd8d2c9a6ab3e00cc7661995f0e6118c64eead5843c2e2c679eeaf4d",
+    "package/BaldurArmCpu/ArmCpuIrq.h": "db078b5ed4dbbd03fb9b3ce60e5b2e01d86d4683f8d413f4797d65b3bc026d98",
+    "scripts/build-baldur-armcpu.py": "c9adb1f3eeaca800df74f8e6a011b71d1ff191082d4edd4387d6967d7a30ee0a",
+    "tests/test_hes_armcpu_irq.cpp": "f66a5fc188e4c74318226c59bfb7bd6dbef5ff8538a6727e3fef6abeef7eeeea",
+    "tests/test_hes_armcpu_irq.py": "9ff7da528fc405fef9cac48c3fb99b1d9eea86caf36f8866d34fdd89a444a949",
+    ".github/workflows/checks.yml": "cb6b8fb2ea2ca69dadb155345f044ac48feee0f2377e7b2c176fba51c1c773eb"
+  }
+}

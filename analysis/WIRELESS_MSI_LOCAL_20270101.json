@@ -1,0 +1,177 @@
+{
+  "recorded_local": "2027-01-01T17:22:58.391431+08:00",
+  "checks": [
+    {
+      "command": [
+        "gcc",
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fno-omit-frame-pointer",
+        "-Ipackage/HesWireless",
+        "-fsanitize=address,undefined",
+        "tests/test_hes_wcn7850_tables.c",
+        "package/HesWireless/HesWcn7850Tables.c",
+        "-o",
+        "/tmp/hes-msi46-zi1nsjaa/gcc-tables"
+      ],
+      "exit_code": 0,
+      "output": ""
+    },
+    {
+      "command": [
+        "/tmp/hes-msi46-zi1nsjaa/gcc-tables"
+      ],
+      "exit_code": 0,
+      "output": "WCN SMMU tables: 148 complete independent tree walks, 16384 size plans, sparse MSI/Device attributes and invalid/overlap/40-bit boundaries passed\n"
+    },
+    {
+      "command": [
+        "clang",
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fno-omit-frame-pointer",
+        "-Ipackage/HesWireless",
+        "tests/test_hes_wcn7850_tables.c",
+        "package/HesWireless/HesWcn7850Tables.c",
+        "-o",
+        "/tmp/hes-msi46-zi1nsjaa/clang-tables"
+      ],
+      "exit_code": 0,
+      "output": ""
+    },
+    {
+      "command": [
+        "/tmp/hes-msi46-zi1nsjaa/clang-tables"
+      ],
+      "exit_code": 0,
+      "output": "WCN SMMU tables: 148 complete independent tree walks, 16384 size plans, sparse MSI/Device attributes and invalid/overlap/40-bit boundaries passed\n"
+    },
+    {
+      "command": [
+        "gcc",
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fsanitize=address,undefined",
+        "-DHES_TEST_DRIVERS",
+        "-Ipackage/HesWireless",
+        "tests/test_hes_wcn7850_proto.c",
+        "package/HesWireless/HesWcn7850Proto.c",
+        "package/HesWireless/HesWcn7850Pcie.c",
+        "package/HesWireless/HesWcn7850BtUart.c",
+        "package/HesWireless/HesWcn7850Qmi.c",
+        "package/HesWireless/HesWcn7850Fw.c",
+        "package/HesWireless/HesWcn7850BtFw.c",
+        "package/HesWireless/HesWcn7850StageProto.c",
+        "-o",
+        "/tmp/hes-msi46-zi1nsjaa/proto"
+      ],
+      "exit_code": 0,
+      "output": ""
+    },
+    {
+      "command": [
+        "/tmp/hes-msi46-zi1nsjaa/proto"
+      ],
+      "exit_code": 0,
+      "output": "WCN QRTR: v1/v2 wire fixtures, 256 extension lengths and control ports passed\nHES-W00 WCN7850: SMMU Stage-1 and QUP3 SE5 UART passed\nHES-W00 WCN7850: reservations, staged blobs, Apple80211 and UART dividers passed\nHES-W00 WCN7850: QMI TLV, WLFW and segmented BDF passed\nHES-W00 WCN7850: Bluetooth TLV, EDL and firmware download passed\nHES-W00 WCN7850: PCIe, iATU, MHI, BHI/BHIe, QRTR and H4 passed\n"
+    },
+    {
+      "command": [
+        "gcc",
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fsanitize=address,undefined",
+        "-DHES_TEST_DRIVERS",
+        "-Ipackage/HesWireless",
+        "tests/test_hes_wcn7850_transport.c",
+        "package/HesWireless/HesWcn7850Proto.c",
+        "package/HesWireless/HesWcn7850Qmi.c",
+        "package/HesWireless/HesWcn7850Fw.c",
+        "package/HesWireless/HesWcn7850Transport.c",
+        "-o",
+        "/tmp/hes-msi46-zi1nsjaa/transport"
+      ],
+      "exit_code": 0,
+      "output": ""
+    },
+    {
+      "command": [
+        "/tmp/hes-msi46-zi1nsjaa/transport"
+      ],
+      "exit_code": 0,
+      "output": "WCN transport: compact, legacy and mixed RX handshakes passed (146 requests each)\nWCN transport: 39 startup/I/O/clock fault cases plus stale and negative QMI passed\nWCN transport: production DMA, EE, START_CH, dual events, HELLO, RESUME_TX, WLFW and wraparound passed\n"
+    },
+    {
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-p",
+        "test_hes_wcn7850_stage.py",
+        "-v"
+      ],
+      "exit_code": 0,
+      "output": "test_copy_msi_target (test_hes_wcn7850_stage.StageLifetime.test_copy_msi_target) ... ok\ntest_failed_shutdown_retains_dma (test_hes_wcn7850_stage.StageLifetime.test_failed_shutdown_retains_dma) ... ok\ntest_invalid_grant_quarantine (test_hes_wcn7850_stage.StageLifetime.test_invalid_grant_quarantine) ... ok\ntest_invalid_grant_shutdown (test_hes_wcn7850_stage.StageLifetime.test_invalid_grant_shutdown) ... ok\ntest_launch_failed (test_hes_wcn7850_stage.StageLifetime.test_launch_failed) ... ok\ntest_missing_msi_mapping_before_claim (test_hes_wcn7850_stage.StageLifetime.test_missing_msi_mapping_before_claim) ... ok\ntest_no_msi_grant_no_wifi_allocations (test_hes_wcn7850_stage.StageLifetime.test_no_msi_grant_no_wifi_allocations) ... ok\ntest_normal_claim_release (test_hes_wcn7850_stage.StageLifetime.test_normal_claim_release) ... ok\ntest_prepare_failed (test_hes_wcn7850_stage.StageLifetime.test_prepare_failed) ... ok\ntest_producer_failed (test_hes_wcn7850_stage.StageLifetime.test_producer_failed) ... ok\ntest_ready_failed (test_hes_wcn7850_stage.StageLifetime.test_ready_failed) ... ok\ntest_reject_translation_frame_base_as_doorbell (test_hes_wcn7850_stage.StageLifetime.test_reject_translation_frame_base_as_doorbell) ... ok\ntest_reject_unresolved_msi_target (test_hes_wcn7850_stage.StageLifetime.test_reject_unresolved_msi_target) ... ok\ntest_reservation_refused (test_hes_wcn7850_stage.StageLifetime.test_reservation_refused) ... ok\ntest_table_allocation_failed (test_hes_wcn7850_stage.StageLifetime.test_table_allocation_failed) ... ok\ntest_table_physical_overlap (test_hes_wcn7850_stage.StageLifetime.test_table_physical_overlap) ... ok\ntest_table_prepare_failed (test_hes_wcn7850_stage.StageLifetime.test_table_prepare_failed) ... ok\ntest_table_segment_truncated (test_hes_wcn7850_stage.StageLifetime.test_table_segment_truncated) ... ok\ntest_wrong_msi_iova_before_claim (test_hes_wcn7850_stage.StageLifetime.test_wrong_msi_iova_before_claim) ... ok\ntest_wrong_root_quarantine (test_hes_wcn7850_stage.StageLifetime.test_wrong_root_quarantine) ... ok\ntest_wrong_root_shutdown (test_hes_wcn7850_stage.StageLifetime.test_wrong_root_shutdown) ... ok\n\n----------------------------------------------------------------------\nRan 21 tests in 1.065s\n\nOK\n"
+    },
+    {
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-p",
+        "test_hes_armcpu_irq.py",
+        "-v"
+      ],
+      "exit_code": 0,
+      "output": "ArmCpu IRQ: all 24-bit IDs, route limits and four concurrent readers passed\nArmCpu IRQ: eight production entry/EOI/registration cases passed\ntest_classification_and_publication (test_hes_armcpu_irq.ArmCpuIrqTest.test_classification_and_publication) ... ok\ntest_production_entry (test_hes_armcpu_irq.ArmCpuIrqTest.test_production_entry) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 1.150s\n\nOK\n"
+    }
+  ],
+  "sources": [
+    {
+      "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/include/linux/irqchip/arm-gic-v3.h",
+      "sha256": "df5ad9bb62fe199bd6b9c2201ab69b961018899f34128f19be9a5c1ff0cb02f1",
+      "definitions": [
+        "#define GITS_TRANSLATER\t\t\t0x10040"
+      ]
+    },
+    {
+      "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/iommu/io-pgtable-arm.c",
+      "sha256": "b78adbf87352e574556638fae1206d62bfbc06787a85125f75b9d5da0abab278",
+      "definitions": [
+        "#define ARM_LPAE_MAIR_ATTR_DEVICE\t0x04",
+        "#define ARM_LPAE_MAIR_ATTR_NC\t\t0x44"
+      ]
+    }
+  ],
+  "source_sha256_lf": {
+    "package/HesWireless/HesWcn7850Hw.h": "3d8a3f162183ccaa554aba3559e310ce15255fb6b293947664b0ea444e9c0c9a",
+    "package/HesWireless/HesWcn7850Tables.c": "8f3c129ea320bec57b2662dc48496d77f28ffdc3720d53fa4783621d2bbda763",
+    "package/HesWireless/HesWcn7850Tables.h": "979fe20108ffa5e2b2eb0ec32efbb26f5b528ceb64f74327af9bb6b978365552",
+    "package/HesWireless/HesWcn7850Pcie.c": "01ec5bd40ff05cabc76c858b89899bf43da70db6efb690255725edcf3d4dc90d",
+    "package/HesWireless/HesWcn7850Pcie.h": "9e2292827a4fd5b29808c5675fbc49f1fed122a3b8fea81d65aaec6f1905cd9e",
+    "package/HesWireless/HesWcn7850Stage.cpp": "bef422335067e6861f0f8ff337a6216995ddf71a64481e32ec9a33a838c9ab0b",
+    "package/HesWireless/HesWcn7850StageProto.h": "264d4b1ef130ed248cb99f421021e18dd0f674e3b5137007c336f0782cb06d33",
+    "tests/test_hes_wcn7850_tables.c": "e12dc34ce2f3bf0eaaf126231440b4f4329aa1e9e84cdb93e28f54c7e32cfc7f",
+    "tests/test_hes_wcn7850_proto.c": "3a375e1f79d53e5110930296793dbd14f5eee777ca4bf1963e0a66b8aca04eed",
+    "tests/test_hes_wcn7850_stage.py": "f495168793fb61aa3eb2487c6a121d6d37b37b342110c9c681439f4f8db25e7e"
+  },
+  "toolchain_note": "GCC/G++ uses ASan/UBSan; Clang O2 table check uses no sanitizer because this host lacks Clang sanitizer runtime archives.",
+  "hardware_booted": false,
+  "complete_goal_status": "active"
+}

@@ -71,9 +71,10 @@ struct hes_wcn_stage_owner {
 	void *ctx;
 	uint64_t se5_root_hz; /* verified fixed root throughout download, or zero */
 	/* On success both streams are quiesced, clocks held, the BDF verified
-	 * for this board and only the pinned arena mapped at its proposed IOVA.
+	 * for this board. The supplied immutable map covers only the pinned
+	 * arena and the already owned, one-page ITS doorbell at their stated IOVAs.
 	 * Stage's arena is CPU-mapped Normal NC. All arena leaves must use
-	 * AttrIndx 0 (Normal NC, MAIR0=0x44) and SH=2 (Outer Shareable), matching
+	 * AttrIndx 0 (Normal NC, MAIR0 Attr0=0x44) and SH=2 (Outer Shareable), matching
 	 * the patched XNU WCOMB map, without cached aliases. Never clean shared
 	 * context cache lines. Stage also pins immutable Normal NC 4K tables;
 	 * the owner must use the supplied map's ttbr0 with NC/Outer Shareable
@@ -96,6 +97,13 @@ struct hes_wcn_stage_owner {
 	/* Synchronously quiesce both streams. True only after full teardown,
 	 * including context disable and removal of all DMA references. */
 	bool (*shutdown)(void *);
+	/* Zero allows BT-only provisioning. Wi-Fi requires an already reserved
+	 * physical GITS_TRANSLATER target, backed by real ITS/LPI resources and
+	 * held through shutdown (or forever if teardown fails). No default or
+	 * boot-argument target. The value is copied at bind and never replaced.
+	 * reserve must validate map.msi_phys/msi_iova before allowing DMA; this
+	 * field alone does not prove resource ownership or configure PCI MSI. */
+	uint64_t msi_target;
 };
 bool hes_wcn_stage_bind(const struct hes_wcn_stage_owner *owner);
 #endif

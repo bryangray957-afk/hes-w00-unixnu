@@ -49,11 +49,17 @@
 #define HES_WCN_QTB_SIZE               0x1000U
 #define HES_WCN_QTB_IOVA_BITS          36U
 #define HES_WCN_ITS_BASE               UINT64_C(0x17040000)
+/* GICv3 ITS translation frame, GITS_TRANSLATER. This is a supported
+ * target check, never a substitute for the ITS owner's resource grant. */
+#define HES_WCN_MSI_TARGET             (HES_WCN_ITS_BASE + 0x10040U)
+/* Attr0 Normal NC (arena), Attr1 Device-nGnRE (MSI doorbell only). */
+#define HES_WCN_SMMU_MAIR0             0x0444U
 #define HES_WCN_RC_SID                 0x1400U
 #define HES_WCN_EP_SID                 0x1401U
 #define HES_WCN_IOVA_BASE              UINT64_C(0x98000000)
 #define HES_WCN_IOVA_SIZE              0x18010000U
 #define HES_WCN_MSI_SIZE               0x1000U
+#define HES_WCN_MSI_IOVA               (HES_WCN_IOVA_BASE + (HES_WCN_MSI_TARGET & 0xfffU))
 #define HES_WCN_IPA_IOVA               UINT64_C(0xb0000000)
 #define HES_WCN_IPA_SIZE               0x10000U
 #define HES_WCN_POOL_SIZE              0x2000000U

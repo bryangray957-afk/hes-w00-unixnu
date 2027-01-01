@@ -72,7 +72,9 @@ static bool reserve(void *,const hes_wcn_image *arena,const hes_wcn_smmu_map *ma
   assert(arena->size==s->dma_layout.bytes && arena->dma==0x120000000ULL);
   assert(map->ttbr0==0x124000000ULL && map->phys==arena->dma && map->bytes==arena->size);
   assert(map->iova==s->dma_layout.base && map->table_bytes==gCtx.tables->getLength());
+  assert(map->msi_phys==0x17050040 && map->msi_iova==0x98000040);
   assert(get64(static_cast<uint8_t *>(gCtx.tables->getBytesNoCopy())+16)==(map->ttbr0+4096U+3U));
+  assert(get64(static_cast<uint8_t *>(gCtx.tables->getBytesNoCopy())+8192)==0x0060000017050e47ULL);
   if(mode==5) return false;
   *out={}; out->reservation.ncb=8; out->reservation.rc_sid=HES_WCN_RC_SID;
   out->reservation.ep_sid=HES_WCN_EP_SID; out->reservation.context.ttbr0=map->ttbr0;
@@ -97,11 +99,16 @@ int main(int argc,char **argv) {
   memcpy(elf,"\177ELF\1\1\1",7); put32(elf+20,1); put32(elf+28,52);
   put16(elf+40,52); put16(elf+42,32); put16(elf+44,1);
   put32(elf+52,1); put32(elf+56,84); put32(elf+68,4); put32(elf+72,4);
-  hes_wcn_stage_owner o={nullptr,0,reserve,launch,transition,db,prod,shutdown};
+  hes_wcn_stage_owner o={nullptr,0,reserve,launch,transition,db,prod,shutdown,HES_WCN_MSI_TARGET};
+  if(mode==17) { o.msi_target=0x08000000; assert(!hes_wcn_stage_bind(&o)); o.msi_target=HES_WCN_MSI_TARGET; }
+  if(mode==21) { o.msi_target=0x17050000; assert(!hes_wcn_stage_bind(&o)); o.msi_target=HES_WCN_MSI_TARGET; }
+  if(mode==16) o.msi_target=0;
   assert(hes_wcn_stage_bind(&o)); assert(!hes_wcn_stage_bind(&o));
+  if(mode==18) o.msi_target=0; /* Caller cannot change the copied grant. */
   auto *s=hes_wcn_staged_kiwi_v2();
+  if(mode==16) { assert(!s && !hostAttempts && !shutdowns); return 0; }
   if(mode==6) { assert(!s && !hostAlive && hostReleased==1 && !shutdowns); return 0; }
-  if(mode>=12) {
+  if(mode>=12 && mode<=15) {
     assert(!s && !hostAlive && !shutdowns && !callbacks);
     assert(hostReleased==(mode==12 ? 1U : 2U));
     assert(hostComplete==(mode<=13 ? 1U : 2U)); return 0;
@@ -109,8 +116,10 @@ int main(int argc,char **argv) {
   assert(s && hostAlive==2 && !s->output);
   assert(s==hes_wcn_staged_kiwi_v2() && hostAlive==2);
   assert(s->ipcr.tx==static_cast<uint8_t *>(gCtx.arena->getBytesNoCopy())+s->dma_layout.region[HES_DMA_TX_BUFFER].offset);
+  if(mode==19) gCtx.mapping.msi_phys=0;
+  if(mode==20) gCtx.mapping.msi_iova+=4096;
   bool claimed=s->claim(s->ipcr.ctx);
-  assert(claimed==(mode==1 || mode==4 || (mode>=7 && mode<=9)));
+  assert(claimed==(mode==1 || mode==4 || (mode>=7 && mode<=9) || mode==17 || mode==18 || mode==21));
   if(claimed) {
     assert(!hes_wcn_staged_kiwi_v2());
     if(mode>=7 && mode<=9) {
@@ -132,7 +141,7 @@ int main(int argc,char **argv) {
   } else {
     assert(!gCtx.claimed && !gCtx.quarantined); resetWifiStageLocked();
     assert(!hostAlive && hostReleased==2 && hostComplete==2);
-    assert(shutdowns==(mode==5 ? 0U : 1U));
+    assert(shutdowns==((mode==5 || mode==19 || mode==20) ? 0U : 1U));
   }
   return 0;
 }
@@ -191,7 +200,10 @@ for number, label in enumerate((
         'failed_shutdown_retains_dma', 'reservation_refused', 'prepare_failed',
         'launch_failed', 'ready_failed', 'producer_failed',
         'wrong_root_shutdown', 'wrong_root_quarantine', 'table_allocation_failed',
-        'table_prepare_failed', 'table_physical_overlap', 'table_segment_truncated'), start=1):
+        'table_prepare_failed', 'table_physical_overlap', 'table_segment_truncated',
+        'no_msi_grant_no_wifi_allocations', 'reject_unresolved_msi_target', 'copy_msi_target',
+        'missing_msi_mapping_before_claim', 'wrong_msi_iova_before_claim',
+        'reject_translation_frame_base_as_doorbell'), start=1):
     setattr(StageLifetime, 'test_' + label, stage_case(number))
 
 

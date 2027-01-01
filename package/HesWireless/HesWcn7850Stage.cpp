@@ -154,7 +154,10 @@ bool stageClaim(void *ctx)
 	const uint64_t tablePhys = sc->tables->getPhysicalSegment(0, &tableLen, kIOMemoryMapperNone);
 	if (tablePhys != sc->mapping.ttbr0 || tableLen < sc->mapping.table_bytes ||
 	    sc->mapping.phys != phys || sc->mapping.bytes != sc->arena->getLength() ||
-	    sc->mapping.iova != sc->stage.dma_layout.base)
+	    sc->mapping.iova != sc->stage.dma_layout.base ||
+	    sc->mapping.msi_phys != sc->owner.msi_target ||
+	    sc->mapping.msi_phys != HES_WCN_MSI_TARGET ||
+	    sc->mapping.msi_iova != HES_WCN_MSI_IOVA)
 		return false;
 	const hes_wcn_image arenaImg = {
 		static_cast<const uint8_t *>(sc->arena->getBytesNoCopy()),
@@ -335,7 +338,8 @@ bool setUartRate(const hes_wcn_bt_io *io, uint32_t baud)
 extern "C" bool hes_wcn_stage_bind(const struct hes_wcn_stage_owner *owner)
 {
 	if (!owner || !owner->reserve || !owner->launch || !owner->transition ||
-	    !owner->doorbell || !owner->producer || !owner->shutdown)
+	    !owner->doorbell || !owner->producer || !owner->shutdown ||
+	    (owner->msi_target && owner->msi_target != HES_WCN_MSI_TARGET))
 		return false;
 	if (__atomic_exchange_n(&gBusy, 1U, __ATOMIC_ACQ_REL))
 		return false;
@@ -352,10 +356,12 @@ extern "C" bool hes_wcn_stage_bind(const struct hes_wcn_stage_owner *owner)
 
 extern "C" struct hes_wcn_wifi_stage *hes_wcn_staged_kiwi_v2(void)
 {
-	if (!gCtx.ownerBound)
-		return nullptr;
 	if (__atomic_exchange_n(&gBusy, 1U, __ATOMIC_ACQ_REL))
 		return nullptr;
+	if (!gCtx.ownerBound || gCtx.owner.msi_target != HES_WCN_MSI_TARGET) {
+		__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
+		return nullptr;
+	}
 	if (gCtx.claimed || gCtx.quarantined || gCtx.wifiReady) {
 		auto *ready = !gCtx.claimed && !gCtx.quarantined && gCtx.wifiReady ? &gCtx.stage : nullptr;
 		__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
@@ -411,11 +417,12 @@ extern "C" struct hes_wcn_wifi_stage *hes_wcn_staged_kiwi_v2(void)
 		__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
 		return nullptr;
 	}
-	const size_t tableBytes = hes_wcn_smmu_table_bytes(iovaBase, layout.bytes);
+	const size_t tableBytes = hes_wcn_smmu_table_bytes(iovaBase, layout.bytes, true);
 	uint64_t tablePhys = 0;
 	if (!tableBytes || !allocDmaBuffer(gCtx.tables, tableBytes, &tablePhys) ||
 	    !hes_wcn_smmu_tables_build(static_cast<uint8_t *>(gCtx.tables->getBytesNoCopy()),
-	        gCtx.tables->getLength(), tablePhys, iovaBase, arenaPhys, layout.bytes, &gCtx.mapping)) {
+	        gCtx.tables->getLength(), tablePhys, iovaBase, arenaPhys, layout.bytes,
+	        gCtx.owner.msi_target, &gCtx.mapping)) {
 		resetWifiStageLocked();
 		__atomic_store_n(&gBusy, 0U, __ATOMIC_RELEASE);
 		return nullptr;

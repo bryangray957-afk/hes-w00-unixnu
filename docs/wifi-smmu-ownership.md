@@ -24,11 +24,15 @@ the platform: all remaining writers still need a separate audit.
 The Wi-Fi bridge executes registry snapshot, live read-only hardware census,
 dynamic resource choice and retained software claim in one acquired guard.
 It requires an off-stack census workspace, preserves outputs on refusal,
-and does not write any device register or publish a DMA grant. The bridge
-currently accepts a caller-supplied aligned table address and does not
-establish that address's owned, pinned and immutable arena provenance.
-It has no production caller and is not permission to enable DMA. This branch
-stays separate from production and the attended #59/#60 link candidates.
+and does not write any device register or publish a DMA grant. Its table
+address comes exclusively from `hes_wifi_owned_view`: callers can no longer
+inject a raw address. The actual owned arena must be initialized before
+taking the shared guard; the bridge never allocates backing. The arena view
+briefly takes the allocator lock after the shared guard. Arena operations
+never acquire the shared guard, and its data/tables remain pinned for the
+kernel lifetime. It has no production caller and is not permission to enable
+DMA. This branch stays separate from production and the attended #59/#60/#61
+link candidates.
 
 An invalid stream-matching register may still belong to another software
 owner. For example, installation can fail after reserving the entry but before
@@ -42,17 +46,23 @@ and extracted Touch/USB installers with sanitizer substitutes. It covers
 15,000 competing claim lifetimes, both client startup orders, independent
 resource conflicts, retained/quarantined claims, denied lock allocation,
 31 Touch and 41 USB scenarios including individually lost writes, census
-failures and 10,000 independently checked random censuses. These establish
-host behavior only. GCC optimized registry/bridge stack frames were at most
-432 bytes locally. No hardware coexistence or universal ownership claim
+failures and 10,000 independently checked random censuses. An integration
+harness also links the actual arena allocator, claim bridge, registry and
+planners. It checks no-arena refusal without allocation or census, both data
+and table allocation failures, all-stream conflict, actual table identity,
+and pinned backing after a retained/quarantined claim, across four process
+scenarios. These establish host behavior only. The updated optimized
+registry/bridge stack frames were at most 464 bytes locally, below the
+2048-byte bound. No hardware coexistence or universal ownership claim
 follows from these tests.
 
 The platform adapter still needs all of the following before this planner can
 program hardware:
 
 1. Exclusive PCIe/WCN ownership and verified quiescence of both streams.
-2. Connect the live census, resource choice and registry claim to pinned
-   immutable Normal-NC tables supplied by the actual owned arena.
+2. Connect the arena-backed claim bridge to the exclusive production owner.
+   Its actual allocator/claim connection is host-tested; IOKit allocation,
+   pinned cache attributes and device use still need hardware validation.
 3. Bounded context/route programming and final readback under the same lock.
    Only context TLBIASID is eligible; global TLBIALL is prohibited.
 4. Explicit success, clean refusal and uncertain partial-install outcomes. An

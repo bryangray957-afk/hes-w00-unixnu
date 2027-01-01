@@ -10,6 +10,7 @@ from test_hes_apps_smmu import STUB
 
 HARNESS = r'''
 #include "HesWcn7850SmmuClaim.h"
+#include "HesOwnedWifiArena.h"
 #include "HesUsbHostProto.h"
 #include "HesTouchProto.h"
 #include <IOKit/IOLocks.h>
@@ -28,6 +29,13 @@ bool read(void *,uint64_t pa,uint32_t *value) {
 bool write(void *,uint64_t,uint32_t){assert(!"claim must not write hardware");return false;}
 const hes_wcn_pcie_io io{nullptr,read,write};
 constexpr uint64_t ttbr=0x123450000ULL;
+bool arenaReady=true;
+unsigned arenaViews;
+bool hes_wifi_owned_view(HesOwnedWifiView *out){
+    ++arenaViews;
+    if(!arenaReady)return false;
+    *out=HesOwnedWifiView{};out->ttbr0=ttbr;return true;
+}
 using Client=HesAppsSmmuClient;
 using State=HesAppsSmmuClaimState;
 void fixture(){
@@ -61,44 +69,44 @@ int main(int argc,char **argv){
     if(mode==1)failAllocation=true;
     HesAppsSmmuGuard g;
     hes_wcn_smmu_plan p;memset(&p,0xa5,sizeof(p));const auto before=p;
-    if(mode==1){assert(!g && !hes_wcn_smmu_claim(g,&io,&workspace,ttbr,&p) && !reads);return 0;}
+    if(mode==1){assert(!g && !hes_wcn_smmu_claim(g,&io,&workspace,&p) && !reads && !arenaViews);return 0;}
     if(mode==2){
-        assert(!hes_wcn_smmu_claim(g,nullptr,&workspace,ttbr,&p));
-        assert(!hes_wcn_smmu_claim(g,&io,nullptr,ttbr,&p));
-        assert(!hes_wcn_smmu_claim(g,&io,&workspace,ttbr,nullptr));
-        const uint64_t invalid[]={0,1,ttbr+1,(1ULL<<40),~UINT64_C(0)};
-        for(uint64_t bad:invalid)
-            assert(!hes_wcn_smmu_claim(g,&io,&workspace,bad,&p));
-        assert(!reads && !memcmp(&p,&before,sizeof(p)));return 0;
+        assert(!hes_wcn_smmu_claim(g,nullptr,&workspace,&p));
+        assert(!hes_wcn_smmu_claim(g,&io,nullptr,&p));
+        assert(!hes_wcn_smmu_claim(g,&io,&workspace,nullptr));
+        assert(!arenaViews);
+        arenaReady=false;
+        assert(!hes_wcn_smmu_claim(g,&io,&workspace,&p));
+        assert(arenaViews==1 && !reads && !memcmp(&p,&before,sizeof(p)));return 0;
     }
     if(mode==3){
         hes_apps_smmu_resources r{};r.streams[0]=r.streams[1]=~0ULL;
         r.banks[0]=1;r.asids[0]=8;assert(g.claim(Client::Touch,r));
-        assert(!hes_wcn_smmu_claim(g,&io,&workspace,ttbr,&p) && !memcmp(&p,&before,sizeof(p)));
+        assert(!hes_wcn_smmu_claim(g,&io,&workspace,&p) && !memcmp(&p,&before,sizeof(p)));
         auto held=snapshot(g);assert(!held.banks[1] && held.banks[0]==1);return 0;
     }
     if(mode==4){
         for(unsigned n=1;n<=20;++n){
-            reads=0;failAt=n;assert(!hes_wcn_smmu_claim(g,&io,&workspace,ttbr,&p));
+            reads=0;failAt=n;assert(!hes_wcn_smmu_claim(g,&io,&workspace,&p));
             assert(reads==n && !memcmp(&p,&before,sizeof(p)));
             State s;assert(g.state(Client::Wifi,&s) && s==State::Free);
         }return 0;
     }
     if(mode==5){words[0x800/4]=0x80011400;
-        assert(!hes_wcn_smmu_claim(g,&io,&workspace,ttbr,&p) && !memcmp(&p,&before,sizeof(p)));return 0;
+        assert(!hes_wcn_smmu_claim(g,&io,&workspace,&p) && !memcmp(&p,&before,sizeof(p)));return 0;
     }
     if(mode==7){usb(g,0,5);touch(g,1,1);}
-    assert(hes_wcn_smmu_claim(g,&io,&workspace,ttbr,&p));
+    assert(hes_wcn_smmu_claim(g,&io,&workspace,&p));
     assert(p.stream[0]==(mode==7?2u:0u) && p.stream[1]==(mode==7?3u:1u));
     assert(p.reservation.context.bank==(mode==7?2u:1u));
     assert(p.reservation.context.asid==3 && p.reservation.context.ttbr0==ttbr);
     const unsigned beforeReads=reads;
-    assert(!hes_wcn_smmu_claim(g,&io,&workspace,ttbr,&p) && reads==beforeReads);
+    assert(!hes_wcn_smmu_claim(g,&io,&workspace,&p) && reads==beforeReads);
     if(mode==6){usb(g,2,5);touch(g,3,2);}
     assert(g.begin(Client::Wifi));
     if(mode==8){
         assert(g.quarantine(Client::Wifi) && !g.cancel(Client::Wifi) && !g.retire(Client::Wifi));
-        assert(!hes_wcn_smmu_claim(g,&io,&workspace,ttbr,&p) && reads==beforeReads);
+        assert(!hes_wcn_smmu_claim(g,&io,&workspace,&p) && reads==beforeReads);
     }else{assert(g.activate(Client::Wifi) && g.retire(Client::Wifi));}
     puts("WCN SMMU claim: lock-held census and cross-client exclusions passed (no hardware writes).");
 }

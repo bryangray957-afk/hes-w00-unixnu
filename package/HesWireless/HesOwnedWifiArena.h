@@ -15,6 +15,9 @@ struct HesOwnedWifiView {
 };
 
 bool hes_wifi_owned_init();
+// Snapshot lock order, when both are needed: shared SMMU guard -> arena lock.
+// Arena functions never acquire the shared guard. Initialize before taking
+// that guard; the view only snapshots retained backing and never allocates.
 bool hes_wifi_owned_view(HesOwnedWifiView *out);
 void *hes_wifi_owned_alloc(size_t bytes, uint64_t *iova);
 void hes_wifi_owned_free(void *allocation);

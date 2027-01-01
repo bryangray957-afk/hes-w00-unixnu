@@ -424,7 +424,7 @@ def daily_check_args(base_str: str) -> str:
     # settings inherited from extra-args without adding unnecessary tokens.
     keys = {t.split("=", 1)[0] for t in base_str.split()}
     for key in ("hes-wifi", "hes-bt", "hes-haptics", "hes-audio-probe",
-                "hes-camera", "hes-flash", "hes-fan-test-pct"):
+                "hes-camera", "hes-flash", "hes-fan-test-pct", "hes-batt-oem"):
         if key in keys:
             overrides[key] = "0"
     # stderr-log only mirrors userspace fd2 to the debug console; with CDC
@@ -436,7 +436,7 @@ def fan_trial_args(base_str: str) -> str:
     overrides = {"hes-touch": "3", "hes-touch-wake": "0", "hes-usb-cdc": "2",
                  "hes-power": "1", "hes-fan": "3", "hes-fan-test-pct": "30"}
     keys = {t.split("=", 1)[0] for t in base_str.split()}
-    for key in ("hes-usb-host", "hes-batt-ocv", "hes-pwr-sleep", "hes-wifi", "hes-bt",
+    for key in ("hes-usb-host", "hes-batt-ocv", "hes-batt-oem", "hes-pwr-sleep", "hes-wifi", "hes-bt",
                 "hes-haptics", "hes-audio-probe", "hes-camera", "hes-flash"):
         if key in keys:
             overrides[key] = "0"
@@ -496,7 +496,7 @@ def main() -> int:
     ap.add_argument(
         "--default-entry",
         default="xnu",
-        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240", "xnu-p1", "xnu-p2", "xnu-p3", "xnu-p3o", "xnu-s1", "xnu-f1", "xnu-f2", "xnu-f3", "xnu-u1", "xnu-u2", "xnu-u3", "xnu-u3c", "xnu-a1", "xnu-a3", "xnu-w1", "xnu-w3", "xnu-c1", "xnu-c3", "xnu-daily-check"],
+        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240", "xnu-p1", "xnu-p2", "xnu-p3", "xnu-p3o", "xnu-p3g", "xnu-s1", "xnu-f1", "xnu-f2", "xnu-f3", "xnu-u1", "xnu-u2", "xnu-u3", "xnu-u3c", "xnu-a1", "xnu-a3", "xnu-w1", "xnu-w3", "xnu-c1", "xnu-c3", "xnu-daily-check"],
         help="Default menu entry ID",
     )
     ap.add_argument("--out-name", default="hes-chain-m4-kernel.efi", help="Output EFI filename under --out-dir")
@@ -693,6 +693,7 @@ def main() -> int:
             ("xnu-u3", "USB-C Host L3 macOS xHCI Stack + UCSI (CDC Off)", {"hes-usb-cdc": "0", "hes-usb-host": "3"}),
             ("xnu-u3c", "USB-C Host L3 macOS xHCI Stack (Early CDC Handoff)", {"hes-usb-cdc": "1", "hes-usb-host": "3"}),
             ("xnu-p3o", "Power L3 OCV Battery Estimator + Touch L3", {"hes-power": "3", "hes-batt-ocv": "1"}),
+            ("xnu-p3g", "Power L3 Honor OEM Read-Only Gauge GET + OCV Fallback", {"hes-power": "3", "hes-batt-ocv": "1", "hes-batt-oem": "1"}),
             ("xnu-s1", "Power Key Display Off/On (System Awake)", {"hes-pwr-sleep": "2", "hes-touch-wake": "0"}),
             ("xnu-a1", "Audio L1 Read-Only + Haptics L1 Probe", {"hes-audio-probe": "1", "hes-haptics": "1"}),
             ("xnu-a3", "Audio L1 Read-Only + Haptics L3 Stereo Trigger", {"hes-audio-probe": "1", "hes-haptics": "3"}),

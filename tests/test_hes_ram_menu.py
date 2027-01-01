@@ -94,6 +94,17 @@ class MenuTests(unittest.TestCase):
         for token in source.split():
             self.assertIn(token, result)
 
+    def test_honor_gauge_candidate_is_separate_from_joint_check(self):
+        menu = generate_menu('--stage4c', '--default-entry', 'xnu-p3g')
+        entry = next(e for e in menu['entry'] if e['id'] == 'xnu-p3g')
+        args = dict(t.split('=', 1) for t in entry['args'].split() if '=' in t)
+        self.assertEqual(args['hes-batt-oem'], '1')
+        self.assertEqual(args['hes-batt-ocv'], '1')
+        self.assertLessEqual(len(entry['args'].encode('ascii')), 1023)
+        for profile in (PACK.daily_check_args, PACK.fan_trial_args):
+            args = profile('hes-batt-oem=1').split()
+            self.assertIn('hes-batt-oem=0', args)
+
     def test_all_stage_modes_generate_valid_defaults(self):
         for flags in ((), ('--stage4a',), ('--stage4b',), ('--stage4c',)):
             with self.subTest(flags=flags):

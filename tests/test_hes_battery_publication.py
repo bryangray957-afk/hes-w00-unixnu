@@ -71,7 +71,7 @@ HARNESS = r"""
 #include "HesSoccpGlink.h"
 #include "HesBatteryOcv.h"
 #include "HesPowerBattery.cpp"
-static uint32_t level=3,battOcv=1;
+static uint32_t level=3,battOcv=1,battOem=0;
 static hes_battery_ocv ocvState;
 static hes_battery_format format={100,100,1,HES_NEGATIVE_CHARGES};
 static struct { bool thermal_fault; } fan;
@@ -79,6 +79,16 @@ static int source=-1;
 static uint32_t usbVbusOnline,usbVbusMv,usbVbusMa,usbVbusValid;
 static bool soccpMapFailed,initialized=true,usbLinkUp=true;
 static int32_t baldur_cpu_temp_dc() { return 350; }
+static std::map<std::string,uint32_t> bootArgs;
+static bool PE_parse_boot_argn(const char *name,void *value,size_t bytes) {
+  assert(bytes==sizeof(uint32_t));
+  auto it=bootArgs.find(name);
+  if(it==bootArgs.end())return false;
+  *static_cast<uint32_t *>(value)=it->second;return true;
+}
+static void configure() {
+/* PRODUCTION_CONFIG */
+}
 /* PRODUCTION_BATTERY */
 static void workerEvent(hes_soccp_result rc,const hes_power_poll &poll,uint64_t now,uint64_t &expiry) {
 /* PRODUCTION_WORKER_EVENT */
@@ -113,6 +123,15 @@ int main(int argc,char **argv) {
   assert(value("ExternalConnected")==1 && value("USBInputVoltageMV")==9000);
   assert(expiry==16000 && source==1 && usbVbusValid);
   IOService *original=hostPublished;
+  if(which==17 || which==18){
+    format={};battOcv=battOem=0;
+    bootArgs["hes-batt-oem"]=bootArgs["hes-batt-ocv"]=1;
+    if(which==18){bootArgs["hes-batt-temp-div"]=UINT32_MAX;bootArgs["hes-batt-pol"]=0;}
+    configure();
+    if(which==17)assert(format.units_per_percent==100 && format.units_per_c==100 &&
+                        format.units_per_ma==1 && format.polarity==HES_NEGATIVE_CHARGES);
+    else assert(format.units_per_c==UINT32_MAX && format.polarity==HES_CURRENT_UNVERIFIED);
+  }
   switch(which) {
   case 2:
     workerEvent(HES_SOCCP_READY,p,15999,expiry);
@@ -186,6 +205,29 @@ int main(int argc,char **argv) {
     workerEvent(HES_SOCCP_SAMPLE,p,3000,expiry); missingMeasurements();
     assert(!ocvState.ema_uv && expiry==18000);
     break;
+  case 13:
+  case 14:
+  case 15:
+  case 16:
+  case 17:
+  case 18:
+    p.raw[HES_BAT_CAPACITY]=5000; p.raw[HES_BAT_TEMP]=2700;
+    p.gauge_valid=true; p.gauge={5000,10000,5000};
+    if(which==14)p.gauge.full_mah=4000;
+    if(which==15)fan.thermal_fault=true;
+    workerEvent(HES_SOCCP_SAMPLE,p,2000,expiry);
+    if(which==15)missingMeasurements();
+    else if(which==14 || which==18)assert(value("CurrentCapacity")>90); // validated OCV fallback
+    else {
+      assert(value("CurrentCapacity")==50 && value("BatteryTemperatureDeciC")==350);
+      assert(!ocvState.ema_uv);
+      if(which==16){
+        p.gauge_valid=false;
+        workerEvent(HES_SOCCP_SAMPLE,p,3000,expiry);
+        assert(value("CurrentCapacity")>90 && ocvState.ema_uv);
+      }
+    }
+    break;
   default: assert(false);
   }
   assert(hostPublished==original && hostRegisters==1);
@@ -216,6 +258,10 @@ class BatteryPublication(unittest.TestCase):
         end = board.index('\n\t\t}\n\t\tif (fanLevel', start)
         harness = HARNESS.replace('/* PRODUCTION_BATTERY */', battery)
         harness = harness.replace('/* PRODUCTION_WORKER_EVENT */', board[start:end])
+        start = board.index('extern "C" void baldur_platform_ipc_start')
+        start = board.index('\tif (level == 3) {', start)
+        end = board.index('\n\tthread_t thread', start)
+        harness = harness.replace('/* PRODUCTION_CONFIG */', board[start:end])
         (directory/'check.cpp').write_text(harness, encoding='utf-8')
         flags = shlex.split(os.environ.get('HES_BATTERY_TEST_FLAGS', '-fsanitize=address,undefined -fno-omit-frame-pointer'))
         flags += ['-Wall', '-Wextra', '-Werror', '-I'+str(power), '-I'+str(directory)]
@@ -247,7 +293,10 @@ for number, label in enumerate(('no_fabricated_service', 'expiry_boundary', 'lin
         'corrupt_link', 'invalid_battery_preserves_valid_usb', 'charger_unplug',
         'invalid_samples_cannot_refresh', 'ocv_loss', 'fresh_recovery',
         'invalid_usb_does_not_stale_battery', 'thermal_fault_invalidates_ocv',
-        'invalid_battery_does_not_disable_usb_expiry'), start=1):
+        'invalid_battery_does_not_disable_usb_expiry',
+        'honor_oem_allows_real_fifty_percent', 'honor_placeholder_falls_back',
+        'honor_missing_temperature_does_not_publish', 'honor_not_carried_into_next_sweep',
+        'honor_real_boot_defaults', 'honor_explicit_invalid_boot_overrides'), start=1):
     setattr(BatteryPublication, 'test_'+label, battery_case(number))
 
 if __name__ == '__main__':

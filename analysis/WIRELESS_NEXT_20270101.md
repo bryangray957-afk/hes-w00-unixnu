@@ -26,3 +26,5 @@ MHI 现有 IPCR 设备由 qcom_mhi_qrtr 驱动；ADSP_0..3 由 mhi_satellite 驱
 2027-01-01 #48后续：蓝牙patch+NVM/流式接收与WLFW内存/就绪协议已审查合入94fe7ae，31组Stage/30000组报文及源码检查#101/#102、完整macOS #48通过；三份日志、归档/双manifest/内核哈希和30个强定义已核验。尚无新EFI或实机结果，真实无线owner/数据面、蓝牙HCI、自动温控、真休眠及其他日用目标仍active。见BUILD_48_CI_20270101.md/json；此前各条“未实现/未合入”仅描述当时状态。
 
 2027-01-01 后续源码候选：修正电量失联/过期仍保留旧百分比，以及WCN7850完整PHY窗口缺少PCS偏移。12项电量生产路径和无线协议/驱动主机回归经GCC/G++ ASan/UBSan与Clang O2通过，新增电量CI；新内核与实机结果尚待核验。详见POWER_PHY_FIX_20270101.md/json。真实无线owner/数据面、蓝牙HCI、自动温控、真休眠、精准电量和其他完整目标保持active。
+
+2027-01-01 OEM候选：只读20字节GET与532字节回复已接入共享SOCCP，独立期限和channel超时隔离、真实50%/OCV降级、启动单位配置及18项生产发布检查通过；GCC/G++ ASan/UBSan和Clang O2均通过，12项真实菜单检查通过，xnu-p3g为1007字节。尚无该候选完整内核或实机结果，默认关闭，不属于正在构建的#49。见HONOR_GAUGE_GET_20270101.md/json，完整目标仍active。

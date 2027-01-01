@@ -44,6 +44,7 @@ void hes_battery_invalidate(const hes_usb_input *);
 namespace {
 uint32_t started, level = 1;
 uint32_t battOcv = 0;
+uint32_t battOem = 0;
 hes_battery_ocv ocvState;
 uint32_t fanLevel = 0;
 uint32_t fanPpr = 2;
@@ -666,6 +667,29 @@ void battery(const hes_power_poll &poll)
 	}
 	static bool placeholderLogged = false;
 	hes_battery bat;
+	if (level == 3 && poll.gauge_valid && hes_power_gauge_valid(&poll.gauge)) {
+		hes_power_poll measured = poll;
+		// The scalar temperature can still be the unconfigured 27 C value.
+		// Use the same independently checked TSENS proxy as the OCV path.
+		bool temperatureOK = true;
+		if (placeholder && v[HES_BAT_TEMP] == 2700) {
+			const int32_t dc = baldur_cpu_temp_dc();
+			temperatureOK = !fan.thermal_fault && dc >= -200 && dc <= 850 &&
+			    (format.units_per_c == 10U || format.units_per_c == 100U);
+			if (temperatureOK) {
+				measured.raw[HES_BAT_TEMP] = dc * static_cast<int32_t>(format.units_per_c) / 10;
+				measured.valid |= 1U << HES_BAT_TEMP;
+			}
+		}
+		if (temperatureOK && hes_power_read_battery(&measured, &format, &bat)) {
+			ocvState = {};
+			printf("HES POWER: Honor OEM %u%% raw=%u full_mAh=%u remaining_mAh=%u\n",
+			       bat.percent, poll.gauge.capacity_hundredths,
+			       poll.gauge.full_mah, poll.gauge.remaining_mah);
+			hes_battery_publish(bat, usbOK ? &usb : nullptr);
+			return;
+		}
+	}
 	if (level == 3 && placeholder) {
 		// sweep() invalidates temperature on any missing or faulted sensor.
 		if (battOcv == 1 && !fan.thermal_fault &&
@@ -735,8 +759,10 @@ void worker(void *, wait_result_t)
 		}
 		if (active && soccpMapped && !initialized && now >= retry) {
 			initialized = hes_soccp_init(smem.words, HES_SMEM_BYTES, ipcc.words, mutex3.words);
-			if (initialized)
+			if (initialized) {
 				hes_soccp_set_battmgr_enabled(level >= 2U);
+				hes_soccp_set_gauge_enabled(level == 3U && battOem == 1U);
+			}
 			if (initialized || !retry)
 				printf("HES POWER: SOCCP %s %s\n", HES_PMIC_GLINK_CHANNEL,
 				       initialized ? "negotiating" : "waiting for SMEM");
@@ -822,14 +848,23 @@ extern "C" void baldur_platform_ipc_start(void)
 	if (!level && usbHostWanted < 3U)
 		return;
 	if (level == 3) {
-		uint32_t pol = 0;
 		(void)PE_parse_boot_argn("hes-batt-ocv", &battOcv, sizeof(battOcv));
+		(void)PE_parse_boot_argn("hes-batt-oem", &battOem, sizeof(battOem));
+		printf("HES POWER: Honor OEM read-only gauge GET=%u\n", battOem == 1U ? 1U : 0U);
+		// This opt-in profile uses the units observed on the HES-W00 scalar
+		// supply: hundredths of percent/C, mA, negative current into the pack.
+		// Explicit boot overrides below still undergo the decoder's checks.
+		if (battOem == 1U)
+			format = {100U, 100U, 1U, HES_NEGATIVE_CHARGES};
+		uint32_t pol = static_cast<uint32_t>(format.polarity);
 		(void)PE_parse_boot_argn("hes-batt-cap-div", &format.units_per_percent, sizeof(uint32_t));
 		(void)PE_parse_boot_argn("hes-batt-temp-div", &format.units_per_c, sizeof(uint32_t));
 		(void)PE_parse_boot_argn("hes-batt-ma-div", &format.units_per_ma, sizeof(uint32_t));
 		(void)PE_parse_boot_argn("hes-batt-pol", &pol, sizeof(pol));
 		if (pol == HES_POSITIVE_CHARGES || pol == HES_NEGATIVE_CHARGES)
 			format.polarity = static_cast<hes_current_polarity>(pol);
+		else
+			format.polarity = HES_CURRENT_UNVERIFIED;
 		printf("HES POWER: placeholder OCV=%d, gauge cap-div=%u temp-div=%u ma-div=%u pol=%u\n",
 		       battOcv == 1 ? 1 : 0,
 		       format.units_per_percent, format.units_per_c, format.units_per_ma,
@@ -867,7 +902,7 @@ extern "C" int baldur_power_mode_get(void)
 extern "C" int hes_soccp_usb_register(uint32_t owner, void (*on_state)(void *, bool),
                                       void (*on_rx)(void *, const uint8_t *, uint32_t), void *ctx)
 {
-	if (owner == 0U || owner == HES_BATTMGR_OWNER || !on_rx)
+	if (owner == 0U || owner == HES_BATTMGR_OWNER || owner == HES_HONOR_GAUGE_OWNER || !on_rx)
 		return -1;
 	IOLock *lk = getUsbLock();
 	if (!lk)

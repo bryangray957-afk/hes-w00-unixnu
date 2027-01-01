@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "../BaldurMacos27Services/HesAppsSmmuResources.h"
 #include "HesUsbHostHw.h"
 
 #ifdef __cplusplus
@@ -152,6 +153,10 @@ bool hes_usb_smmu_plan(uint32_t cr0, uint32_t id0, uint32_t id1, uint32_t id2,
                        const uint32_t *smrs, const uint32_t *s2crs, size_t stream_count,
                        const uint32_t *cb_sctlrs, size_t bank_count,
                        struct hes_usb_smmu_plan *out);
+bool hes_usb_smmu_plan_excluding(uint32_t cr0, uint32_t id0, uint32_t id1, uint32_t id2,
+                       const uint32_t *smrs, const uint32_t *s2crs, size_t stream_count,
+                       const uint32_t *cb_sctlrs, size_t bank_count,
+                       const struct hes_apps_smmu_resources *, struct hes_usb_smmu_plan *out);
 
 /* Populates 64 L1 entries (T0SZ=28, 1 GiB blocks): 0..1 unmapped, 2..63 WB-RWA ISH. */
 bool hes_usb_smmu_build_l1_identity(uint64_t *l1_entries, size_t count);

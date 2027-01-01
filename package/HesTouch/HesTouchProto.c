@@ -500,8 +500,17 @@ hes_touch_smmu_geometry(uint32_t cr0, uint32_t id0, uint32_t id1, uint32_t id2,
 enum hes_touch_smmu_refusal
 hes_touch_smmu_plan(const struct hes_touch_smmu_census *c, uint32_t sid, struct hes_touch_smmu_plan *out)
 {
+	return hes_touch_smmu_plan_excluding(c, sid, NULL, out);
+}
+
+enum hes_touch_smmu_refusal
+hes_touch_smmu_plan_excluding(const struct hes_touch_smmu_census *c, uint32_t sid,
+    const struct hes_apps_smmu_resources *held, struct hes_touch_smmu_plan *out)
+{
 	if (!c || !out || sid > 0x7fffU)
 		return HES_TOUCH_SMMU_UNSUPPORTED;
+	if (held && ((held->asids[HES_TOUCH_SMMU_ASID / 64] >> (HES_TOUCH_SMMU_ASID % 64)) & 1U))
+		return HES_TOUCH_SMMU_HELD;
 	struct hes_touch_smmu_geometry geo;
 	enum hes_touch_smmu_refusal status = hes_touch_smmu_geometry(c->cr0, c->id0, c->id1, c->id2, &geo);
 	if (status != HES_TOUCH_SMMU_OK)
@@ -513,7 +522,7 @@ hes_touch_smmu_plan(const struct hes_touch_smmu_census *c, uint32_t sid, struct 
 	for (uint32_t i = 0; i < geo.streams; ++i) {
 		uint32_t smr = c->smr[i];
 		if (!(smr & 0x80000000U)) {
-			if (stream == geo.streams)
+			if (stream == geo.streams && (!held || !((held->streams[i / 64] >> (i % 64)) & 1U)))
 				stream = i;
 			continue;
 		}
@@ -525,7 +534,8 @@ hes_touch_smmu_plan(const struct hes_touch_smmu_census *c, uint32_t sid, struct 
 		if (((smr ^ sid) & 0x7fffU & ~mask) == 0) {
 			/* An exact idle route may be redirected. Never take over a
 			 * live domain, or change the route for another SID. */
-			if (mask || reuse || (type == 0 && (c->sctlr[bank] & 1U)))
+			if (mask || reuse || (held && ((held->streams[i / 64] >> (i % 64)) & 1U)) ||
+			    (type == 0 && (c->sctlr[bank] & 1U)))
 				return HES_TOUCH_SMMU_AMBIGUOUS;
 			stream = i;
 			reuse = true;
@@ -536,7 +546,8 @@ hes_touch_smmu_plan(const struct hes_touch_smmu_census *c, uint32_t sid, struct 
 	if (stream == geo.streams)
 		return HES_TOUCH_SMMU_NO_STREAM;
 	for (uint32_t i = geo.first_bank; i < geo.banks; ++i) {
-		if (!reserved[i] && !(c->sctlr[i] & 1U)) {
+		if (!reserved[i] && !(c->sctlr[i] & 1U) &&
+		    (!held || !((held->banks[i / 64] >> (i % 64)) & 1U))) {
 			*out = (struct hes_touch_smmu_plan){ i, stream, reuse };
 			return HES_TOUCH_SMMU_OK;
 		}

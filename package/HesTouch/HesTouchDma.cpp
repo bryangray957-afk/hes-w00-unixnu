@@ -269,7 +269,7 @@ contextHealthy()
 	return contextOurs();
 }
 
-void
+bool
 unrouteStreamLocked()
 {
 	if (gDma.routed) {
@@ -279,10 +279,14 @@ unrouteStreamLocked()
 			wr(gDma.smmu, smrReg(gDma.plan.stream), 0U);
 			wr(gDma.smmu, s2crReg(gDma.plan.stream), gDma.oldS2cr);
 		}
-		gDma.routed = false;
 	}
 	wr(gDma.cb, kCbSctlr, 0U);
-	(void)tlbInvalidate();
+	const bool synced = tlbInvalidate();
+	const bool removed = synced && rd(gDma.cb, kCbSctlr) == 0U &&
+	    rd(gDma.smmu, smrReg(gDma.plan.stream)) == gCensus.smr[gDma.plan.stream] &&
+	    rd(gDma.smmu, s2crReg(gDma.plan.stream)) == gDma.oldS2cr;
+	if (removed) gDma.routed = false;
+	return removed;
 }
 
 bool
@@ -291,9 +295,12 @@ unrouteStream()
 	HesAppsSmmuGuard owner;
 	// Recheck after acquiring the table lock; the caller's prior observation
 	// cannot authorize overwriting a route that changed while waiting.
-	if (!owner || !contextOurs())
+	if (!owner)
 		return false;
-	unrouteStreamLocked();
+	if (!contextOurs() || !unrouteStreamLocked() || !owner.retire(HesAppsSmmuClient::Touch)) {
+		(void)owner.quarantine(HesAppsSmmuClient::Touch);
+		return false;
+	}
 	return true;
 }
 
@@ -302,6 +309,9 @@ smmuStart()
 {
 	HesAppsSmmuGuard owner;
 	if (!owner)
+		return -EBUSY;
+	HesAppsSmmuClaimState existing;
+	if (!owner.state(HesAppsSmmuClient::Touch, &existing) || existing != HesAppsSmmuClaimState::Free)
 		return -EBUSY;
 	if (!gDma.smmu) {
 		IODeviceMemory *mem = IODeviceMemory::withRange(HES_TOUCH_SMMU_PA, HES_TOUCH_SMMU_SIZE);
@@ -319,6 +329,8 @@ smmuStart()
 	gCensus.id1 = rd(s, 0x24U);
 	gCensus.id2 = rd(s, 0x28U);
 	struct hes_touch_smmu_geometry geo = {};
+	hes_apps_smmu_resources held{};
+	if (!owner.snapshot(&held)) return -EBUSY;
 	enum hes_touch_smmu_refusal refusal =
 	    hes_touch_smmu_geometry(gCensus.cr0, gCensus.id0, gCensus.id1, gCensus.id2, &geo);
 	if (refusal == HES_TOUCH_SMMU_OK) {
@@ -329,7 +341,7 @@ smmuStart()
 		for (uint32_t b = 0U; b < geo.banks; ++b) {
 			gCensus.sctlr[b] = rd(s, (geo.global_pages + b) * kPage + kCbSctlr);
 		}
-		refusal = hes_touch_smmu_plan(&gCensus, HES_TOUCH_SMMU_SID, &gDma.plan);
+		refusal = hes_touch_smmu_plan_excluding(&gCensus, HES_TOUCH_SMMU_SID, &held, &gDma.plan);
 	}
 	if (refusal != HES_TOUCH_SMMU_OK) {
 		printf("HES TOUCH: SMMU refused (%d) cr0=%08x id=%08x/%08x/%08x\n", static_cast<int>(refusal),
@@ -357,6 +369,14 @@ smmuStart()
 		return -EBUSY;
 	}
 
+	hes_apps_smmu_resources claim{};
+	claim.streams[stream / 64] = UINT64_C(1) << (stream % 64);
+	claim.banks[bank / 64] = UINT64_C(1) << (bank % 64);
+	claim.asids[HES_TOUCH_SMMU_ASID / 64] = UINT64_C(1) << (HES_TOUCH_SMMU_ASID % 64);
+	if (!owner.claim(HesAppsSmmuClient::Touch, claim)) return -EBUSY;
+	if (!owner.begin(HesAppsSmmuClient::Touch)) {
+		(void)owner.cancel(HesAppsSmmuClient::Touch); return -EBUSY;
+	}
 	/* Program the bank completely before any stream can reach it. */
 	gDma.ttbr0 = static_cast<uint32_t>(gDma.tables.pa[0]);
 	wr(gDma.cb, kCbSctlr, 0U);
@@ -372,11 +392,17 @@ smmuStart()
 	wr(gDma.cb, kCbMair1, 0U);
 	const bool synced = tlbInvalidate();
 	wr(gDma.cb, kCbFsr, rd(gDma.cb, kCbFsr));
-	wr(gDma.cb, kCbSctlr, kSctlrOn);
-	if (!synced || (rd(gDma.cb, kCbSctlr) & 1U) == 0U || rd(gDma.cb, kCbTtbr0Lo) != gDma.ttbr0 ||
-	    (rd(s, cba2rReg(bank)) & 1U) == 0U || ((rd(s, cbarReg(bank)) >> 16) & 3U) != 1U) {
+	if (synced) wr(gDma.cb, kCbSctlr, kSctlrOn);
+	if (!synced || rd(gDma.cb, kCbSctlr) != kSctlrOn ||
+	    rd(gDma.cb, kCbTtbr0Lo) != gDma.ttbr0 ||
+	    rd(gDma.cb, kCbTtbr0Hi) != (static_cast<uint32_t>(gDma.tables.pa[0] >> 32) | (HES_TOUCH_SMMU_ASID << 16)) ||
+	    rd(gDma.cb, kCbTtbr1Lo) != 0U || rd(gDma.cb, kCbTtbr1Hi) != 0U ||
+	    rd(gDma.cb, kCbTcr) != kTcr || rd(gDma.cb, kCbTcr2) != kTcr2 ||
+	    rd(gDma.cb, kCbMair0) != kMair0 || rd(gDma.cb, kCbMair1) != 0U ||
+	    rd(s, cba2rReg(bank)) != kCba2rVa64 || rd(s, cbarReg(bank)) != kCbarStage1) {
 		printf("HES TOUCH: SMMU bank %u readback failed (sync=%d)\n", bank, synced ? 1 : 0);
-		unrouteStreamLocked();
+		if (!unrouteStreamLocked() || !owner.retire(HesAppsSmmuClient::Touch))
+			(void)owner.quarantine(HesAppsSmmuClient::Touch);
 		return -EIO;
 	}
 
@@ -386,10 +412,15 @@ smmuStart()
 		wr(s, smrReg(stream), 0x80000000U | HES_TOUCH_SMMU_SID);
 	}
 	gDma.smr = rd(s, smrReg(stream));
-	if ((gDma.smr & 0xFFFF7FFFU) != (0x80000000U | HES_TOUCH_SMMU_SID) || !contextHealthy()) {
+	if (gDma.smr != (0x80000000U | HES_TOUCH_SMMU_SID) ||
+	    rd(s, s2crReg(stream)) != bank || !contextHealthy()) {
 		printf("HES TOUCH: SMMU stream %u readback failed (smr=%08x fsr=%08x)\n", stream, gDma.smr, gDma.lastFsr);
-		unrouteStreamLocked();
+		if (!unrouteStreamLocked() || !owner.retire(HesAppsSmmuClient::Touch))
+			(void)owner.quarantine(HesAppsSmmuClient::Touch);
 		return -EIO;
+	}
+	if (!owner.activate(HesAppsSmmuClient::Touch)) {
+		(void)owner.quarantine(HesAppsSmmuClient::Touch); return -EIO;
 	}
 	return 0;
 }

@@ -454,6 +454,9 @@ bool setupCoherentSmmu()
 		printf("HES USBHOST: shared SMMU lock unavailable\n");
 		return false;
 	}
+	HesAppsSmmuClaimState existing;
+	if (!owner.state(HesAppsSmmuClient::Usb, &existing) || existing != HesAppsSmmuClaimState::Free)
+		return false;
 	if (!mapWindow(gHostSmmu, HES_USB_SMMU_BASE, HES_USB_SMMU_BYTES, true)) {
 		printf("HES USBHOST: SMMU rw map failed\n");
 		return false;
@@ -481,7 +484,10 @@ bool setupCoherentSmmu()
 		cbSctlrs[b] = read32(&gHostSmmu, (pages + b) * 4096U);
 
 	struct hes_usb_smmu_plan plan = {};
-	if (!hes_usb_smmu_plan(cr0, id0, id1, id2, smrs, s2crs, streams, cbSctlrs, banks, &plan)) {
+	hes_apps_smmu_resources held{};
+	if (!owner.snapshot(&held) ||
+	    !hes_usb_smmu_plan_excluding(cr0, id0, id1, id2, smrs, s2crs, streams,
+	                                 cbSctlrs, banks, &held, &plan)) {
 		printf("HES USBHOST: SMMU plan failed cr0=%08x id0=%08x id1=%08x id2=%08x\n",
 		       cr0, id0, id1, id2);
 		return false;
@@ -521,6 +527,14 @@ bool setupCoherentSmmu()
 	const uint32_t tcrVal = 28U | (1U << 8) | (1U << 10) | (3U << 12) | (1U << 23);
 	const uint32_t sctlrVal = 1U | (1U << 1) | (1U << 2) | (1U << 5) | (1U << 12);
 
+	hes_apps_smmu_resources claim{};
+	claim.streams[plan.slot / 64] = UINT64_C(1) << (plan.slot % 64);
+	claim.banks[plan.bank / 64] = UINT64_C(1) << (plan.bank % 64);
+	claim.asids[0] = 1; // existing USB context uses ASID zero
+	if (!owner.claim(HesAppsSmmuClient::Usb, claim)) return false;
+	if (!owner.begin(HesAppsSmmuClient::Usb)) {
+		(void)owner.cancel(HesAppsSmmuClient::Usb); return false;
+	}
 	/* Program disabled context bank; use CB_TLBIASID (0x610) only — NEVER CB_TLBIALL (0x618). */
 	write32(&gHostSmmu, cbBase + 0x00U, 0U);
 	write32(&gHostSmmu, 0x1800U + 4U * plan.bank, 1U);
@@ -536,6 +550,9 @@ bool setupCoherentSmmu()
 	write32(&gHostSmmu, cbBase + 0x610U, 0U);   /* CB_TLBIASID */
 	write32(&gHostSmmu, cbBase + 0x7F0U, 0U);   /* CB_TLBSYNC */
 	waitBits(gHostSmmu, cbBase + 0x7F4U, 1U, 0U, 10U);
+	if (read32(&gHostSmmu, cbBase + 0x7F4U) & 1U) {
+		(void)owner.quarantine(HesAppsSmmuClient::Usb); return false;
+	}
 	write32(&gHostSmmu, cbBase + 0x58U, read32(&gHostSmmu, cbBase + 0x58U));
 	write32(&gHostSmmu, cbBase + 0x00U, sctlrVal);
 	write32(&gHostSmmu, 0xC00U + 4U * plan.slot, plan.bank);
@@ -544,13 +561,23 @@ bool setupCoherentSmmu()
 	const uint32_t rbSctlr = read32(&gHostSmmu, cbBase + 0x00U);
 	const uint32_t rbS2cr = read32(&gHostSmmu, 0xC00U + 4U * plan.slot);
 	const uint32_t rbSmr = read32(&gHostSmmu, 0x800U + 4U * plan.slot);
-	const bool ok = ((rbSctlr & 1U) != 0U) &&
-	                ((rbS2cr & 0xffU) == plan.bank) &&
-	                (rbSmr == (0x80000000U | HES_USB_SID));
+	const bool ok = rbSctlr == sctlrVal && rbS2cr == plan.bank &&
+	    rbSmr == (0x80000000U | HES_USB_SID) &&
+	    read32(&gHostSmmu, 0x1800U + 4U * plan.bank) == 1U &&
+	    read32(&gHostSmmu, 0x1000U + 4U * plan.bank) == cbarVal &&
+	    read32(&gHostSmmu, cbBase + 0x10U) == tcr2Val &&
+	    read32(&gHostSmmu, cbBase + 0x30U) == tcrVal &&
+	    read32(&gHostSmmu, cbBase + 0x20U) == static_cast<uint32_t>(tablePa) &&
+	    read32(&gHostSmmu, cbBase + 0x24U) == static_cast<uint32_t>(tablePa >> 32) &&
+	    read32(&gHostSmmu, cbBase + 0x28U) == 0U && read32(&gHostSmmu, cbBase + 0x2CU) == 0U &&
+	    read32(&gHostSmmu, cbBase + 0x38U) == 0xFFU && read32(&gHostSmmu, cbBase + 0x3CU) == 0U;
 	gSmmuInfo = plan.slot | (plan.bank << 16);
 	printf("HES USBHOST: SMMU S1 coherent slot=%u bank=%u reuse=%d ok=%d sctlr=%08x s2cr=%08x smr=%08x\n",
 	       plan.slot, plan.bank, plan.reuse_slot ? 1 : 0, ok ? 1 : 0, rbSctlr, rbS2cr, rbSmr);
-	return ok;
+	if (!ok || !owner.activate(HesAppsSmmuClient::Usb)) {
+		(void)owner.quarantine(HesAppsSmmuClient::Usb); return false;
+	}
+	return true;
 }
 
 void setUtmiAsPipe(bool utmi)

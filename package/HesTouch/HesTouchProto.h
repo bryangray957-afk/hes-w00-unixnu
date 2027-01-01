@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "../BaldurMacos27Services/HesAppsSmmuResources.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -355,12 +356,15 @@ enum hes_touch_smmu_refusal {
 	HES_TOUCH_SMMU_AMBIGUOUS,
 	HES_TOUCH_SMMU_NO_STREAM,
 	HES_TOUCH_SMMU_NO_BANK,
+	HES_TOUCH_SMMU_HELD,
 };
 
 enum hes_touch_smmu_refusal hes_touch_smmu_geometry(uint32_t cr0, uint32_t id0, uint32_t id1,
                                                     uint32_t id2, struct hes_touch_smmu_geometry *out);
 enum hes_touch_smmu_refusal hes_touch_smmu_plan(const struct hes_touch_smmu_census *c, uint32_t sid,
                                                 struct hes_touch_smmu_plan *out);
+enum hes_touch_smmu_refusal hes_touch_smmu_plan_excluding(const struct hes_touch_smmu_census *c,
+    uint32_t sid, const struct hes_apps_smmu_resources *, struct hes_touch_smmu_plan *out);
 
 /* IOVA layout: unmapped pages on both sides of each buffer catch overruns. */
 #define HES_TOUCH_IOVA_TX               0x10000000U

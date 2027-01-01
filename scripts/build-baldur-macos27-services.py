@@ -162,6 +162,7 @@ extern "C" IOService *native_aes_allocate(void) { return OSTypeAlloc(NativeAES);
         (svc_dir / "BaldurEthernet.cpp", []),
         (svc_dir / "BaldurAddonFw.cpp", []),
         (svc_dir / "HesAppsSmmu.cpp", []),
+        (svc_dir / "HesAppsSmmuClaims.cpp", []),
         (svc_dir / "NativeSoftGpu.cpp", []),
         (ane_dir / "BaldurVirtAne.cpp", []),
         (svc_dir / "Macos27Services.cpp", []),

@@ -535,8 +535,19 @@ bool hes_usb_smmu_plan(uint32_t cr0, uint32_t id0, uint32_t id1, uint32_t id2,
                        const uint32_t *cb_sctlrs, size_t bank_count,
                        struct hes_usb_smmu_plan *out)
 {
+	return hes_usb_smmu_plan_excluding(cr0, id0, id1, id2, smrs, s2crs, stream_count,
+	                                  cb_sctlrs, bank_count, NULL, out);
+}
+
+bool hes_usb_smmu_plan_excluding(uint32_t cr0, uint32_t id0, uint32_t id1, uint32_t id2,
+                       const uint32_t *smrs, const uint32_t *s2crs, size_t stream_count,
+                       const uint32_t *cb_sctlrs, size_t bank_count,
+                       const struct hes_apps_smmu_resources *held, struct hes_usb_smmu_plan *out)
+{
 	if (!out || !smrs || !s2crs || !cb_sctlrs)
 		return false;
+	/* This existing USB context uses ASID zero. Never borrow another lease. */
+	if (held && (held->asids[0] & 1U)) return false;
 	const uint32_t streams = id0 & 0xffu;
 	const uint32_t banks = id1 & 0xffu;
 	const uint32_t stage2 = (id1 >> 16) & 0xffu;
@@ -552,7 +563,7 @@ bool hes_usb_smmu_plan(uint32_t cr0, uint32_t id0, uint32_t id1, uint32_t id2,
 
 	const bool extended = (id0 & (1u << 8)) && (cr0 & (1u << 3));
 	const uint32_t mask_bits = extended ? 0xffffu : 0x7fffu;
-	uint64_t used[2] = {0, 0};
+	uint64_t used[2] = {held ? held->banks[0] : 0, held ? held->banks[1] : 0};
 	uint32_t matches = 0u;
 	uint32_t match_slot = UINT32_MAX;
 	uint32_t match_mask = 0u;
@@ -564,12 +575,13 @@ bool hes_usb_smmu_plan(uint32_t cr0, uint32_t id0, uint32_t id1, uint32_t id2,
 		const uint32_t s2cr = s2crs[i];
 		const bool valid = extended ? ((s2cr & (1u << 10)) != 0u) : ((smr & (1u << 31)) != 0u);
 		if (!valid) {
-			if (free_slot == UINT32_MAX)
+			if (free_slot == UINT32_MAX && (!held || !((held->streams[i / 64] >> (i % 64)) & 1U)))
 				free_slot = i;
 			continue;
 		}
 		const uint32_t mask = (smr >> 16) & mask_bits;
 		if (((smr ^ HES_USB_SID) & 0xffffu & ~mask) == 0u) {
+			if (held && ((held->streams[i / 64] >> (i % 64)) & 1U)) return false;
 			++matches;
 			match_slot = i;
 			match_mask = mask;

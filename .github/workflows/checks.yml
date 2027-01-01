@@ -129,8 +129,16 @@ jobs:
       - name: verify shared Apps SMMU lock
         working-directory: device
         run: |
+          set -euo pipefail
           python3 -m unittest discover -s tests -p 'test_hes_apps_smmu.py' -v
+          python3 -m unittest discover -s tests -p 'test_hes_apps_smmu_claims.py' -v
           python3 -m unittest discover -s tests -p 'test_hes_touch_smmu_owner.py' -v
+          python3 -m unittest discover -s tests -p 'test_hes_usb_smmu_owner.py' -v
+          mkdir -p /tmp/hes-shared-smmu-stack
+          for unit in package/BaldurMacos27Services/HesAppsSmmuClaims.cpp package/HesWireless/HesWcn7850SmmuClaim.cpp; do
+            g++ -std=c++17 -O2 -Wall -Wextra -Werror -Wframe-larger-than=2048 -fstack-usage \
+              -c "$unit" -o "/tmp/hes-shared-smmu-stack/$(basename "$unit").o"
+          done
 
       - name: verify shared Apps RSC request lifetime and runtime
         working-directory: device
@@ -185,6 +193,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_hes_honor_wifi_link_runtime.py' -v
           python3 -m unittest discover -s tests -p 'test_hes_apps_gcc.py' -v
           python3 -m unittest discover -s tests -p 'test_hes_wcn_smmu_plan.py' -v
+          python3 -m unittest discover -s tests -p 'test_hes_wcn_smmu_claim.py' -v
 
       - name: bound optimized production wireless C stack frames
         working-directory: device

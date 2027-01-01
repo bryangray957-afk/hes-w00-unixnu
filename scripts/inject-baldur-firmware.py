@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Inject locally extracted TB323FU /vendor/firmware blobs into an NGPUADD2 addon.
+"""Inject locally extracted HES-W00 /vendor/firmware blobs into an NGPUADD2 addon.
 
 Pure Python standard-library tool (works identically on Windows, macOS, and Linux).
 Zero proprietary firmware is ever committed to git; run this locally against the
-device's own extracted firmware directory:
+device's own extracted firmware directory. Only files present there are
+replaced; existing addon entries for absent optional files are preserved:
   - gen80200_gmu.bin
   - gen80200_sqe.fw
   - gen80200_aqe.fw
@@ -50,7 +51,18 @@ def inject_ngpuadd2(addon_in: Path, fw_dir: Path, addon_out: Path) -> int:
     if total_bytes < 24 or total_bytes > len(raw):
         raise SystemExit(f"ERROR: malformed NGPUADD2 length {total_bytes} (file {len(raw)})")
 
-    replace_names = {f"firmware/{name}" for name in BOARD_FW_NAMES}
+    # Snapshot selected inputs before dropping any original entry. A Wi-Fi-only
+    # directory must not remove the addon's GPU/touch/other radio firmware.
+    updates: dict[str, bytes] = {}
+    for fname in BOARD_FW_NAMES:
+        p = fw_dir / fname
+        if not p.is_file():
+            print(f"[!] Optional firmware absent, preserving any existing entry: {p}", file=sys.stderr)
+            continue
+        updates[fname] = p.read_bytes()
+    if not updates:
+        raise SystemExit(f"ERROR: no recognized HES-W00 firmware files found in {fw_dir}")
+    replace_names = {f"firmware/{name}" for name in updates}
     entries: list[tuple[str, int, int, bytes]] = []
     cursor = 24
     for idx in range(count):
@@ -71,20 +83,12 @@ def inject_ngpuadd2(addon_in: Path, fw_dir: Path, addon_out: Path) -> int:
         entries.append((name, mode, raw_size, packed))
 
     added = 0
-    for fname in BOARD_FW_NAMES:
-        p = fw_dir / fname
-        if not p.is_file():
-            print(f"[!] Optional firmware absent, skipping: {p}", file=sys.stderr)
-            continue
-        blob = p.read_bytes()
+    for fname, blob in updates.items():
         packed = zlib.compress(blob, 9)
         digest = hashlib.sha256(blob).hexdigest()
         entries.append((f"firmware/{fname}", 0o644, len(blob), packed))
         added += 1
         print(f"[+] firmware/{fname:20s} raw={len(blob):>8d} B  z={len(packed):>7d} B  sha256={digest}")
-
-    if added == 0:
-        raise SystemExit(f"ERROR: no recognized TB323FU firmware files found in {fw_dir}")
 
     body = bytearray()
     for name, mode, raw_size, packed in entries:

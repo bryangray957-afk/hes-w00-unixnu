@@ -87,6 +87,10 @@ jobs:
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_ram_menu.py' -v
 
+      - name: verify local firmware injection preserves existing addon entries
+        working-directory: device
+        run: python3 -m unittest discover -s tests -p 'test_hes_firmware_injection.py' -v
+
       - name: host-test production wireless Stage lifetime and DMA retention
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_wcn7850_stage.py' -v

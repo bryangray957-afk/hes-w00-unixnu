@@ -30,3 +30,5 @@ MHI 现有 IPCR 设备由 qcom_mhi_qrtr 驱动；ADSP_0..3 由 mhi_satellite 驱
 2027-01-01 OEM候选：只读20字节GET与532字节回复已接入共享SOCCP，独立期限和channel超时隔离、真实50%/OCV降级、启动单位配置及18项生产发布检查通过；GCC/G++ ASan/UBSan和Clang O2均通过，12项真实菜单检查通过，xnu-p3g为1007字节。尚无该候选完整内核或实机结果，默认关闭，不属于正在构建的#49。见HONOR_GAUGE_GET_20270101.md/json，完整目标仍active。
 
 2027-01-01 #49完整构建失败：实际XNU保护成员为chargingKey，生产代码和原测试替身均误用了isChargingKey。已修正替身并复现旧代码编译失败，再修正生产代码；18项生产启动/发布、12项菜单及OEM/原有电源回归经GCC/G++ ASan/UBSan和Clang O2重新通过。没有#49内核/EFI成功产物，下一次完整构建绑定新源码。见BUILD_49_FAILURE_20270101.md/json，全部完整目标仍active。
+
+2027-01-01 固件打包修复：只提供Wi-Fi文件时原注入器会删掉已有GPU/触控/其他无线槽；已改为仅替换实际提供的输入。旧代码2项失败，修复后4项真实脚本/独立解压回归通过，CI已加入。没有实际无线固件注入或硬件启动；内核源码与#50的aed0f6e相同。见FIRMWARE_INJECTION_FIX_20270101.md/json。

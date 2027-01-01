@@ -1,4 +1,9 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent -->
+
+<!-- STOCK_FW_20270101_BEGIN -->
+当前进展（2027-01-01，覆盖下方历史时态）：#50 内核源码 aed0f6e 的完整构建、检查 #111/#112、三份实际作业日志、双 manifest/内核摘要及 37 个强符号均已核验，未生成 EFI 或实机启动。打包修复 c08e2a1 的 #113/#114 和全部注入回归已核对。用户新提供原厂 ZIP 后，已提取无线原件，依据原厂 CNSS 分支准备两套 AMSS/PHY-M3/HES-W00 BDF/BT patch 本地 addon；两包各保留原 15 项、合计 19 项，未选择芯片修订或启动。四份原厂 NVM 因启用深度睡眠被当前生产传输拒绝；另四个仅改一字节的离线常醒候选通过生产解析/setup_init，仍未选择 board-ID 或注入。真实 owner/ITS/MSI/数据面/HCI 及全部日用目标继续 active。详见 BUILD_50_CI_20270101.md/json 与 STOCK_WIRELESS_FIRMWARE_20270101.md/json。
+<!-- STOCK_FW_20270101_END -->
+
 # 无线实机资源与实现缺口
 
 日期：2027-01-01（UTC+08:00）。本轮仅在 MagicOS 读取现有 PCI/MHI sysfs 元数据及过滤后的时钟摘要，没有切换无线开关、驱动绑定、直接 MMIO/配置空间访问或重启。数据见 STOCK_WIRELESS_RESOURCES_20270101.json。

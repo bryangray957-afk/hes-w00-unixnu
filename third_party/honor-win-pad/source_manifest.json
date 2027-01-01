@@ -137,6 +137,18 @@
       ],
       "change": "Adapt composed power/PCIe link order to shared supplies, bounded explicit MMIO, checked reset/clock/PHY/config/BAR, revision-selected cached firmware, disabled DMA and exclusive opt-in startup. Private stock PHY data remains local. Shared GCC vote updates join the retained GPU/touch/WLAN owner.",
       "diagnostic_change": "Modes3/4/5 retain supplies/maps on success and uncertainty; mode5 stops after bounded clocks with PERST low. No cleanup, firmware selection, fallthrough or retry."
+    },
+    "package/HesPower/HesSoccpGlink.c": {
+      "adapted_sha256": "03900ebfe5af17a77633fc05a9ecb7e2a5fa1fcd9cabd50e13928a7ffeabf18c",
+      "inputs": [
+        {
+          "repository": "xiangyongjun/UniXNU-Honor-Win-Pad",
+          "commit": "4b012c0a75a9c35283357d10c84422cf20bbc0b3",
+          "path": "hes/daily/HesSoccpGrant.h",
+          "sha256": "b92f4416100ec8b9af5aa00f7772afcb7b541f21a73f5c5d2afdb200343b38ac"
+        }
+      ],
+      "change": "Adapt request-latch timeout/backoff to the single local worker and all scalar/gauge/USB senders; preserve busy buffers, exact payloads and scalar GET epoch deadlines; ACK alone cannot retire a later unnumbered request."
     }
   }
 }

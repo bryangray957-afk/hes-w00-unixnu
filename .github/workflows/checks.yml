@@ -277,6 +277,10 @@ jobs:
             package/HesPower/HesPowerProto.c package/HesPower/HesSoccpGlink.c \
             -o /tmp/test_hes_honor_gauge
           /tmp/test_hes_honor_gauge
+          gcc $flags -Ipackage/HesPower tests/test_hes_soccp_intent.c \
+            package/HesPower/HesPowerProto.c package/HesPower/HesSoccpGlink.c \
+            -o /tmp/test_hes_soccp_intent
+          /tmp/test_hes_soccp_intent
           gcc $flags -Ipackage/HesCamera tests/test_hes_camera_proto.c \
             package/HesCamera/HesCameraProto.c -o /tmp/test_hes_camera_proto
           /tmp/test_hes_camera_proto

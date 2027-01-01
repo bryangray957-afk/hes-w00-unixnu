@@ -50,7 +50,16 @@ static struct {
 	hes_soccp_rx_fn client_rx;
 	void *client_ctx;
 	bool client_up;
-	uint32_t raw_intent_req;
+	/* One unnumbered request across scalar, gauge and auxiliary clients.
+	 * Adapted from Honor 4b012c0 HesSoccpGrant: retire only the request
+	 * latch on timeout; a busy buffer and a submitted DATA remain owned. */
+	struct {
+		uint32_t bytes;
+		uint64_t started;
+		unsigned backoff;
+	} grant;
+	uint64_t now;
+	bool clock_seen;
 } link;
 
 /* Bracket the nine readings with USB_ONLINE to detect a cable transition. */
@@ -279,7 +288,7 @@ static void disconnected(void)
 	invalidate();
 	link.ch = (struct channel){0};
 	link.closing = false;
-	link.raw_intent_req = 0;
+	memset(&link.grant, 0, sizeof(link.grant));
 	link.gauge.blocked = false; /* a new channel is a new no-transaction-ID epoch */
 }
 
@@ -324,6 +333,32 @@ static void deliver_packet(const uint8_t *packet, uint32_t total)
 		link.client_rx(link.client_ctx, packet, total);
 }
 
+static void grant_available(uint32_t size)
+{
+	if (!link.grant.bytes || size >= link.grant.bytes)
+		memset(&link.grant, 0, sizeof(link.grant));
+}
+
+static void request_intent(uint32_t bytes)
+{
+	if (link.grant.bytes || !link.clock_seen)
+		return;
+	if (control(INTENT_REQ, 1, bytes)) {
+		link.grant.bytes = bytes;
+		link.grant.started = link.now;
+	}
+}
+
+static void expire_intent(uint64_t now)
+{
+	static const uint32_t delays[] = { 1000U, 4000U, 15000U, 60000U };
+	if (link.grant.bytes && now - link.grant.started >= delays[link.grant.backoff]) {
+		link.grant.bytes = 0;
+		if (link.grant.backoff < 3U)
+			++link.grant.backoff;
+	}
+}
+
 static void remember_intent(uint32_t size, uint32_t id)
 {
 	struct channel *c = &link.ch;
@@ -332,7 +367,13 @@ static void remember_intent(uint32_t size, uint32_t id)
 	unsigned slot = REMOTE_COUNT;
 	for (unsigned i = 0; i < REMOTE_COUNT; ++i) {
 		if (c->tx[i].valid && c->tx[i].id == id) {
+			/* A duplicate advertisement cannot release or resize an in-flight
+			 * buffer. Only DONE[_REUSE] retires that DATA ownership. */
+			if (c->tx[i].busy)
+				return;
 			c->tx[i].size = size;
+			grant_available(size);
+			c->asked = false;
 			return;
 		}
 		if (!c->tx[i].valid)
@@ -343,6 +384,7 @@ static void remember_intent(uint32_t size, uint32_t id)
 		c->tx[slot].busy = false;
 		c->tx[slot].id = id;
 		c->tx[slot].size = size;
+		grant_available(size);
 		c->asked = false;
 	}
 }
@@ -431,6 +473,8 @@ static int receive(void)
 				if (c->tx[i].valid && c->tx[i].id == arg) {
 					c->tx[i].busy = false;
 					c->tx[i].valid = cmd == DONE_REUSE;
+					if (cmd == DONE_REUSE)
+						grant_available(c->tx[i].size);
 				}
 			}
 		}
@@ -441,8 +485,10 @@ static int receive(void)
 			return 0;
 		break;
 	case INTENT_ACK:
-		if (ours && !arg)
-			c->asked = false;
+		/* An ACK carries no request ID and is not an available buffer.
+		 * Both acceptance without INTENT and a lost/late denial recover at
+		 * the bounded request timeout, without flooding or clearing a newer
+		 * request. Only a usable INTENT/DONE_REUSE resets its backoff. */
 		break;
 	case DATA:
 	case CONT: {
@@ -543,10 +589,10 @@ static void progress(uint64_t now)
 		return;
 	}
 	if (!c->asked) {
-		c->asked = control(INTENT_REQ, 1, HES_BATTMGR_PACKET_BYTES);
-		if (!link.index)
-			link.deadline = now + 1500;
+		c->asked = true;
+		link.deadline = now + 1500;
 	}
+	request_intent(HES_BATTMGR_PACKET_BYTES);
 }
 
 bool hes_soccp_set_client(uint32_t owner, hes_soccp_state_fn on_state,
@@ -592,10 +638,7 @@ int hes_soccp_send_raw(const void *data, uint32_t len)
 			best = i;
 	}
 	if (best == REMOTE_COUNT) {
-		if (link.raw_intent_req < len) {
-			if (control(INTENT_REQ, 1, len))
-				link.raw_intent_req = len;
-		}
+		request_intent(len);
 		return -2;
 	}
 	uint8_t payload[8 + HES_SOCCP_MAX_PACKET];
@@ -611,7 +654,6 @@ int hes_soccp_send_raw(const void *data, uint32_t len)
 	if (!send_frame(DATA, 1, c->tx[best].id, payload, 8U + len))
 		return -2;
 	c->tx[best].busy = true;
-	link.raw_intent_req = 0;
 	return 0;
 }
 
@@ -622,6 +664,18 @@ enum hes_soccp_result hes_soccp_poll(uint64_t now, struct hes_power_poll *out)
 	*out = (struct hes_power_poll){0};
 	if (!link.desc || link.failed)
 		return HES_SOCCP_ERROR;
+	/* All request timestamps come from this single worker clock. Reject a
+	 * regression before issuing frames; use subtraction for grant expiry so
+	 * its bound does not wrap near UINT64_MAX. */
+	if (link.clock_seen && now < link.now) {
+		link.failed = true;
+		notify_client_state(false);
+		invalidate();
+		return HES_SOCCP_ERROR;
+	}
+	link.clock_seen = true;
+	link.now = now;
+	expire_intent(now);
 	if (!link.version)
 		link.version = control(VERSION, 1, 1);
 	if (!link.rx.words && !lookup(RX, 0, &link.rx))

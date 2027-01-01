@@ -36,7 +36,10 @@ void hes_soccp_set_battmgr_enabled(bool enabled);
 void hes_soccp_set_gauge_enabled(bool enabled);
 bool hes_soccp_is_up(void);
 /* Returns 0 on queued, -1 on invalid/down/oversize, -2 on temporary backpressure
- * (e.g. no free remote intent large enough; an INTENT_REQ has been issued). */
+ * (e.g. no free remote intent large enough). One outstanding INTENT_REQ is
+ * shared by scalar, gauge and auxiliary senders and expires with bounded
+ * backoff. ACKs alone do not grant a buffer. A successful DATA is never replayed
+ * by the transport. Call from the owner worker after its current poll. */
 int hes_soccp_send_raw(const void *data, uint32_t len);
 /* Only SAMPLE supplies a snapshot. Call periodically even between sweeps. */
 enum hes_soccp_result hes_soccp_poll(uint64_t now_ms, struct hes_power_poll *out);

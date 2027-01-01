@@ -1,5 +1,5 @@
 {
-  "recorded_local": "2027-01-01T22:19:38+08:00",
+  "recorded_local": "2027-01-01T22:27:20+08:00",
   "kernel_commit": "b6e08aebb396ae255df516310fd084a545eccbb9",
   "efi_sha256": "b0e711f192a796a5738355d70a46d099d88ed8ce7e396c786c47db8fbbfb4248",
   "issued_local": "2027-01-01T22:09:06+08:00",
@@ -214,7 +214,9 @@
       "message": "primary stop rc=0 verified=0xf output=1"
     }
   ],
-  "user_desktop_touch_motion_confirmation": "pending",
+  "user_touch_confirmation": "user_reported_pass",
+  "user_fan_audible_tactile_confirmation": "not_observed",
+  "user_feedback": "没留意风扇，触控正常",
   "latest_user_request": "试试风扇满速",
   "full_speed_tested": false,
   "automatic_thermal_control_tested": false,

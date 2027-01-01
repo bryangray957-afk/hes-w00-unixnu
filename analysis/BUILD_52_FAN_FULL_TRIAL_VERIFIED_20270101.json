@@ -1,0 +1,102 @@
+{
+  "recorded_local": "2027-01-01T22:42:09+08:00",
+  "source_commit": "596cf2653b125ba4bf8d642b79a8cce345d66244",
+  "ci_runs": [
+    {
+      "id": 53150959204,
+      "name": "stage4a-a840",
+      "run_number": 52,
+      "status": "completed",
+      "conclusion": "success",
+      "head_sha": "596cf2653b125ba4bf8d642b79a8cce345d66244",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53150959204",
+      "logs": [
+        {
+          "job_id": 164589802860,
+          "bytes": 143237,
+          "sha256": "5c2e263be1570c211e028453cfdfcefc71e12beae7117fbbffc296eb03d63997",
+          "proof": {
+            "prelink_finished": true,
+            "kernel_hash_recorded": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 53150933883,
+      "name": "checks",
+      "run_number": 122,
+      "status": "completed",
+      "conclusion": "success",
+      "head_sha": "596cf2653b125ba4bf8d642b79a8cce345d66244",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53150933883",
+      "logs": [
+        {
+          "job_id": 164589714838,
+          "bytes": 73843,
+          "sha256": "f1a6597f27bdef9d3931a866d5d8331435a0166cdce7c8f996924cf6ca9cce65",
+          "proof": {
+            "test_full_fan_trial_requires_separate_opt_in": true,
+            "Ran 13 tests": true,
+            "fan trial 30%: 189 deadline boundaries, 188 I/O faults": true,
+            "fan trial 100%: 189 deadline boundaries, 188 I/O faults": true,
+            "test_hes_fan_hw_proto: all tests passed (simulation only)": true,
+            "AUDIT RESULT: PASSED": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 53150928233,
+      "name": "checks",
+      "run_number": 121,
+      "status": "completed",
+      "conclusion": "success",
+      "head_sha": "596cf2653b125ba4bf8d642b79a8cce345d66244",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53150928233",
+      "logs": [
+        {
+          "job_id": 164589698050,
+          "bytes": 73243,
+          "sha256": "f556538cf62e487c488c4b7faef99f573c1ad2be06588de7ffc13311f504fbab",
+          "proof": {
+            "test_full_fan_trial_requires_separate_opt_in": true,
+            "Ran 13 tests": true,
+            "fan trial 30%: 189 deadline boundaries, 188 I/O faults": true,
+            "fan trial 100%: 189 deadline boundaries, 188 I/O faults": true,
+            "test_hes_fan_hw_proto: all tests passed (simulation only)": true,
+            "AUDIT RESULT: PASSED": true
+          }
+        }
+      ]
+    }
+  ],
+  "kernel_raw_sha256": "0254e2072c6948ca041b2da9df46f5a9c2617741894d8da5fe0b42beb76d0452",
+  "kernel_raw_bytes": 148865024,
+  "strong_text_symbols_verified": 46,
+  "fixed_profile_constants_found": true,
+  "package": {
+    "kernel_commit": "596cf2653b125ba4bf8d642b79a8cce345d66244",
+    "bundler_commit": "596cf2653b125ba4bf8d642b79a8cce345d66244",
+    "efi_name": "hes-chain-stage4c2-v52-fan-full-trial.efi",
+    "efi_bytes": 53479936,
+    "efi_sha256": "a0ac3882bb847afe2e2fb1bf486a1194fde0650a8a2ec4d9660c2f4041b2b509",
+    "blocks_verified": 188,
+    "menu_entries": 31,
+    "original_entries_preserved": true,
+    "default": "xnu-f4",
+    "profile": "fan-full-trial",
+    "profile_argument_bytes": 995,
+    "longest_entry": "xnu-a1",
+    "longest_argument_bytes": 1009,
+    "sleep_disabled": 1,
+    "hardware_booted": false
+  },
+  "full_speed_hardware_tested": false,
+  "active_fan_percent": 100,
+  "primary_window_ms": 3000,
+  "backup_deadline_ms": 5000,
+  "automatic_thermal_control": false,
+  "partition_writes": 0,
+  "target_actions_for_this_candidate": 0
+}

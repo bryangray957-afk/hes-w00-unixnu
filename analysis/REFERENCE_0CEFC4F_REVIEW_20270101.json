@@ -1,0 +1,30 @@
+{
+  "reviewed_local": "2027-01-01T22:30:47+08:00",
+  "fixed_reference_commit": "0cefc4f1f81a9441337b56d21e8183ca59263b83",
+  "fixed_previous_reference": "61b17e2c09f606c6107d07dff7f511e248f6ce3f",
+  "source_files_blob_verified": 510,
+  "executed_reference_code": false,
+  "observed_main_history": [
+    "61b17e2c09f606c6107d07dff7f511e248f6ce3f",
+    "1d7dcc7b23c58ea0f9d7c0cff2c211b3d9e99767",
+    "0cefc4f1f81a9441337b56d21e8183ca59263b83"
+  ],
+  "honor_directory_present_in_fixed_reference": true,
+  "findings": {
+    "bluetooth": "New one-owner lifecycle/quiesce and board-RF overlay. Classic pairing/audio/system-panel interoperability not proven by upstream LE observations.",
+    "fan": "New busy-lock vs tach distinction and startup grace. Preserve current project independently measured 30% transaction; do not replace by upstream shadow state.",
+    "lighting": "Multi-SUID discovery/inventory and ADSP routing. Backlight hardware success remains unconfirmed in upstream record.",
+    "usb3_otg": "USB/DP shared-lane arbitration and guarded takeover. Upstream Android/Fastboot 5Gb/s does not establish macOS speed; this project dock HID/replug already passed.",
+    "display": "AltMode notification protocol plus AUX/training/scanout chain, not a drop-in replacement for current stubs. Requires SOCCP client coexistence.",
+    "charging": "Read-only status and original firmware-managed contracts; upstream explicitly says supercharge not enabled and PD/PPS simulation only.",
+    "apple_id": "No complete, independently validated login repair found in reviewed public text; normal account login requires its own test after networking.",
+    "airdrop": "net_port.py removes isAwdl and publishes en0 only. Wi-Fi networking/BT visibility cannot establish AWDL or AirDrop."
+  },
+  "implementation_in_active_kernel": false,
+  "active_kernel_build": {
+    "run": 53150959204,
+    "number": 52,
+    "source_commit": "596cf2653b125ba4bf8d642b79a8cce345d66244"
+  },
+  "host_only_followup": "build/fan-next/port-mux-prototype; owner-multiplexing prototype passed existing power/gauge and added multi-owner fragmentation tests; not integrated or booted"
+}

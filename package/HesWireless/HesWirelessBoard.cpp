@@ -317,16 +317,19 @@ void sleepMs(void *, unsigned ms)
 
 void bluetooth(uint32_t level)
 {
-	hes_wcn_bt_fw fw;
+	hes_wcn_bt_setup setup = {};
 	const hes_wcn_bt_stage *stage = nullptr;
 	if (level == 3) {
 		stage = hes_wcn_staged_hmtbtfw20 ? hes_wcn_staged_hmtbtfw20() : nullptr;
 		if (!stage) {
-			printf("HES BT: no hmtbtfw20 firmware stage linked or available\n");
+			printf("HES BT: no validated hmtbtfw20/hmtnv20 stage with UART lifecycle available\n");
 			return;
 		}
-		if (!stage->set_rate || !hes_wcn_bt_fw_init(&fw, stage->file, stage->size)) {
-			printf("HES BT: invalid hmtbtfw20 image or missing UART rate hook\n");
+		if (!stage->set_rate || !stage->nvm || !stage->nvm_size ||
+		    !stage->lifecycle.stop || !stage->lifecycle.restart ||
+		    !hes_wcn_bt_setup_init(&setup, stage->file, stage->size,
+		                           stage->nvm, stage->nvm_size)) {
+			printf("HES BT: invalid hmtbtfw20/hmtnv20 image or missing UART lifecycle/rate hook\n");
 			return;
 		}
 	}
@@ -362,11 +365,14 @@ void bluetooth(uint32_t level)
 	Windows bus;
 	const hes_wcn_bt_io io = {&bus, Windows::read, Windows::write, sleepMs};
 	if (stage) {
-		// Download rechecks the inherited FIFO UART before switching rates.
-		if (mapUart(bus, true) && hes_wcn_bt_download(&fw, &io, stage->set_rate))
-			printf("HES BT: hmtbtfw20 download and version check complete\n");
+		// Owner stop/restart bracket the single local rate change; setup
+		// rechecks the inherited FIFO UART and validates every event.
+		if (mapUart(bus, true) &&
+		    hes_wcn_bt_setup_run(&setup, &io, stage->set_rate, &stage->lifecycle))
+			printf("HES BT: hmtbtfw20/hmtnv20 setup complete\n");
 		else
-			printf("HES BT: hmtbtfw20 download failed phase=%u\n", unsigned(fw.phase));
+			printf("HES BT: hmtbtfw20/hmtnv20 setup failed phase=%u\n",
+			       unsigned(setup.phase));
 		return;
 	}
 	hes_wcn_bt_complete event;

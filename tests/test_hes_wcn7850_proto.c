@@ -467,12 +467,16 @@ test_h4(void)
 #pragma weak hes_wcn_fw_event
 #pragma weak hes_wcn_fw_wlfw
 #pragma weak hes_wcn_bt_tlv_parse
+#pragma weak hes_wcn_bt_patch_parse
+#pragma weak hes_wcn_bt_nvm_parse
 #pragma weak hes_wcn_bt_edl
 #pragma weak hes_wcn_bt_baud
 #pragma weak hes_wcn_bt_fw_init
 #pragma weak hes_wcn_bt_fw_next
 #pragma weak hes_wcn_bt_fw_ack
 #pragma weak hes_wcn_bt_download
+#pragma weak hes_wcn_bt_setup_init
+#pragma weak hes_wcn_bt_setup_run
 #pragma weak hes_wcn_stage_plan
 #pragma weak hes_wcn_stage_blob
 #pragma weak hes_wcn_stage_prepare
@@ -804,6 +808,65 @@ static void patch_image(uint8_t *file, size_t n)
 		file[i] = (uint8_t)i;
 }
 
+static size_t nvm_tag(uint8_t *file, size_t at, uint16_t id, uint16_t len,
+                      const uint8_t *data)
+{
+	put16(file + at, id);
+	put16(file + at + 2, len);
+	memset(file + at + 4, 0, 8);
+	if (len)
+		memcpy(file + at + 12, data, len);
+	return at + 12 + len;
+}
+
+static size_t nvm_finish(uint8_t *file, size_t end, bool outer4)
+{
+	size_t base = outer4 ? 8 : 4;
+	assert(end > base);
+	put32(file + base - 4, HES_BT_NVM | (uint32_t)(end - base) << 8);
+	if (outer4)
+		put32(file, 4U | (uint32_t)(end - 4) << 8);
+	return end;
+}
+
+/* One direct type-2 NVM with HCI data[1] at file offset 243 (second segment),
+ * BD_ADDR, deep-sleep and an unknown trailing tag. */
+static size_t build_setup_nvm(uint8_t *file)
+{
+	static const uint8_t bd[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x60 };
+	uint8_t pad[214];
+	for (size_t i = 0; i < sizeof(pad); ++i)
+		pad[i] = (uint8_t)(0x80 + i);
+	size_t at = 4;
+	at = nvm_tag(file, at, 0x55, sizeof(pad), pad);
+	assert(at == 230);
+	const uint8_t hci[5] = { 0x01, 0x00, 0x5a, 0xa5, 0x77 };
+	at = nvm_tag(file, at, 17, sizeof(hci), hci);
+	assert(at == 247);
+	const uint8_t deep[2] = { 0x02, 0x33 };
+	at = nvm_tag(file, at, 27, sizeof(deep), deep);
+	assert(at == 261);
+	at = nvm_tag(file, at, 2, sizeof(bd), bd);
+	assert(at == 279);
+	uint8_t tail[100];
+	memset(tail, 0x5c, sizeof(tail));
+	at = nvm_tag(file, at, 0x99, sizeof(tail), tail);
+	assert(at == 391);
+	return nvm_finish(file, at, false);
+}
+
+static size_t build_small_nvm(uint8_t *file, bool outer4)
+{
+	static const uint8_t bd[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x60 };
+	const uint8_t hci[3] = { 0x01, 0x00, 0x00 };
+	const uint8_t deep[1] = { 0x02 };
+	size_t at = outer4 ? 8 : 4;
+	at = nvm_tag(file, at, 2, sizeof(bd), bd);
+	at = nvm_tag(file, at, 17, sizeof(hci), hci);
+	at = nvm_tag(file, at, 27, sizeof(deep), deep);
+	return nvm_finish(file, at, outer4);
+}
+
 static void test_stage_plan(void)
 {
 	struct hes_wcn_reservation r = {
@@ -900,6 +963,27 @@ static void test_stage_blobs(void)
 	assert(!hes_wcn_stage_blob(HES_WCN_BT_PATCH, patch + 1, 28));
 	uint8_t nvm[17] = {HES_BT_NVM, 13, 0, 0, 1, 0, 1};
 	assert(!hes_wcn_stage_blob(HES_WCN_BT_PATCH, nvm, sizeof(nvm)));
+
+	uint8_t bt_patch[30] = {0}, nvm_small[64] = {0}, nvm_outer[64] = {0};
+	patch_image(bt_patch + 1, 29);
+	const size_t nvm_small_len = build_small_nvm(nvm_small + 1, false);
+	const size_t nvm_outer_len = build_small_nvm(nvm_outer + 1, true);
+	assert(nvm_small_len == 50 && nvm_outer_len == 54);
+	for (unsigned mode = 0; mode <= 3; ++mode) {
+		bt_patch[1 + 14] = (uint8_t)mode;
+		assert(hes_wcn_stage_blob(HES_WCN_BT_PATCH, bt_patch + 1, 29));
+	}
+	bt_patch[1 + 14] = 4;
+	assert(!hes_wcn_stage_blob(HES_WCN_BT_PATCH, bt_patch + 1, 29));
+	bt_patch[1 + 14] = 0;
+	assert(hes_wcn_stage_blob(HES_WCN_BT_NVM, nvm_small + 1, nvm_small_len));
+	assert(hes_wcn_stage_blob(HES_WCN_BT_NVM, nvm_outer + 1, nvm_outer_len));
+	assert(!hes_wcn_stage_blob(HES_WCN_BT_NVM, nvm_small + 1, nvm_small_len - 1));
+	assert(!hes_wcn_stage_blob(HES_WCN_BT_NVM, nvm_small + 1, nvm_small_len + 1));
+	assert(!hes_wcn_stage_blob(HES_WCN_BT_NVM, nvm_small + 1, HES_WCN_BT_MAX + 1));
+	nvm_small[1 + 34] = 0x80; /* HCI tag data[0]: in-band sleep */
+	assert(!hes_wcn_stage_blob(HES_WCN_BT_NVM, nvm_small + 1, nvm_small_len));
+	nvm_small[1 + 34] = 0x01;
 
 	struct hes_wcn_fw_plan plan;
 	assert(hes_wcn_stage_prepare(&layout, board, 2, &plan));
@@ -1168,6 +1252,830 @@ static void test_bt_fw(void)
 	assert(!hes_wcn_bt_download(&fw, &io, uart_rate) && u.sleeps == 100);
 }
 
+enum setup_fault {
+	SETUP_FAULT_NONE, SETUP_FAULT_NEGATIVE, SETUP_FAULT_WRONG_TYPE,
+	SETUP_FAULT_TRUNCATED, SETUP_FAULT_TIMEOUT, SETUP_FAULT_LATE_VENDOR,
+	SETUP_FAULT_CMD_STATUS_ERROR, SETUP_FAULT_CMD_STATUS_OK,
+	SETUP_FAULT_WRONG_OPCODE, SETUP_FAULT_MALFORMED,
+	SETUP_FAULT_TOO_MANY_IGNORED
+};
+
+struct fake_setup {
+	uint32_t status, m_clk, s_clk, rx_irq;
+	uint8_t tx[4 + UINT8_MAX];
+	size_t tx_size, tx_sent;
+	/* Flat RX byte FIFO: events are not padded or word-aligned. */
+	uint8_t rx[1024];
+	size_t rx_len, rx_pos;
+	unsigned rx_chunk; /* 0 = natural 32-bit words; 1..4 = partial words */
+	uint8_t cmds[20][4 + UINT8_MAX];
+	size_t cmd_len[20];
+	unsigned commands, sleeps;
+	unsigned patch_segments, patch_mode, patch_seen;
+	uint16_t bid_hi, bid_lo;
+	unsigned fault_cmd;
+	enum setup_fault fault;
+	bool bdaddr_bad;
+	unsigned stops, rests, rates;
+	bool stop_fail, restart_fail, rate_fail;
+	char order[16];
+	size_t order_len;
+};
+
+static void setup_mark(struct fake_setup *s, char c)
+{
+	assert(s->order_len + 1 < sizeof(s->order));
+	s->order[s->order_len++] = c;
+}
+
+static void setup_queue_event(struct fake_setup *s, const uint8_t *ev, size_t n)
+{
+	if (s->rx_pos == s->rx_len)
+		s->rx_pos = s->rx_len = 0;
+	assert(n && n <= sizeof(s->rx) - s->rx_len);
+	memcpy(s->rx + s->rx_len, ev, n);
+	s->rx_len += n;
+}
+
+static void setup_respond(struct fake_setup *s, unsigned idx,
+                          const uint8_t *cmd, size_t len)
+{
+	const uint16_t op = get16(cmd + 1);
+	const uint8_t *p = cmd + 4;
+	const size_t plen = len - 4;
+	const enum setup_fault fault = idx == s->fault_cmd ? s->fault : SETUP_FAULT_NONE;
+	uint8_t ev[32] = {0};
+	size_t n = 0;
+
+	if (op == 0xfc48) {
+		/* WCN7850 handles the baud command without a controller ACK. */
+		setup_mark(s, 'B');
+		return;
+	}
+	if (op == 0xfc17 && plen == 2 && p[0] == 0x14 && p[1] == 0) {
+		static const uint8_t cc[] = { 4, 0x0e, 4, 1, 0x17, 0xfc, 0 };
+		memcpy(ev, cc, sizeof(cc));
+		n = sizeof(cc);
+	} else if (op == 0x0c03 && !plen) {
+		static const uint8_t cc[] = { 4, 0x0e, 4, 1, 0x03, 0x0c, 0 };
+		memcpy(ev, cc, sizeof(cc));
+		n = sizeof(cc);
+	} else if (op == 0x1001 && !plen) {
+		/* Independent Read Local Version reply, opcode 0x1001:
+		 * status 0, hci_ver 0x0c, hci_rev 0x1234, lmp_ver 0x0d,
+		 * manufacturer 0x001d, lmp_subver 0x5678. */
+		static const uint8_t cc[] = {
+			4, 0x0e, 12, 1, 0x01, 0x10,
+			0x00, 0x0c, 0x34, 0x12, 0x0d, 0x1d, 0x00, 0x78, 0x56
+		};
+		memcpy(ev, cc, sizeof(cc));
+		n = sizeof(cc);
+	} else if (op == 0x1009 && !plen) {
+		/* Independent Read BD_ADDR reply, opcode 0x1009. */
+		static const uint8_t cc[] = {
+			4, 0x0e, 10, 1, 0x09, 0x10,
+			0x00, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60
+		};
+		memcpy(ev, cc, sizeof(cc));
+		n = sizeof(cc);
+		if (s->bdaddr_bad)
+			ev[n - 1] ^= 0x40;
+	} else if (op == 0xfc00 && plen == 1 && p[0] == 0x23) {
+		/* Board ID reply: cresp 0, rtype 0x23, 3 data bytes. */
+		const uint8_t cc[] = {
+			4, 0x0e, 8, 1, 0x00, 0xfc, 0x00, 0x23, 0x7f,
+			(uint8_t)s->bid_hi, (uint8_t)s->bid_lo
+		};
+		memcpy(ev, cc, sizeof(cc));
+		n = sizeof(cc);
+	} else if (op == 0xfc00 && plen == 1 && p[0] == 0x20) {
+		static const uint8_t cc[] = {
+			4, 0x0e, 8, 1, 0x00, 0xfc, 0x00, 0x20, 2, 'T', '1'
+		};
+		memcpy(ev, cc, sizeof(cc));
+		n = sizeof(cc);
+	} else if (op == 0xfc00 && plen >= 3 && p[0] == 0x1e) {
+		bool patch = s->patch_seen < s->patch_segments;
+		unsigned seg = patch ? s->patch_seen++ : 0;
+		if (patch && (s->patch_mode == 1 || s->patch_mode == 3) &&
+		    seg + 1 < s->patch_segments && p[1] == 243)
+			return;
+		static const uint8_t cc[] = { 4, 0x0e, 5, 1, 0x00, 0xfc, 0x00, 0x1e };
+		memcpy(ev, cc, sizeof(cc));
+		n = sizeof(cc);
+	} else {
+		assert(!"unexpected setup command");
+		return;
+	}
+
+	if (fault == SETUP_FAULT_TIMEOUT)
+		return;
+	if (fault == SETUP_FAULT_MALFORMED) {
+		static const uint8_t bad[] = { 1, 0x34, 0x12, 0 };
+		setup_queue_event(s, bad, sizeof(bad));
+		return;
+	}
+	if (fault == SETUP_FAULT_TOO_MANY_IGNORED) {
+		static const uint8_t mismatch[] = { 4, 0x0e, 4, 1, 0x34, 0x12, 0 };
+		for (unsigned i = 0; i < 8; ++i)
+			setup_queue_event(s, mismatch, sizeof(mismatch));
+	}
+	if (fault == SETUP_FAULT_LATE_VENDOR) {
+		/* 5-byte event immediately followed by the awaited 8-byte CC. */
+		static const uint8_t vendor[] = { 4, 0xff, 2, 0x92, 1 };
+		setup_queue_event(s, vendor, sizeof(vendor));
+	}
+	if (fault == SETUP_FAULT_CMD_STATUS_ERROR) {
+		const uint8_t cs[] = { 4, 0x0f, 4, 1, 1, cmd[1], cmd[2] };
+		setup_queue_event(s, cs, sizeof(cs));
+		return;
+	}
+	if (fault == SETUP_FAULT_CMD_STATUS_OK) {
+		const uint8_t cs[] = { 4, 0x0f, 4, 0, 1, cmd[1], cmd[2] };
+		setup_queue_event(s, cs, sizeof(cs));
+	}
+	if (fault == SETUP_FAULT_WRONG_OPCODE) {
+		static const uint8_t wrong[] = { 4, 0x0e, 4, 1, 0x34, 0x12, 0 };
+		setup_queue_event(s, wrong, sizeof(wrong));
+	}
+	if (fault == SETUP_FAULT_NEGATIVE)
+		ev[6] = 1;
+	if (fault == SETUP_FAULT_WRONG_TYPE)
+		ev[7] ^= 0x01;
+	if (fault == SETUP_FAULT_TRUNCATED && n > 4) {
+		--n;
+		--ev[2];
+	}
+	setup_queue_event(s, ev, n);
+}
+
+static bool setup_read(void *ctx, uint64_t pa, uint32_t *v)
+{
+	struct fake_setup *s = ctx;
+	if (pa >= HES_WCN_GCC_QUP3 && pa <= HES_WCN_GCC_QUP3 + 0x1c) {
+		*v = 1;
+		return true;
+	}
+	if (pa == HES_WCN_GCC_SE5) {
+		*v = 1;
+		return true;
+	}
+	if (pa == HES_WCN_QUP3_BASE + 4) {
+		*v = 1;
+		return true;
+	}
+	switch (pa - HES_WCN_BT_UART_BASE) {
+	case 0x40: *v = s->status; break;
+	case 0x48: *v = s->m_clk; break;
+	case 0x4c: *v = s->s_clk; break;
+	case 0x68: *v = 0x200; break;
+	case 0x260: case 0x284: *v = 0x4380e; break;
+	case 0x264: case 0x288: *v = 0xc3e0e; break;
+	case 0x268: case 0x28c: *v = 8; break;
+	case 0x630: *v = 1U << 27; break;
+	case 0x64: case 0x258: case 0x25c: case 0x26c: case 0x280:
+	case 0x610: case 0x800: *v = 0; break;
+	case 0x640: *v = s->rx_irq; break;
+	case 0x804: {
+		size_t bytes = s->rx_len - s->rx_pos;
+		if (s->rx_chunk) {
+			unsigned valid = bytes ? (unsigned)bytes : 0;
+			if (valid > s->rx_chunk)
+				valid = s->rx_chunk;
+			*v = valid ? (1U | 0x80000000U | (valid << 28)) : 0;
+			break;
+		}
+		*v = (uint32_t)((bytes + 3) / 4);
+		if (*v == 1) {
+			unsigned valid = (unsigned)(bytes % 4);
+			if (!valid)
+				valid = 4;
+			*v |= 0x80000000U | (valid << 28);
+		}
+		break;
+	}
+	case 0x780: {
+		size_t bytes = s->rx_len - s->rx_pos;
+		assert(bytes);
+		size_t take = 4;
+		if (bytes < take)
+			take = bytes;
+		if (s->rx_chunk && s->rx_chunk < take)
+			take = s->rx_chunk;
+		*v = 0;
+		for (size_t i = 0; i < take; ++i)
+			*v |= (uint32_t)s->rx[s->rx_pos++] << (8 * i);
+		break;
+	}
+	default: return false;
+	}
+	return true;
+}
+
+static bool setup_write(void *ctx, uint64_t pa, uint32_t v)
+{
+	struct fake_setup *s = ctx;
+	switch (pa - HES_WCN_BT_UART_BASE) {
+	case 0x270:
+		assert(v && v <= sizeof(s->tx) && s->tx_sent == s->tx_size);
+		s->tx_size = v;
+		s->tx_sent = 0;
+		return true;
+	case 0x600:
+		assert(v == (1U << 27) && s->tx_size);
+		return true;
+	case 0x700:
+		assert(s->tx_sent < s->tx_size);
+		for (unsigned i = 0; i < 4 && s->tx_sent < s->tx_size; ++i, v >>= 8)
+			s->tx[s->tx_sent++] = (uint8_t)v;
+		assert(!v);
+		if (s->tx_sent == s->tx_size) {
+			assert(s->commands < COUNT(s->cmds));
+			memcpy(s->cmds[s->commands], s->tx, s->tx_size);
+			s->cmd_len[s->commands] = s->tx_size;
+			setup_respond(s, ++s->commands, s->tx, s->tx_size);
+		}
+		return true;
+	default: return false;
+	}
+}
+
+static void setup_sleep(void *ctx, unsigned ms)
+{
+	struct fake_setup *s = ctx;
+	s->sleeps += ms;
+}
+
+static bool setup_rate(const struct hes_wcn_bt_io *io, uint32_t baud)
+{
+	struct fake_setup *s = io->ctx;
+	assert(baud == 3000000U);
+	assert(s->stops == 1 && s->rests == 0);
+	assert(!(s->status & ((1U << 0) | (1U << 12))));
+	setup_mark(s, 'F');
+	++s->rates;
+	return !s->rate_fail;
+}
+
+static bool setup_stop(void *ctx)
+{
+	struct fake_setup *s = ctx;
+	++s->stops;
+	setup_mark(s, 'S');
+	if (s->stop_fail)
+		return false;
+	s->status = 0;
+	return true;
+}
+
+static bool setup_restart(void *ctx)
+{
+	struct fake_setup *s = ctx;
+	++s->rests;
+	setup_mark(s, 'R');
+	if (s->restart_fail)
+		return false;
+	s->status = 1U << 12;
+	return true;
+}
+
+static bool setup_trial(const uint8_t *patch, size_t patch_len,
+                        const uint8_t *nvm, size_t nvm_len,
+                        unsigned patch_segments, unsigned patch_mode,
+                        unsigned fault_cmd, enum setup_fault fault,
+                        struct hes_wcn_bt_setup *out, struct fake_setup *s)
+{
+	*out = (struct hes_wcn_bt_setup){0};
+	*s = (struct fake_setup){
+		.status = 1U << 12, .m_clk = 0x11, .s_clk = 0x11,
+		.patch_segments = patch_segments, .patch_mode = patch_mode,
+		.bid_hi = 0x12, .bid_lo = 0x34, .fault_cmd = fault_cmd,
+		.fault = fault
+	};
+	struct hes_wcn_bt_io io = { s, setup_read, setup_write, setup_sleep };
+	const struct hes_wcn_bt_uart_lifecycle life = { s, setup_stop, setup_restart };
+	assert(hes_wcn_bt_setup_init(out, patch, patch_len, nvm, nvm_len));
+	return hes_wcn_bt_setup_run(out, &io, setup_rate, &life);
+}
+
+static void test_bt_nvm(void)
+{
+	uint8_t nvm[512] = {0}, copy[512] = {0}, outer[64] = {0};
+	struct hes_wcn_bt_nvm v;
+	const size_t n = build_setup_nvm(nvm);
+	assert(hes_wcn_bt_nvm_parse(nvm, n, &v));
+	assert(v.file == nvm && v.size == n && v.set_offset == 4 &&
+	       v.set_size == n - 4 && v.has_bdaddr);
+	const uint8_t bd[6] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x60 };
+	assert(!memcmp(v.bdaddr, bd, 6));
+	assert(v.bdaddr[5] != 0);
+
+	const size_t o = build_small_nvm(outer, true);
+	assert(hes_wcn_bt_nvm_parse(outer, o, &v));
+	assert(v.size == o && v.set_offset == 8 && v.set_size == o - 8 &&
+	       v.has_bdaddr && !memcmp(v.bdaddr, bd, 6));
+	assert(hes_wcn_bt_nvm_parse(outer, o - 1, &v) == false);
+	assert(hes_wcn_bt_nvm_parse(outer, 4, &v) == false);
+	assert(hes_wcn_bt_nvm_parse(NULL, o, &v) == false);
+	assert(hes_wcn_bt_nvm_parse(outer, o, NULL) == false);
+	assert(hes_wcn_bt_nvm_parse(nvm, 0, &v) == false);
+	assert(hes_wcn_bt_nvm_parse(nvm, SIZE_MAX, &v) == false);
+
+	memcpy(copy, nvm, n);
+	put16(copy + 4 + 2, 300); /* first tag overruns declared set */
+	assert(!hes_wcn_bt_nvm_parse(copy, n, &v));
+	memcpy(copy, nvm, n);
+	put16(copy + 4 + 2, 0); /* zero-length tag */
+	assert(!hes_wcn_bt_nvm_parse(copy, n, &v));
+
+	/* Known tag offset walk: BD at 273, HCI data at 242, deep at 259. */
+	memcpy(copy, nvm, n);
+	copy[242] |= 0x80; /* in-band sleep requested by file */
+	assert(!hes_wcn_bt_nvm_parse(copy, n, &v));
+	memcpy(copy, nvm, n);
+	copy[259] |= 0x01; /* deep sleep requested by file */
+	assert(!hes_wcn_bt_nvm_parse(copy, n, &v));
+
+	/* BD_ADDR length must be exactly 6. */
+	uint8_t small[128] = {0};
+	size_t at = nvm_tag(small, 4, 2, 5, bd);
+	nvm_finish(small, at, false);
+	assert(!hes_wcn_bt_nvm_parse(small, at, &v));
+	/* HCI tag shorter than 3 and deep-sleep tag with no data. */
+	memset(small, 0, sizeof(small));
+	at = nvm_tag(small, 4, 17, 2, bd);
+	nvm_finish(small, at, false);
+	assert(!hes_wcn_bt_nvm_parse(small, at, &v));
+	memset(small, 0, sizeof(small));
+	at = nvm_tag(small, 4, 27, 0, NULL);
+	put32(small, HES_BT_NVM | (uint32_t)(at - 4) << 8);
+	assert(!hes_wcn_bt_nvm_parse(small, at, &v));
+	/* Duplicate critical tags are deterministic format errors, not
+	 * last-tag-wins, for BD_ADDR, HCI and deep-sleep. */
+	const uint8_t hci_data[3] = { 0x01, 0x00, 0x00 };
+	const uint8_t deep_data[1] = { 0x02 };
+	memset(small, 0, sizeof(small));
+	at = nvm_tag(small, 4, 2, 6, bd);
+	at = nvm_tag(small, at, 2, 6, bd);
+	nvm_finish(small, at, false);
+	assert(!hes_wcn_bt_nvm_parse(small, at, &v));
+	memset(small, 0, sizeof(small));
+	at = nvm_tag(small, 4, 17, 3, hci_data);
+	at = nvm_tag(small, at, 17, 3, hci_data);
+	nvm_finish(small, at, false);
+	assert(!hes_wcn_bt_nvm_parse(small, at, &v));
+	memset(small, 0, sizeof(small));
+	at = nvm_tag(small, 4, 27, 1, deep_data);
+	at = nvm_tag(small, at, 27, 1, deep_data);
+	nvm_finish(small, at, false);
+	assert(!hes_wcn_bt_nvm_parse(small, at, &v));
+
+	/* Outer type 4 supports only one nested type-2 set filling its entire
+	 * payload; unknown/extra sets and trailing bytes are rejected. */
+	memset(small, 0, sizeof(small));
+	at = nvm_tag(small, 8, 2, 6, bd);
+	put32(small + 4, 1U | (uint32_t)(at - 8) << 8);
+	put32(small, 4U | (uint32_t)(at - 4) << 8);
+	assert(!hes_wcn_bt_nvm_parse(small, at, &v));
+	memset(small, 0, sizeof(small));
+	at = nvm_tag(small, 8, 2, 6, bd);
+	put32(small + 4, HES_BT_NVM | (uint32_t)(at - 7) << 8);
+	put32(small, 4U | (uint32_t)(at - 4) << 8);
+	assert(!hes_wcn_bt_nvm_parse(small, at, &v));
+	uint8_t outer_tail[64] = {0};
+	memcpy(outer_tail, outer, o);
+	outer_tail[o] = 0xff;
+	put32(outer_tail, 4U | (uint32_t)(o + 1 - 4) << 8);
+	assert(!hes_wcn_bt_nvm_parse(outer_tail, o + 1, &v));
+	uint8_t outer_sets[128] = {0};
+	const size_t first_set = build_small_nvm(outer_sets, true);
+	const size_t second_set = first_set + 8; /* trailing nested set header/data */
+	put32(outer_sets + first_set, 1U | 4U << 8); /* unknown nested set type */
+	put32(outer_sets, 4U | (uint32_t)(second_set - 4) << 8);
+	assert(!hes_wcn_bt_nvm_parse(outer_sets, second_set, &v));
+	/* Truncated nested set header/tail and overflow declarations. */
+	uint8_t outer_trunc[64] = {0};
+	memcpy(outer_trunc, outer, o);
+	put32(outer_trunc, 4U | (uint32_t)(o - 1 - 4) << 8);
+	assert(!hes_wcn_bt_nvm_parse(outer_trunc, o - 1, &v));
+	memcpy(outer_trunc, outer, o);
+	put32(outer_trunc + 4, HES_BT_NVM | 0x00ffffU << 8);
+	assert(!hes_wcn_bt_nvm_parse(outer_trunc, o, &v));
+
+	struct hes_wcn_bt_tlv t;
+	uint8_t patch[32] = {0};
+	patch_image(patch, sizeof(patch));
+	for (unsigned mode = 0; mode <= 3; ++mode) {
+		patch[14] = (uint8_t)mode;
+		assert(hes_wcn_bt_patch_parse(patch, sizeof(patch), &t) &&
+		       t.type == HES_BT_PATCH && t.file == patch);
+	}
+	patch[14] = 4;
+	assert(!hes_wcn_bt_patch_parse(patch, sizeof(patch), &t));
+	patch[14] = 0xff;
+	assert(!hes_wcn_bt_patch_parse(patch, sizeof(patch), &t));
+	patch[14] = 0;
+	assert(!hes_wcn_bt_patch_parse(patch, sizeof(patch) - 1, &t));
+	patch[0] = HES_BT_NVM;
+	assert(!hes_wcn_bt_patch_parse(patch, sizeof(patch), &t));
+}
+
+static void test_bt_setup(void)
+{
+	uint8_t patch[244] = {0}, nvm[512] = {0};
+	patch_image(patch, sizeof(patch));
+	const size_t nvm_len = build_setup_nvm(nvm);
+	struct hes_wcn_bt_setup st;
+	struct fake_setup s;
+
+	/* Malformed envelopes/tags fail initialization. */
+	assert(!hes_wcn_bt_setup_init(NULL, patch, sizeof(patch), nvm, nvm_len));
+	assert(!hes_wcn_bt_setup_init(&st, patch, sizeof(patch) - 1, nvm, nvm_len));
+	assert(!hes_wcn_bt_setup_init(&st, patch, sizeof(patch), nvm, nvm_len - 1));
+	uint8_t bad_patch[244];
+	memcpy(bad_patch, patch, sizeof(patch));
+	bad_patch[14] = 4;
+	assert(!hes_wcn_bt_setup_init(&st, bad_patch, sizeof(bad_patch), nvm, nvm_len));
+	uint8_t bad_nvm[512];
+	memcpy(bad_nvm, nvm, nvm_len);
+	bad_nvm[242] |= 0x80;
+	assert(!hes_wcn_bt_setup_init(&st, patch, sizeof(patch), bad_nvm, nvm_len));
+	memcpy(bad_nvm, nvm, nvm_len);
+	bad_nvm[259] |= 0x01;
+	assert(!hes_wcn_bt_setup_init(&st, patch, sizeof(patch), bad_nvm, nvm_len));
+	/* Generic NVM without address metadata parses, but combined setup
+	 * requires exactly one expected address so the final check cannot
+	 * silently become unverifiable. */
+	uint8_t no_bd[64] = {0};
+	const uint8_t no_bd_hci[3] = { 0x01, 0x00, 0x00 };
+	const uint8_t no_bd_deep[1] = { 0x02 };
+	size_t no_bd_at = nvm_tag(no_bd, 4, 17, 3, no_bd_hci);
+	no_bd_at = nvm_tag(no_bd, no_bd_at, 27, 1, no_bd_deep);
+	no_bd_at = nvm_finish(no_bd, no_bd_at, false);
+	struct hes_wcn_bt_nvm parsed_nvm;
+	assert(hes_wcn_bt_nvm_parse(no_bd, no_bd_at, &parsed_nvm));
+	assert(!parsed_nvm.has_bdaddr);
+	assert(!hes_wcn_bt_setup_init(&st, patch, sizeof(patch), no_bd, no_bd_at));
+
+	/* Two-image success, source ordering and one local rate switch. */
+	assert(setup_trial(patch, sizeof(patch), nvm, nvm_len, 2, 0, 0,
+	                   SETUP_FAULT_NONE, &st, &s));
+	assert(st.done && !st.failed && st.phase == HES_BT_SETUP_DONE);
+	assert(st.patch_sent == 2 && st.nvm_sent == 2 && st.board_id == 0x1234);
+	assert(st.bdaddr_match);
+	assert(s.commands == 11 && s.rates == 1 && s.stops == 1 && s.rests == 1);
+	assert(s.order_len == 4 && !memcmp(s.order, "BSFR", 4));
+	assert(s.sleeps == 20); /* baud settle 10 ms + patch-to-NVM 10 ms */
+	/* Known independent wire bytes and command order. */
+	const uint8_t baud_cmd[] = { 1, 0x48, 0xfc, 1, 0x0e };
+	const uint8_t board_cmd[] = { 1, 0, 0xfc, 1, 0x23 };
+	const uint8_t logging_cmd[] = { 1, 0x17, 0xfc, 2, 0x14, 0 };
+	const uint8_t reset_cmd[] = { 1, 0x03, 0x0c, 0 };
+	const uint8_t build_cmd[] = { 1, 0, 0xfc, 1, 0x20 };
+	const uint8_t lver_cmd[] = { 1, 0x01, 0x10, 0 };
+	const uint8_t bdaddr_cmd[] = { 1, 0x09, 0x10, 0 };
+	const uint16_t order[] = {
+		0xfc48, 0xfc00, 0xfc00, 0xfc00, 0xfc00, 0xfc00,
+		0xfc17, 0x0c03, 0xfc00, 0x1001, 0x1009
+	};
+	for (unsigned i = 0; i < COUNT(order); ++i)
+		assert(get16(s.cmds[i] + 1) == order[i]);
+	assert(s.cmd_len[0] == sizeof(baud_cmd) &&
+	       !memcmp(s.cmds[0], baud_cmd, sizeof(baud_cmd)));
+	assert(s.cmd_len[3] == sizeof(board_cmd) &&
+	       !memcmp(s.cmds[3], board_cmd, sizeof(board_cmd)));
+	assert(s.cmd_len[6] == sizeof(logging_cmd) &&
+	       !memcmp(s.cmds[6], logging_cmd, sizeof(logging_cmd)));
+	assert(s.cmd_len[7] == sizeof(reset_cmd) &&
+	       !memcmp(s.cmds[7], reset_cmd, sizeof(reset_cmd)));
+	assert(s.cmd_len[8] == sizeof(build_cmd) &&
+	       !memcmp(s.cmds[8], build_cmd, sizeof(build_cmd)));
+	assert(s.cmd_len[9] == sizeof(lver_cmd) &&
+	       !memcmp(s.cmds[9], lver_cmd, sizeof(lver_cmd)));
+	assert(s.cmd_len[10] == sizeof(bdaddr_cmd) &&
+	       !memcmp(s.cmds[10], bdaddr_cmd, sizeof(bdaddr_cmd)));
+
+	/* NVM wire copy mutates only WCN3991+ HCI baud byte; both images
+	 * otherwise carry the complete file bytes including envelopes. */
+	assert(s.cmd_len[1] == 6 + 243 && s.cmd_len[2] == 6 + 1);
+	assert(s.cmds[1][4] == 0x1e && s.cmds[1][5] == 243);
+	assert(!memcmp(s.cmds[1] + 6, patch, 243));
+	assert(s.cmds[2][6] == patch[243]);
+	assert(s.cmd_len[4] == 6 + 243 && s.cmd_len[5] == 6 + 148);
+	assert(s.cmds[4][4] == 0x1e && s.cmds[4][5] == 243);
+	assert(s.cmds[5][4] == 0x1e && s.cmds[5][5] == 148);
+	assert(!memcmp(s.cmds[4] + 6, nvm, 243));
+	assert(!memcmp(s.cmds[5] + 6 + 1, nvm + 244, 147));
+	assert(s.cmds[5][6] == 0x0e); /* HCI data[1] at offset 243 */
+	assert(s.cmds[4][6 + 242] == 0x01); /* HCI data[0], sleep bit kept clear */
+	assert(s.cmds[5][6 + (259 - 243)] == 0x02); /* deep-sleep byte unchanged */
+	assert(nvm[242] == 0x01 && nvm[243] == 0x00 && nvm[259] == 0x02);
+	assert(!hes_wcn_bt_setup_run(&st, NULL, setup_rate, NULL));
+
+	/* A valid 0x1009 reply with a different address fails the final check. */
+	{
+		struct hes_wcn_bt_io io = { &s, setup_read, setup_write, setup_sleep };
+		const struct hes_wcn_bt_uart_lifecycle life = { &s, setup_stop, setup_restart };
+		s = (struct fake_setup){
+			.status = 1U << 12, .m_clk = 0x11, .s_clk = 0x11,
+			.patch_segments = 2, .patch_mode = 0, .bdaddr_bad = true
+		};
+		assert(hes_wcn_bt_setup_init(&st, patch, sizeof(patch), nvm, nvm_len));
+		assert(!hes_wcn_bt_setup_run(&st, &io, setup_rate, &life));
+		assert(st.failed && !st.done && st.phase == HES_BT_SETUP_BDADDR);
+		assert(!st.bdaddr_match && st.patch_sent == 2 && st.nvm_sent == 2);
+		assert(s.commands == 11 && s.stops == 1 && s.rates == 1 && s.rests == 1);
+	}
+
+	/* Patch download modes 1 and 3 skip intermediate full segments, wait
+	 * for the final segment, and never alter the signed patch bytes. */
+	uint8_t patch3[610] = {0};
+	patch_image(patch3, sizeof(patch3));
+	for (unsigned mode = 1; mode <= 3; mode += 2) {
+		patch3[14] = (uint8_t)mode;
+		assert(setup_trial(patch3, sizeof(patch3), nvm, nvm_len, 3,
+		                   mode, 0, SETUP_FAULT_NONE, &st, &s));
+		assert(st.done && st.patch_sent == 3 && s.commands == 12);
+		assert(s.patch_seen == 3 && s.rates == 1);
+		assert(!memcmp(patch3 + 14, &mode, 1));
+	}
+	patch3[14] = 2;
+	assert(setup_trial(patch3, sizeof(patch3), nvm, nvm_len, 3, 2, 0,
+	                   SETUP_FAULT_NONE, &st, &s));
+	assert(st.done && st.patch_sent == 3 && s.commands == 12);
+
+	/* Negative, malformed, truncated, timed-out and out-of-order replies
+	 * fail deterministically at the exact phase and retain progress. */
+	struct {
+		unsigned cmd;
+		enum setup_fault fault;
+		enum hes_wcn_bt_setup_phase phase;
+		size_t patch_sent, nvm_sent;
+	} const failures[] = {
+		{ 2, SETUP_FAULT_NEGATIVE, HES_BT_SETUP_PATCH, 1, 0 },
+		{ 2, SETUP_FAULT_WRONG_TYPE, HES_BT_SETUP_PATCH, 1, 0 },
+		{ 2, SETUP_FAULT_TRUNCATED, HES_BT_SETUP_PATCH, 1, 0 },
+		{ 2, SETUP_FAULT_TIMEOUT, HES_BT_SETUP_PATCH, 1, 0 },
+		{ 2, SETUP_FAULT_MALFORMED, HES_BT_SETUP_PATCH, 1, 0 },
+		{ 2, SETUP_FAULT_CMD_STATUS_ERROR, HES_BT_SETUP_PATCH, 1, 0 },
+		{ 2, SETUP_FAULT_TOO_MANY_IGNORED, HES_BT_SETUP_PATCH, 1, 0 },
+		{ 4, SETUP_FAULT_NEGATIVE, HES_BT_SETUP_BOARD_ID, 2, 0 },
+		{ 4, SETUP_FAULT_WRONG_TYPE, HES_BT_SETUP_BOARD_ID, 2, 0 },
+		{ 4, SETUP_FAULT_TRUNCATED, HES_BT_SETUP_BOARD_ID, 2, 0 },
+		{ 5, SETUP_FAULT_NEGATIVE, HES_BT_SETUP_NVM, 2, 1 },
+		{ 5, SETUP_FAULT_TRUNCATED, HES_BT_SETUP_NVM, 2, 1 },
+		{ 6, SETUP_FAULT_NEGATIVE, HES_BT_SETUP_NVM, 2, 2 },
+		{ 7, SETUP_FAULT_NEGATIVE, HES_BT_SETUP_LOGGING, 2, 2 },
+		{ 8, SETUP_FAULT_NEGATIVE, HES_BT_SETUP_RESET, 2, 2 },
+		{ 8, SETUP_FAULT_TRUNCATED, HES_BT_SETUP_RESET, 2, 2 },
+		{ 9, SETUP_FAULT_WRONG_TYPE, HES_BT_SETUP_BUILD_INFO, 2, 2 },
+		{ 9, SETUP_FAULT_TRUNCATED, HES_BT_SETUP_BUILD_INFO, 2, 2 },
+		{ 10, SETUP_FAULT_NEGATIVE, HES_BT_SETUP_LOCAL_VERSION, 2, 2 },
+		{ 10, SETUP_FAULT_TRUNCATED, HES_BT_SETUP_LOCAL_VERSION, 2, 2 },
+		{ 11, SETUP_FAULT_NEGATIVE, HES_BT_SETUP_BDADDR, 2, 2 },
+		{ 11, SETUP_FAULT_TRUNCATED, HES_BT_SETUP_BDADDR, 2, 2 },
+	};
+	for (size_t i = 0; i < COUNT(failures); ++i) {
+		assert(!setup_trial(patch, sizeof(patch), nvm, nvm_len, 2, 0,
+		                    failures[i].cmd, failures[i].fault, &st, &s));
+		assert(st.failed && !st.done && st.phase == failures[i].phase);
+		assert(st.patch_sent == failures[i].patch_sent &&
+		       st.nvm_sent == failures[i].nvm_sent);
+	}
+	/* Late vendor event, unordered wrong-opcode CC, and Command Status
+	 * success are ignored before the matching Command Complete. */
+	const enum setup_fault tolerated[] = {
+		SETUP_FAULT_LATE_VENDOR, SETUP_FAULT_WRONG_OPCODE,
+		SETUP_FAULT_CMD_STATUS_OK
+	};
+	for (size_t i = 0; i < COUNT(tolerated); ++i) {
+		assert(setup_trial(patch, sizeof(patch), nvm, nvm_len, 2, 0, 2,
+		                   tolerated[i], &st, &s));
+		assert(st.done && s.commands == 11);
+	}
+
+	/* Owner UART lifecycle is mandatory and brackets the only rate hook. */
+	{
+		struct hes_wcn_bt_setup bad = {0};
+		struct hes_wcn_bt_io io = { &s, setup_read, setup_write, setup_sleep };
+		s = (struct fake_setup){ .status = 1U << 12, .m_clk = 0x11, .s_clk = 0x11 };
+		assert(hes_wcn_bt_setup_init(&bad, patch, sizeof(patch), nvm, nvm_len));
+		assert(!hes_wcn_bt_setup_run(&bad, &io, setup_rate, NULL));
+		assert(bad.failed && !bad.done && bad.started && !s.commands && !s.rates);
+		assert(hes_wcn_bt_setup_init(&bad, patch, sizeof(patch), nvm, nvm_len));
+		assert(!hes_wcn_bt_setup_run(&bad, NULL, setup_rate, NULL));
+		assert(bad.failed && !s.commands);
+		assert(hes_wcn_bt_setup_init(&bad, patch, sizeof(patch), nvm, nvm_len));
+		const struct hes_wcn_bt_uart_lifecycle no_stop = { &s, NULL, setup_restart };
+		assert(!hes_wcn_bt_setup_run(&bad, &io, setup_rate, &no_stop));
+		assert(bad.failed && !s.commands);
+	}
+	const struct {
+		bool stop_fail, restart_fail, rate_fail;
+		unsigned stops, rates, rests;
+	} life_fail[] = {
+		{ true, false, false, 1, 0, 0 },
+		{ false, false, true, 1, 1, 0 },
+		{ false, true, false, 1, 1, 1 },
+	};
+	for (size_t i = 0; i < COUNT(life_fail); ++i) {
+		struct hes_wcn_bt_io io = { &s, setup_read, setup_write, setup_sleep };
+		const struct hes_wcn_bt_uart_lifecycle life = { &s, setup_stop, setup_restart };
+		s = (struct fake_setup){
+			.status = 1U << 12, .m_clk = 0x11, .s_clk = 0x11,
+			.patch_segments = 2, .stop_fail = life_fail[i].stop_fail,
+			.restart_fail = life_fail[i].restart_fail,
+			.rate_fail = life_fail[i].rate_fail
+		};
+		assert(hes_wcn_bt_setup_init(&st, patch, sizeof(patch), nvm, nvm_len));
+		assert(!hes_wcn_bt_setup_run(&st, &io, setup_rate, &life));
+		assert(st.failed && !st.done && st.phase == HES_BT_SETUP_SWITCH);
+		assert(st.patch_sent == 0 && st.nvm_sent == 0 && s.commands == 1);
+		assert(s.stops == life_fail[i].stops && s.rates == life_fail[i].rates &&
+		       s.rests == life_fail[i].rests);
+		assert(s.order_len == life_fail[i].stops + life_fail[i].rates +
+		       life_fail[i].rests + 1);
+	}
+	/* Inactive or nonempty inherited UART fails before baud is sent. */
+	{
+		struct hes_wcn_bt_io io = { &s, setup_read, setup_write, setup_sleep };
+		const struct hes_wcn_bt_uart_lifecycle life = { &s, setup_stop, setup_restart };
+		s = (struct fake_setup){ .status = 0, .m_clk = 0x11, .s_clk = 0x11 };
+		assert(hes_wcn_bt_setup_init(&st, patch, sizeof(patch), nvm, nvm_len));
+		assert(!hes_wcn_bt_setup_run(&st, &io, setup_rate, &life));
+		assert(st.failed && !st.done && st.phase == HES_BT_SETUP_READY);
+		assert(!s.commands && !s.stops && !s.rates && !s.rests);
+	}
+}
+
+static void test_bt_stream(void)
+{
+	struct fake_setup s = {
+		.status = 1U << 12, .m_clk = 0x11, .s_clk = 0x11
+	};
+	struct hes_wcn_bt_io io = { &s, setup_read, NULL, setup_sleep };
+	struct hes_wcn_bt_rx rx;
+	uint8_t ev[HES_WCN_BT_STREAM_BYTES];
+
+	hes_wcn_bt_rx_init(NULL);
+	hes_wcn_bt_rx_init(&rx);
+	assert(!rx.used && !rx.poisoned);
+
+	/* Exact independent flat-FIFO case: 5-byte late vendor event followed
+	 * by 8-byte CC share the second 32-bit RX word. */
+	const uint8_t late_cc[] = {
+		4, 0xff, 2, 0x92, 1,
+		4, 0x0e, 5, 1, 0x00, 0xfc, 0x00, 0x1e
+	};
+	setup_queue_event(&s, late_cc, sizeof(late_cc));
+	assert(hes_wcn_bt_uart_event_stream(&io, &rx, ev, sizeof(ev)) == 5);
+	assert(!memcmp(ev, late_cc, 5));
+	assert(rx.used == 3 && !rx.poisoned); /* 3 bytes of CC carried */
+	unsigned sleeps = s.sleeps;
+	assert(hes_wcn_bt_uart_event_stream(&io, &rx, ev, sizeof(ev)) == 8);
+	assert(!memcmp(ev, late_cc + 5, 8));
+	assert(s.rx_pos == sizeof(late_cc) && !rx.used && !rx.poisoned);
+	assert(s.sleeps == sleeps);
+
+	/* Carry persists across waits even when the FIFO is already empty:
+	 * 5-byte event + complete 3-byte event fit in two words. */
+	static const uint8_t carry[] = {
+		4, 0xff, 2, 0x92, 1,
+		4, 0xff, 0
+	};
+	setup_queue_event(&s, carry, sizeof(carry));
+	hes_wcn_bt_rx_init(&rx);
+	assert(hes_wcn_bt_uart_event_stream(&io, &rx, ev, sizeof(ev)) == 5);
+	assert(s.rx_pos == sizeof(carry) && s.rx_len == sizeof(carry));
+	assert(rx.used == 3 && !rx.poisoned);
+	size_t pos = s.rx_pos;
+	sleeps = s.sleeps;
+	assert(hes_wcn_bt_uart_event_stream(&io, &rx, ev, sizeof(ev)) == 3);
+	assert(!memcmp(ev, carry + 5, 3));
+	assert(s.rx_pos == pos && s.sleeps == sleeps && !rx.used);
+	/* Empty FIFO timeout poisons this stream session permanently. */
+	assert(!hes_wcn_bt_uart_event_stream(&io, &rx, ev, sizeof(ev)));
+	assert(rx.poisoned && s.sleeps > sleeps && s.sleeps - sleeps <= 100);
+	setup_queue_event(&s, late_cc, 5);
+	assert(!hes_wcn_bt_uart_event_stream(&io, &rx, ev, sizeof(ev)));
+
+	/* Maximum 258-byte event followed by coalesced short events. */
+	s.rx_pos = s.rx_len = 0;
+	uint8_t big[HES_WCN_BT_STREAM_BYTES] = {0};
+	big[0] = 4;
+	big[1] = 0xff;
+	big[2] = UINT8_MAX;
+	for (unsigned i = 3; i < sizeof(big); ++i)
+		big[i] = (uint8_t)(i * 7U + 3U);
+	static const uint8_t short_ev[] = { 4, 0xff, 2, 0x92, 1 };
+	static const uint8_t lver[] = {
+		4, 0x0e, 12, 1, 0x01, 0x10,
+		0x00, 0x0c, 0x34, 0x12, 0x0d, 0x1d, 0x00, 0x78, 0x56
+	};
+	setup_queue_event(&s, big, sizeof(big));
+	setup_queue_event(&s, short_ev, sizeof(short_ev));
+	setup_queue_event(&s, lver, sizeof(lver));
+	hes_wcn_bt_rx_init(&rx);
+	assert(hes_wcn_bt_uart_event_stream(&io, &rx, ev, sizeof(ev)) ==
+	       sizeof(big));
+	assert(!memcmp(ev, big, sizeof(big)));
+	assert(!rx.poisoned);
+	assert(hes_wcn_bt_uart_event_stream(&io, &rx, ev, sizeof(ev)) ==
+	       sizeof(short_ev));
+	assert(!memcmp(ev, short_ev, sizeof(short_ev)));
+	assert(hes_wcn_bt_uart_event_stream(&io, &rx, ev, sizeof(ev)) ==
+	       sizeof(lver));
+	assert(!memcmp(ev, lver, sizeof(lver)));
+	assert(s.rx_pos == s.rx_len && !rx.used && !rx.poisoned);
+
+	/* Invalid arguments and frame/capacity errors poison the session. */
+	hes_wcn_bt_rx_init(&rx);
+	assert(!hes_wcn_bt_uart_event_stream(NULL, &rx, ev, sizeof(ev)));
+	assert(rx.poisoned);
+	hes_wcn_bt_rx_init(&rx);
+	assert(!hes_wcn_bt_uart_event_stream(&io, &rx, NULL, sizeof(ev)));
+	assert(rx.poisoned);
+	hes_wcn_bt_rx_init(&rx);
+	assert(!hes_wcn_bt_uart_event_stream(&io, &rx, ev, 2));
+	assert(rx.poisoned);
+	hes_wcn_bt_rx_init(&rx);
+	struct hes_wcn_bt_io no_read = { &s, NULL, NULL, setup_sleep };
+	assert(!hes_wcn_bt_uart_event_stream(&no_read, &rx, ev, sizeof(ev)));
+	assert(rx.poisoned);
+
+	/* Non-event byte, malformed event code, and too-small destination. */
+	static const uint8_t non_event[] = { 1, 0x34, 0x12, 0 };
+	setup_queue_event(&s, non_event, sizeof(non_event));
+	hes_wcn_bt_rx_init(&rx);
+	assert(!hes_wcn_bt_uart_event_stream(&io, &rx, ev, sizeof(ev)));
+	assert(rx.poisoned);
+	static const uint8_t bad_code[] = { 4, 0, 0 };
+	setup_queue_event(&s, bad_code, sizeof(bad_code));
+	hes_wcn_bt_rx_init(&rx);
+	assert(!hes_wcn_bt_uart_event_stream(&io, &rx, ev, sizeof(ev)));
+	assert(rx.poisoned);
+	setup_queue_event(&s, late_cc + 5, 8);
+	hes_wcn_bt_rx_init(&rx);
+	assert(!hes_wcn_bt_uart_event_stream(&io, &rx, ev, 7));
+	assert(rx.poisoned);
+	s.rx_pos = s.rx_len = 0; /* drop bytes left after the poisoned call */
+
+	/* Truncated event times out with bounded polling and poisons. */
+	static const uint8_t truncated[] = { 4, 0x0e, 5, 1, 0, 0xfc, 0 };
+	setup_queue_event(&s, truncated, sizeof(truncated));
+	hes_wcn_bt_rx_init(&rx);
+	sleeps = s.sleeps;
+	assert(!hes_wcn_bt_uart_event_stream(&io, &rx, ev, sizeof(ev)));
+	assert(rx.poisoned && s.sleeps > sleeps && s.sleeps - sleeps <= 100);
+
+	/* RX IRQ error path also poisons without accepting bytes. */
+	setup_queue_event(&s, late_cc + 5, 8);
+	hes_wcn_bt_rx_init(&rx);
+	s.rx_irq = 2;
+	assert(!hes_wcn_bt_uart_event_stream(&io, &rx, ev, sizeof(ev)));
+	assert(rx.poisoned);
+	s.rx_irq = 0;
+}
+
+static void test_bt_stream_sweep(void)
+{
+	struct fake_setup s = {
+		.status = 1U << 12, .m_clk = 0x11, .s_clk = 0x11
+	};
+	struct hes_wcn_bt_io io = { &s, setup_read, NULL, setup_sleep };
+	struct hes_wcn_bt_rx rx;
+	uint8_t out[HES_WCN_BT_STREAM_BYTES];
+	uint8_t events[3][HES_WCN_BT_STREAM_BYTES];
+
+	/* Every payload length 0..255 with every 1..4-byte FIFO chunk,
+	 * three coalesced events per fixture, byte-for-byte verified. */
+	for (unsigned payload = 0; payload <= UINT8_MAX; ++payload) {
+		const size_t total = 3 + payload;
+		for (unsigned chunk = 1; chunk <= 4; ++chunk) {
+			s.rx_pos = s.rx_len = 0;
+			s.rx_chunk = chunk;
+			s.rx_irq = 0;
+			for (unsigned e = 0; e < 3; ++e) {
+				events[e][0] = 4;
+				events[e][1] = (uint8_t)(0x80U + e);
+				events[e][2] = (uint8_t)payload;
+				for (unsigned i = 0; i < payload; ++i)
+					events[e][3 + i] =
+						(uint8_t)(payload * 11U + e * 53U + i * 7U + 1U);
+				setup_queue_event(&s, events[e], total);
+			}
+			hes_wcn_bt_rx_init(&rx);
+			for (unsigned e = 0; e < 3; ++e) {
+				assert(hes_wcn_bt_uart_event_stream(
+				           &io, &rx, out, sizeof(out)) == total);
+				assert(!memcmp(out, events[e], total));
+				assert(!rx.poisoned);
+			}
+			assert(!rx.used && s.rx_pos == s.rx_len);
+		}
+	}
+}
+
 static void test_qmi_tlv(void)
 {
 	static uint8_t value[UINT16_MAX - 3], buf[UINT16_MAX + 2];
@@ -1386,6 +2294,15 @@ main(void)
 	if (hes_wcn_bt_download) {
 		test_bt_tlv();
 		test_bt_fw();
+		if (hes_wcn_bt_setup_init && hes_wcn_bt_setup_run) {
+			test_bt_stream();
+			test_bt_stream_sweep();
+			test_bt_nvm();
+			test_bt_setup();
+			puts("HES-W00 WCN7850: Bluetooth patch+NVM setup transaction passed");
+		} else {
+			puts("Bluetooth combined setup tests skipped (link combined setup)");
+		}
 		puts("HES-W00 WCN7850: Bluetooth TLV, EDL and firmware download passed");
 	} else {
 		puts("Bluetooth firmware tests skipped (link HesWcn7850BtFw.c)");

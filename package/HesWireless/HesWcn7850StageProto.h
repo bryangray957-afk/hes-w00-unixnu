@@ -20,7 +20,9 @@ struct hes_wcn_reservation {
 };
 bool hes_wcn_stage_plan(const struct hes_wcn_reservation *r, struct hes_wcn_stage1 *out);
 
-enum hes_wcn_blob_kind { HES_WCN_AMSS, HES_WCN_M3, HES_WCN_BDF, HES_WCN_BT_PATCH };
+enum hes_wcn_blob_kind {
+	HES_WCN_AMSS, HES_WCN_M3, HES_WCN_BDF, HES_WCN_BT_PATCH, HES_WCN_BT_NVM
+};
 #define HES_WCN_M3_MAX    (4U << 20)
 #define HES_WCN_BDF_MAX   (8U << 20)
 #define HES_WCN_BT_MAX    (4U << 20)
@@ -104,6 +106,15 @@ struct hes_wcn_stage_owner {
 	 * reserve must validate map.msi_phys/msi_iova before allowing DMA; this
 	 * field alone does not prove resource ownership or configure PCI MSI. */
 	uint64_t msi_target;
+	/* Optional BT UART lifecycle hooks, required for staged BT setup.
+	 * They bracket Stage's single local SE5 rate change: stop must disable
+	 * issue, drain both FIFOs and clear both GENI active bits without
+	 * changing clocks; restart must restore the inherited UART at the new
+	 * rate and confirm the ready active state. A ready inherited SE5 UART
+	 * has S_ACTIVE RX set, so Stage's setUartRate guard cannot succeed
+	 * without stop; failure after stop leaves recovery to the owner. */
+	bool (*bt_uart_stop)(void *);
+	bool (*bt_uart_restart)(void *);
 };
 bool hes_wcn_stage_bind(const struct hes_wcn_stage_owner *owner);
 #endif

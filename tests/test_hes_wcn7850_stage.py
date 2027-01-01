@@ -60,13 +60,146 @@ HARNESS = r"""
 #include "HesWcn7850Wire.h"
 static unsigned mode, shutdowns, callbacks;
 static uint8_t elf[88], m3[16], bdf[2];
+static uint8_t btPatch[244], btNvm[64];
+static bool btPatchAvailable=true, btNvmAvailable=true;
+static unsigned btPatchLen=sizeof(btPatch), btNvmLen=50;
+static unsigned btStops, btRests, btWrites, btCmds, btSleeps;
+static uint32_t btStatus=1U<<12, btM=0x11, btS=0x11, btTxFifo, btRxFifo;
+static uint8_t btTx[4+255], btRx[32];
+static size_t btTxLen, btTxPos, btRxLen, btRxPos;
+static bool btSeOff;
 extern "C" int baldur_addon_fw_get_cached(const char *name,const uint8_t **p,uint32_t *n) {
   if(!strcmp(name,"amss.bin")) { *p=elf; *n=sizeof(elf); return 0; }
   if(!strcmp(name,"m3.bin")) { *p=m3; *n=sizeof(m3); return 0; }
-  if(!strcmp(name,"bdwlan.elf")) { *p=bdf; *n=sizeof(bdf); return 0; } return -1;
+  if(!strcmp(name,"bdwlan.elf")) { *p=bdf; *n=sizeof(bdf); return 0; }
+  if(!strcmp(name,"hmtbtfw20.tlv") && btPatchAvailable) {
+    *p=btPatch; *n=btPatchLen; return 0;
+  }
+  if(!strcmp(name,"hmtnv20.bin") && btNvmAvailable) {
+    *p=btNvm; *n=btNvmLen; return 0;
+  }
+  return -1;
 }
 extern "C" void baldur_ethernet_wifi_link(bool up) { assert(!up); }
 extern "C" void baldur_ethernet_wifi_speed(uint64_t) {}
+static bool btStop(void *) {
+  ++btStops;
+  assert(btTxPos==btTxLen);
+  btStatus=0;
+  btTxFifo=btRxFifo=0;
+  return true;
+}
+static bool btRestart(void *) {
+  ++btRests;
+  btStatus=1U<<12;
+  return true;
+}
+static void btQueue(const uint8_t *ev,size_t n) {
+  assert(btRxPos==btRxLen && n<=sizeof(btRx));
+  memcpy(btRx,ev,n); btRxLen=n; btRxPos=0;
+}
+static void btRespond(const uint8_t *cmd,size_t len) {
+  uint16_t op=get16(cmd+1);
+  const uint8_t *p=cmd+4;
+  size_t plen=len-4;
+  static const uint8_t seg[]={4,0x0e,5,1,0,0xfc,0,0x1e};
+  static const uint8_t logcc[]={4,0x0e,4,1,0x17,0xfc,0};
+  static const uint8_t resetcc[]={4,0x0e,4,1,0x03,0x0c,0};
+  static const uint8_t buildcc[]={4,0x0e,8,1,0,0xfc,0,0x20,2,'T','1'};
+  static const uint8_t lvercc[]={4,0x0e,12,1,0x01,0x10,
+                                 0x00,0x0c,0x34,0x12,0x0d,0x1d,0x00,0x78,0x56};
+  static const uint8_t bdcc[]={4,0x0e,10,1,0x09,0x10,
+                               0x00,0x10,0x20,0x30,0x40,0x50,0x60};
+  if(op==0xfc48) return;
+  if(op==0xfc17 && plen==2 && p[0]==0x14 && p[1]==0) { btQueue(logcc,sizeof(logcc)); return; }
+  if(op==0x0c03 && !plen) { btQueue(resetcc,sizeof(resetcc)); return; }
+  if(op==0x1001 && !plen) { btQueue(lvercc,sizeof(lvercc)); return; }
+  if(op==0x1009 && !plen) { btQueue(bdcc,sizeof(bdcc)); return; }
+  if(op==0xfc00 && plen==1 && p[0]==0x23) {
+    const uint8_t bid[]={4,0x0e,8,1,0,0xfc,0,0x23,0x7f,0x12,0x34};
+    btQueue(bid,sizeof(bid)); return;
+  }
+  if(op==0xfc00 && plen==1 && p[0]==0x20) { btQueue(buildcc,sizeof(buildcc)); return; }
+  if(op==0xfc00 && plen>=3 && p[0]==0x1e) { btQueue(seg,sizeof(seg)); return; }
+  assert(!"unexpected staged BT command");
+}
+static bool btRead(void *ctx,uint64_t pa,uint32_t *v) {
+  assert(ctx==nullptr);
+  if(pa>=HES_WCN_GCC_QUP3 && pa<=HES_WCN_GCC_QUP3+0x1c) { *v=1; return true; }
+  if(pa==HES_WCN_GCC_SE5) { *v=btSeOff ? 1U<<31 : 1; return true; }
+  if(pa==HES_WCN_QUP3_BASE+4) { *v=1; return true; }
+  switch(pa-HES_WCN_BT_UART_BASE) {
+  case 0x40: *v=btStatus; return true;
+  case 0x48: *v=btM; return true;
+  case 0x4c: *v=btS; return true;
+  case 0x68: *v=0x200; return true;
+  case 0x260: case 0x284: *v=0x4380e; return true;
+  case 0x264: case 0x288: *v=0xc3e0e; return true;
+  case 0x268: case 0x28c: *v=8; return true;
+  case 0x630: *v=1U<<27; return true;
+  case 0x800: *v=btTxFifo; return true;
+  case 0x64: case 0x258: case 0x25c: case 0x26c: case 0x280:
+  case 0x610: case 0x640: *v=0; return true;
+  case 0x804: {
+    if(btRxFifo) { *v=btRxFifo; return true; }
+    size_t bytes=btRxLen-btRxPos;
+    *v=(uint32_t)((bytes+3)/4);
+    if(*v==1) {
+      unsigned valid=(unsigned)(bytes%4);
+      if(!valid) valid=4;
+      *v|=0x80000000U|(valid<<28);
+    }
+    return true;
+  }
+  case 0x780: {
+    size_t bytes=btRxLen-btRxPos;
+    assert(bytes);
+    *v=0;
+    for(unsigned i=0;i<4&&bytes;++i,--bytes)
+      *v|=(uint32_t)btRx[btRxPos++]<<(8*i);
+    if(btRxPos==btRxLen) { btRxPos=btRxLen=0; }
+    return true;
+  }
+  default: return false;
+  }
+}
+static bool btWrite(void *ctx,uint64_t pa,uint32_t v) {
+  assert(ctx==nullptr);
+  switch(pa-HES_WCN_BT_UART_BASE) {
+  case 0x48: ++btWrites; btM=v; return true;
+  case 0x4c: ++btWrites; btS=v; return true;
+  case 0x270:
+    assert(v && v<=sizeof(btTx) && btTxPos==btTxLen);
+    btTxLen=v; btTxPos=0; return true;
+  case 0x600:
+    assert(v==(1U<<27) && btTxLen); return true;
+  case 0x700:
+    assert(btTxPos<btTxLen);
+    for(unsigned i=0;i<4&&btTxPos<btTxLen;++i,v>>=8)
+      btTx[btTxPos++]=(uint8_t)v;
+    assert(!v);
+    if(btTxPos==btTxLen) { ++btCmds; btRespond(btTx,btTxLen); }
+    return true;
+  default: return false;
+  }
+}
+static void btSleep(void *,unsigned ms) { btSleeps+=ms; }
+static void buildBtBlobs() {
+  memset(btPatch,0,sizeof(btPatch));
+  put32(btPatch,HES_BT_PATCH | (uint32_t)(sizeof(btPatch)-4)<<8);
+  put32(btPatch+4,(uint32_t)sizeof(btPatch)-4);
+  put32(btPatch+8,(uint32_t)sizeof(btPatch)-28);
+  btPatch[14]=2; /* source signed mode value preserved as fixture input */
+  memset(btNvm,0,sizeof(btNvm));
+  put32(btNvm,HES_BT_NVM | 46U<<8);
+  put16(btNvm+4,2); put16(btNvm+6,6);
+  const uint8_t addr[6]={0x10,0x20,0x30,0x40,0x50,0x60};
+  memcpy(btNvm+16,addr,6);
+  put16(btNvm+22,17); put16(btNvm+24,3);
+  btNvm[34]=1; btNvm[35]=0; btNvm[36]=0;
+  put16(btNvm+37,27); put16(btNvm+39,1);
+  btNvm[49]=2;
+}
 static bool reserve(void *,const hes_wcn_image *arena,const hes_wcn_smmu_map *map,
                     const hes_wcn_wifi_stage *s,hes_wcn_stage_grant *out) {
   assert(arena->size==s->dma_layout.bytes && arena->dma==0x120000000ULL);
@@ -99,12 +232,74 @@ int main(int argc,char **argv) {
   memcpy(elf,"\177ELF\1\1\1",7); put32(elf+20,1); put32(elf+28,52);
   put16(elf+40,52); put16(elf+42,32); put16(elf+44,1);
   put32(elf+52,1); put32(elf+56,84); put32(elf+68,4); put32(elf+72,4);
-  hes_wcn_stage_owner o={nullptr,0,reserve,launch,transition,db,prod,shutdown,HES_WCN_MSI_TARGET};
+  buildBtBlobs();
+  hes_wcn_stage_owner o={nullptr,0,reserve,launch,transition,db,prod,shutdown,
+                          HES_WCN_MSI_TARGET,btStop,btRestart};
   if(mode==17) { o.msi_target=0x08000000; assert(!hes_wcn_stage_bind(&o)); o.msi_target=HES_WCN_MSI_TARGET; }
   if(mode==21) { o.msi_target=0x17050000; assert(!hes_wcn_stage_bind(&o)); o.msi_target=HES_WCN_MSI_TARGET; }
   if(mode==16) o.msi_target=0;
+  if(mode>=22) {
+    o.se5_root_hz=48000000ULL;
+    if(mode==23) btNvmAvailable=false;
+    if(mode==24) btPatchAvailable=false;
+    if(mode==25) btNvm[34]|=0x80;
+    if(mode==26) btPatch[14]=4;
+    if(mode==27) { o.bt_uart_stop=nullptr; o.bt_uart_restart=nullptr; }
+    if(mode==28) o.se5_root_hz=0;
+  }
   assert(hes_wcn_stage_bind(&o)); assert(!hes_wcn_stage_bind(&o));
   if(mode==18) o.msi_target=0; /* Caller cannot change the copied grant. */
+  if(mode>=22) {
+    if(mode==22) {
+      const hes_wcn_bt_stage *bt=hes_wcn_staged_hmtbtfw20();
+      assert(bt==&gCtx.bt && bt && gCtx.btReady);
+      assert(bt->file==btPatch && bt->size==btPatchLen);
+      assert(bt->nvm==btNvm && bt->nvm_size==btNvmLen);
+      assert(bt->set_rate && bt->lifecycle.ctx==nullptr);
+      assert(bt->lifecycle.stop==btStop && bt->lifecycle.restart==btRestart);
+      struct hes_wcn_bt_setup setup={};
+      assert(hes_wcn_bt_setup_init(&setup,bt->file,bt->size,
+                                   bt->nvm,bt->nvm_size));
+      const struct hes_wcn_bt_io io={nullptr,btRead,btWrite,btSleep};
+      /* Full immutable patch+NVM handoff through the Stage callbacks. */
+      assert(hes_wcn_bt_setup_run(&setup,&io,bt->set_rate,&bt->lifecycle));
+      assert(setup.done && !setup.failed && setup.phase==HES_BT_SETUP_DONE);
+      assert(setup.patch_sent==2 && setup.nvm_sent==1 && setup.bdaddr_match);
+      assert(setup.board_id==0x1234 && btCmds==10);
+      assert(btStops==1 && btRests==1 && btWrites==2 && btSleeps==20);
+      assert(btStatus==(1U<<12) && btM==0x11 && btS==0x11);
+      assert(bt->file==btPatch && btPatch[14]==2); /* input never rewritten */
+      btStatus=1U<<12; btM=btS=0x11; btTxFifo=btRxFifo=0; btSeOff=false;
+      btStops=btRests=btWrites=btCmds=btSleeps=0;
+      btTxLen=btTxPos=btRxLen=btRxPos=0;
+      /* Active S_ACTIVE RX makes direct Stage rate change fail closed. */
+      assert(bt->set_rate(&io,HES_BT_BAUD_DOWNLOAD)==false && !btWrites);
+      /* Explicit owner stop clears both active bits before Stage writes. */
+      assert(bt->lifecycle.stop(bt->lifecycle.ctx));
+      assert(btStatus==0 && !btTxFifo && !btRxFifo);
+      assert(bt->set_rate(&io,HES_BT_BAUD_DOWNLOAD));
+      assert(btWrites==2 && btM==0x11 && btS==0x11);
+      assert(btStatus==0); /* rate change does not invent active RX */
+      assert(bt->lifecycle.restart(bt->lifecycle.ctx));
+      assert(btStatus==(1U<<12));
+      /* Nonempty FIFO or disabled SE5 clock still refuses local change. */
+      assert(bt->lifecycle.stop(bt->lifecycle.ctx));
+      btTxFifo=1;
+      assert(bt->set_rate(&io,HES_BT_BAUD_DOWNLOAD)==false && btWrites==2);
+      btTxFifo=0; btSeOff=true;
+      assert(bt->set_rate(&io,HES_BT_BAUD_DOWNLOAD)==false && btWrites==2);
+      btSeOff=false;
+      btRxFifo=1;
+      assert(bt->set_rate(&io,HES_BT_BAUD_DOWNLOAD)==false && btWrites==2);
+      btRxFifo=0;
+      assert(bt->set_rate(&io,9600)==false && btWrites==2);
+      assert(btStops==2 && btRests==1);
+    } else {
+      assert(hes_wcn_staged_hmtbtfw20()==nullptr);
+      assert(!gCtx.btReady && !gCtx.bt.file && !gCtx.bt.nvm);
+    }
+    return 0;
+  }
   auto *s=hes_wcn_staged_kiwi_v2();
   if(mode==16) { assert(!s && !hostAttempts && !shutdowns); return 0; }
   if(mode==6) { assert(!s && !hostAlive && hostReleased==1 && !shutdowns); return 0; }
@@ -204,6 +399,13 @@ for number, label in enumerate((
         'no_msi_grant_no_wifi_allocations', 'reject_unresolved_msi_target', 'copy_msi_target',
         'missing_msi_mapping_before_claim', 'wrong_msi_iova_before_claim',
         'reject_translation_frame_base_as_doorbell'), start=1):
+    setattr(StageLifetime, 'test_' + label, stage_case(number))
+for number, label in enumerate((
+        'staged_bt_handoff_requires_owner_lifecycle',
+        'staged_bt_missing_nvm_fails', 'staged_bt_missing_patch_fails',
+        'staged_bt_sleep_nvm_rejected', 'staged_bt_unsupported_mode_rejected',
+        'staged_bt_missing_callbacks_rejected',
+        'staged_bt_missing_se5_root_rejected'), start=22):
     setattr(StageLifetime, 'test_' + label, stage_case(number))
 
 

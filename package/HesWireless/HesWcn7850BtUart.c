@@ -2,6 +2,8 @@
 #include "HesWcn7850BtUart.h"
 #include "HesWcn7850Proto.h"
 
+#include <string.h>
+
 enum {
 	SE_STATUS = 0x40, M_CLK = 0x48, S_CLK = 0x4c, IF_DISABLE = 0x64, FW_REV = 0x68,
 	DMA_MODE = 0x258, TX_CFG = 0x25c, TX_PACK0 = 0x260, TX_PACK1 = 0x264,
@@ -282,5 +284,103 @@ hes_wcn_bt_uart_event(const struct hes_wcn_bt_io *io, uint8_t *dst, size_t cap)
 			return total;
 		}
 	}
+	return 0;
+}
+
+void
+hes_wcn_bt_rx_init(struct hes_wcn_bt_rx *rx)
+{
+	if (rx)
+		memset(rx, 0, sizeof(*rx));
+}
+
+static size_t
+rx_extract(struct hes_wcn_bt_rx *rx, uint8_t *dst, size_t cap)
+{
+	if (!rx || rx->poisoned)
+		return 0;
+	if (rx->used > sizeof(rx->carry)) {
+		rx->poisoned = true;
+		return 0;
+	}
+	if (!rx->used)
+		return 0;
+	if (rx->carry[0] != HES_H4_EVT || cap < 3) {
+		rx->poisoned = true;
+		return 0;
+	}
+	if (rx->used < 3)
+		return 0;
+	size_t total = hes_wcn_h4_size(rx->carry, rx->used);
+	if (!total || total > HES_WCN_BT_STREAM_BYTES || total > cap) {
+		rx->poisoned = true;
+		return 0;
+	}
+	if (rx->used < total)
+		return 0;
+	for (size_t i = 0; i < total; ++i)
+		dst[i] = rx->carry[i];
+	size_t remain = rx->used - total;
+	if (remain)
+		memmove(rx->carry, rx->carry + total, remain);
+	rx->used = remain;
+	return total;
+}
+
+size_t
+hes_wcn_bt_uart_event_stream(const struct hes_wcn_bt_io *io,
+                             struct hes_wcn_bt_rx *rx,
+                             uint8_t *dst, size_t cap)
+{
+	if (!rx)
+		return 0;
+	if (rx->poisoned)
+		return 0;
+	if (!io || !io->read || !io->sleep_ms || !dst || cap < 3) {
+		rx->poisoned = true;
+		return 0;
+	}
+	/* Complete events already carried from an earlier FIFO word need no
+	 * new MMIO access, even if the FIFO is now empty. */
+	size_t n = rx_extract(rx, dst, cap);
+	if (n || rx->poisoned)
+		return n;
+	/* Idle polls and successful FIFO reads are bounded separately. Every
+	 * productive read adds at least one byte toward the current event, so
+	 * a valid maximum event needs at most HES_WCN_BT_STREAM_BYTES reads even
+	 * with one-byte FIFO chunks. Never reset either counter on progress. */
+	unsigned idle = 0, reads = 0;
+	while (idle < RX_POLLS && reads < HES_WCN_BT_STREAM_BYTES) {
+		struct hes_wcn_bt_census c;
+		uint32_t irq, fifo, word;
+		if (!clocks(io, &c) || !c.se_on || !se_read(io, S_IRQ, &irq) ||
+		    (irq & 0x0300003eU) || !se_read(io, RX_STATUS, &fifo)) {
+			rx->poisoned = true;
+			return 0;
+		}
+		uint32_t words = fifo & 0x1ffffffU;
+		if (!words) {
+			io->sleep_ms(io->ctx, 1);
+			++idle;
+			continue;
+		}
+		unsigned count = words == 1 && (fifo >> 31) ? (fifo >> 28) & 7U : 4;
+		if (!count)
+			count = 4;
+		if (count > 4 || count > sizeof(rx->carry) - rx->used ||
+		    !io->read(io->ctx, HES_WCN_BT_UART_BASE + RX_DATA, &word)) {
+			rx->poisoned = true;
+			return 0;
+		}
+		++reads;
+		for (unsigned j = 0; j < count; ++j)
+			rx->carry[rx->used++] = (uint8_t)(word >> (8 * j));
+		n = rx_extract(rx, dst, cap);
+		if (n)
+			return n;
+		if (rx->poisoned)
+			return 0;
+	}
+	rx->poisoned = true;
 	return 0;
 }

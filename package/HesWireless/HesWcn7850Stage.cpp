@@ -455,16 +455,27 @@ extern "C" struct hes_wcn_wifi_stage *hes_wcn_staged_kiwi_v2(void)
 
 extern "C" const struct hes_wcn_bt_stage *hes_wcn_staged_hmtbtfw20(void)
 {
-	if (!gCtx.se5RootHz)
+	if (!gCtx.ownerBound || !gCtx.se5RootHz)
 		return nullptr;
-	const uint8_t *btData = nullptr;
-	uint32_t btLen = 0;
-	if (!fetchCachedBlob("hmtbtfw20.tlv", nullptr, &btData, &btLen) ||
-	    !hes_wcn_stage_blob(HES_WCN_BT_PATCH, btData, btLen))
+	const uint8_t *btData = nullptr, *nvmData = nullptr;
+	uint32_t btLen = 0, nvmLen = 0;
+	if (!gCtx.owner.bt_uart_stop || !gCtx.owner.bt_uart_restart ||
+	    !fetchCachedBlob("hmtbtfw20.tlv", nullptr, &btData, &btLen) ||
+	    !hes_wcn_stage_blob(HES_WCN_BT_PATCH, btData, btLen) ||
+	    !fetchCachedBlob("hmtnv20.bin", nullptr, &nvmData, &nvmLen) ||
+	    !hes_wcn_stage_blob(HES_WCN_BT_NVM, nvmData, nvmLen)) {
+		memset(&gCtx.bt, 0, sizeof(gCtx.bt));
+		gCtx.btReady = false;
 		return nullptr;
+	}
 	gCtx.bt.file = btData;
 	gCtx.bt.size = btLen;
 	gCtx.bt.set_rate = setUartRate;
+	gCtx.bt.nvm = nvmData;
+	gCtx.bt.nvm_size = nvmLen;
+	gCtx.bt.lifecycle.ctx = gCtx.owner.ctx;
+	gCtx.bt.lifecycle.stop = gCtx.owner.bt_uart_stop;
+	gCtx.bt.lifecycle.restart = gCtx.owner.bt_uart_restart;
 	gCtx.btReady = true;
 	return &gCtx.bt;
 }

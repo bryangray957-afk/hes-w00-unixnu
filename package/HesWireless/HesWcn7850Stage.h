@@ -37,6 +37,9 @@ struct hes_wcn_bt_stage {
 	const uint8_t *file;
 	size_t size;
 	hes_wcn_bt_set_rate set_rate;
+	const uint8_t *nvm;
+	size_t nvm_size;
+	struct hes_wcn_bt_uart_lifecycle lifecycle;
 };
 
 #ifdef __cplusplus

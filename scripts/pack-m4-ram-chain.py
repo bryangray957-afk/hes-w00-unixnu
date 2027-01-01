@@ -424,7 +424,7 @@ def daily_check_args(base_str: str) -> str:
     # settings inherited from extra-args without adding unnecessary tokens.
     keys = {t.split("=", 1)[0] for t in base_str.split()}
     for key in ("hes-wifi", "hes-bt", "hes-haptics", "hes-audio-probe",
-                "hes-camera", "hes-flash", "hes-fan-test-pct", "hes-batt-oem"):
+                "hes-camera", "hes-flash", "hes-fan-test-pct", "hes-batt-oem", "hes-usb-ss"):
         if key in keys:
             overrides[key] = "0"
     # stderr-log only mirrors userspace fd2 to the debug console; with CDC
@@ -432,11 +432,18 @@ def daily_check_args(base_str: str) -> str:
     return replace_tokens(base_str, overrides, drop=frozenset({"stderr-log"}))
 
 
+def usb3_check_args(base_str: str) -> str:
+    # The fan defaults off. Omit its read-only telemetry token so the full
+    # USB3 acceptance profile still fits DarwinBoot's fixed command line.
+    return replace_tokens(daily_check_args(base_str), {"hes-usb-ss": "1"},
+                          drop=frozenset({"hes-fan"}))
+
+
 def fan_trial_args(base_str: str) -> str:
     overrides = {"hes-touch": "3", "hes-touch-wake": "0", "hes-usb-cdc": "2",
                  "hes-power": "1", "hes-fan": "3", "hes-fan-test-pct": "30"}
     keys = {t.split("=", 1)[0] for t in base_str.split()}
-    for key in ("hes-usb-host", "hes-batt-ocv", "hes-batt-oem", "hes-pwr-sleep", "hes-wifi", "hes-bt",
+    for key in ("hes-usb-host", "hes-usb-ss", "hes-batt-ocv", "hes-batt-oem", "hes-pwr-sleep", "hes-wifi", "hes-bt",
                 "hes-haptics", "hes-audio-probe", "hes-camera", "hes-flash"):
         if key in keys:
             overrides[key] = "0"
@@ -496,12 +503,13 @@ def main() -> int:
     ap.add_argument("--stage4b", action="store_true", help="Emit Stage 4B DPU 13.0 240Hz menu (portrait zero-copy, landscape, 120Hz safe, GOP fallback)")
     ap.add_argument("--stage4c", action="store_true", help="Emit Stage 4C.2 touch and power bring-up menu")
     ap.add_argument("--daily-check", action="store_true", help="With --stage4c, add Host + OCV + display off/on joint acceptance (fan read-only)")
+    ap.add_argument("--usb3-check", action="store_true", help="With --stage4c, add pinned Honor USB3 host acceptance with local QMP tuning (fan off)")
     ap.add_argument("--fan-trial", action="store_true", help="With --stage4c, add an explicit 30-percent, about-five-second fan one-shot after 60 seconds (CDC on)")
     ap.add_argument("--fan-full-trial", action="store_true", help="With --stage4c, add an explicit 100-percent, about-three-second fan one-shot after 60 seconds (CDC on)")
     ap.add_argument(
         "--default-entry",
         default="xnu",
-        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240", "xnu-p1", "xnu-p2", "xnu-p3", "xnu-p3o", "xnu-p3g", "xnu-s1", "xnu-f1", "xnu-f2", "xnu-f3", "xnu-f4", "xnu-u1", "xnu-u2", "xnu-u3", "xnu-u3c", "xnu-a1", "xnu-a3", "xnu-w1", "xnu-w3", "xnu-c1", "xnu-c3", "xnu-daily-check"],
+        choices=["xnu", "xnu-init", "xnu-console", "xnu-1cpu", "xnu-soft", "xnu-land", "xnu-120", "xnu-gop", "xnu-t2", "xnu-t3", "xnu-t3-land", "xnu-notouch", "xnu-t3-s1-120", "xnu-t3-s2-120", "xnu-t3-s2-sync", "xnu-t3-land-120", "xnu-t3-gop", "xnu-t3-240", "xnu-p1", "xnu-p2", "xnu-p3", "xnu-p3o", "xnu-p3g", "xnu-s1", "xnu-f1", "xnu-f2", "xnu-f3", "xnu-f4", "xnu-u1", "xnu-u2", "xnu-u3", "xnu-u3c", "xnu-u4", "xnu-a1", "xnu-a3", "xnu-w1", "xnu-w3", "xnu-c1", "xnu-c3", "xnu-daily-check"],
         help="Default menu entry ID",
     )
     ap.add_argument("--out-name", default="hes-chain-m4-kernel.efi", help="Output EFI filename under --out-dir")
@@ -516,6 +524,10 @@ def main() -> int:
         raise SystemExit("ERROR: --daily-check requires --stage4c and --kernel")
     if args.default_entry == "xnu-daily-check" and not args.daily_check:
         raise SystemExit("ERROR: xnu-daily-check requires --daily-check")
+    if args.usb3_check and (not args.stage4c or not args.kernel):
+        raise SystemExit("ERROR: --usb3-check requires --stage4c and --kernel")
+    if args.default_entry == "xnu-u4" and not args.usb3_check:
+        raise SystemExit("ERROR: xnu-u4 requires --usb3-check")
     if args.fan_trial and (not args.stage4c or not args.kernel):
         raise SystemExit("ERROR: --fan-trial requires --stage4c and --kernel")
     if args.default_entry == "xnu-f3" and not args.fan_trial:
@@ -749,6 +761,18 @@ def main() -> int:
                 'path = "Payloads/kernel.macho"',
                 *initrd_line,
                 f'args = "{joint_args}"',
+                "",
+            ])
+        if args.usb3_check:
+            usb3_args = usb3_check_args(t3_args)
+            stage4c2_entries.extend([
+                "[[entry]]",
+                'id = "xnu-u4"',
+                'title = "Honor USB3 Host Check + OCV + Display Off/On (Fan Off)"',
+                'type = "xnu"',
+                'path = "Payloads/kernel.macho"',
+                *initrd_line,
+                f'args = "{usb3_args}"',
                 "",
             ])
         toml_text = "\n".join([

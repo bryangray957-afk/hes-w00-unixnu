@@ -16,6 +16,48 @@
       "source_path": "LICENSE",
       "source_sha256": "5b1d3d911103cb0f41641ec0964c5ac1f7e229f57aa072b6ac38bae913a1307b",
       "imported_sha256": "5b1d3d911103cb0f41641ec0964c5ac1f7e229f57aa072b6ac38bae913a1307b"
+    },
+    "package/HesUsbHost/Honor/preflight172.h": {
+      "source_path": "hes/usb/preflight172.h",
+      "source_sha256": "50c01145541e1552fad3787765925bab7b222b29f379198bb3ed2779443764a9",
+      "imported_sha256": "375d822a643d99b1503f2ec0f97cda9aa83cf5797e158a2a29adf7538b3b1a5f",
+      "change": "Pointer aliases use bounded non-writeback MMIO; QMP table loaded once from private addon."
+    },
+    "package/HesUsbHost/Honor/photo243.h": {
+      "source_path": "hes/usb/photo243.h",
+      "source_sha256": "bc7327ac6bfed8cb97988734f70cb2d6de70351132a2fbd75be52e15b8861981",
+      "imported_sha256": "85975090e1fb7bb61f7ef1251257f2500f725af47085abc0a9202d323a742919",
+      "change": "Pointer aliases use bounded non-writeback MMIO; QMP table loaded once from private addon."
+    },
+    "package/HesUsbHost/Honor/ss243.h": {
+      "source_path": "hes/usb/ss243.h",
+      "source_sha256": "39e4910f956b397af37dcc715641a6b2c6a41543a1d73b2b985d73cd509bc318",
+      "imported_sha256": "7f7002075a22d2088011602609312d050ecaedcfedacd453a37e44ed14906a16",
+      "change": "Pointer aliases use bounded non-writeback MMIO; QMP table loaded once from private addon."
+    },
+    "package/HesUsbHost/Honor/stock243.h": {
+      "source_path": "hes/usb/stock243.h",
+      "source_sha256": "2685bf7de58caa23546112d1681055899c05d67b40c8e8846bf3a1f0dae54566",
+      "imported_sha256": "a37a2557d1f7cc805dd7008d70bdbfe78b224050029f6bd90e9c90b1d5e8a950",
+      "change": "Pointer aliases use bounded non-writeback MMIO; QMP table loaded once from private addon."
+    },
+    "package/HesUsbHost/Honor/HesQmp.h": {
+      "source_path": "hes/usb/HesQmp.h",
+      "source_sha256": "c4088ee6c0abe65e691f392cd425c982db927bf20c346aaba19b3074e5f83382",
+      "imported_sha256": "a3c9a54b06eb397c271754edbedd8ea428f76865d9b7e955c6ce5ecf4c6ee109",
+      "change": "Pointer aliases use bounded non-writeback MMIO; QMP table loaded once from private addon."
+    },
+    "package/HesUsbHost/Honor/HesRoleCore.h": {
+      "source_path": "hes/usb/HesRoleCore.h",
+      "source_sha256": "15f0013139b746e90111fca15b9d30fe8e0a2f6dfd59c1d45d6c219ca808023a",
+      "imported_sha256": "a563e7328d144aab136a89a5e0ca0ab2d55452b7bb961bce4a4214fbf64d2cd2",
+      "change": "Pointer aliases use bounded non-writeback MMIO; QMP table loaded once from private addon."
+    },
+    "tests/upstream_hes_usb_qmp.cpp": {
+      "source_path": "hes/tests/usb-qmp.cpp",
+      "source_sha256": "142184d323168aecdeb806ee86884e386e4df357278bf89edcb4849a5c1cf13a",
+      "imported_sha256": "abab7cb1c4434efbb170b8ba00963f12528215adac55f8ded773a40ec6a2b11b",
+      "change": "Include path only; synthetic CI input is in a separate fixture."
     }
   },
   "local_changes": [
@@ -24,5 +66,5 @@
     "Accept exact observed low Power mode2 handoff, then program reference mode1/VIN1/pull5/drive2.",
     "Read-only baseline before arming; tach uses INT_RT_STS."
   ],
-  "scope": "Pinned fan control/capture imported. Trial adapter uses real production SPMI; USB3 and Wi-Fi are not yet activated."
+  "scope": "Fan trial integrated; pinned USB QMP/role policy imported through MMIO adapter. Wi-Fi integration pending."
 }

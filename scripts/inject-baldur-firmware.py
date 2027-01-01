@@ -36,6 +36,7 @@ BOARD_FW_NAMES = (
     "board-2.bin",
     "hmtbtfw20.tlv",
     "hmtnv20.bin",
+    "usb-qmp.bin",
 )
 
 

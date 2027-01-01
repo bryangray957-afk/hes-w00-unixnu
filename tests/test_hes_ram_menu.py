@@ -58,6 +58,38 @@ def config(default='xnu', args='', *, duplicate=False):
 
 
 class MenuTests(unittest.TestCase):
+    def test_usb3_check_preserves_existing_entries(self):
+        baseline = generate_menu('--stage4c', '--daily-check', '--fan-full-trial')
+        menu = generate_menu('--stage4c', '--daily-check', '--fan-full-trial',
+                             '--usb3-check', '--default-entry', 'xnu-u4')
+        entry = next(e for e in menu['entry'] if e['id'] == 'xnu-u4')
+        self.assertEqual([e for e in menu['entry'] if e is not entry], baseline['entry'])
+        self.assertEqual(menu['boot']['default'], 'xnu-u4')
+        values = dict(t.split('=', 1) for t in entry['args'].split() if '=' in t)
+        for key, expected in {'hes-usb-ss': '1', 'hes-usb-host': '3', 'hes-usb-cdc': '0',
+                              'hes-power': '3', 'hes-batt-ocv': '1',
+                              'hes-pwr-sleep': '2', 'hes-touch': '3', 'hes-touch-wake': '0'}.items():
+            self.assertEqual(values[key], expected)
+        self.assertLessEqual(len(entry['args'].encode('ascii')), 1023)
+        self.assertNotIn('hes-fan', values)
+        self.assertNotIn('xnu-u4', [e['id'] for e in baseline['entry']])
+
+    def test_usb3_requires_opt_in_and_is_neutralized_elsewhere(self):
+        for options in (['--kernel', 'missing', '--usb3-check'],
+                        ['--adt-only', '--stage4c', '--usb3-check'],
+                        ['--kernel', 'missing', '--stage4c', '--default-entry', 'xnu-u4']):
+            with self.subTest(options=options), patch.object(sys, 'argv', ['pack', *options]), \
+                    patch.object(PACK, 'compile_dtb') as compile_dtb:
+                with self.assertRaises(SystemExit):
+                    PACK.main()
+                compile_dtb.assert_not_called()
+        for profile in (PACK.daily_check_args, PACK.fan_trial_args, PACK.fan_full_trial_args):
+            self.assertIn('hes-usb-ss=0', profile('hes-usb-ss=1 hes-usb-ss=2').split())
+        usb = PACK.usb3_check_args('hes-usb-ss=0 hes-usb-ss=2 hes-wifi=3 hes-bt=3')
+        self.assertEqual(usb.split().count('hes-usb-ss=1'), 1)
+        self.assertIn('hes-wifi=0', usb.split())
+        self.assertIn('hes-bt=0', usb.split())
+
     def test_joint_entry_and_existing_entries(self):
         baseline = generate_menu('--stage4c')
         joint = generate_menu('--stage4c', '--daily-check', '--default-entry', 'xnu-daily-check')

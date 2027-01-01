@@ -101,6 +101,17 @@ jobs:
             -o /tmp/test_hes_fan_reference
           /tmp/test_hes_fan_reference
 
+      - name: verify pinned Honor USB3 policy and bounded MMIO
+        # USB policy runs with synthetic input; stock tuning is kept local.
+        working-directory: device
+        run: |
+          set -euo pipefail
+          flags="-std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipackage/HesUsbHost"
+          g++ $flags tests/upstream_hes_usb_qmp.cpp tests/hes_usb_qmp_fixture.cpp -o /tmp/hes-honor-qmp
+          /tmp/hes-honor-qmp
+          g++ $flags tests/test_hes_honor_usb.cpp -o /tmp/hes-honor-usb
+          /tmp/hes-honor-usb
+
       - name: verify RAM boot menus and joint acceptance profile
         working-directory: device
         run: python3 -m unittest discover -s tests -p 'test_hes_ram_menu.py' -v

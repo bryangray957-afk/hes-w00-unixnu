@@ -27,11 +27,13 @@ int hes_soccp_usb_register(uint32_t owner, void (*on_state)(void *, bool),
 int hes_soccp_usb_send(const void *data, uint32_t len) __attribute__((weak_import));
 bool hes_soccp_usb_is_up(void) __attribute__((weak_import));
 bool hes_power_usb_vbus_sample(bool *online_out, uint32_t *mv_out, uint32_t *ma_out) __attribute__((weak_import));
+int hes_honor_usb_enter_host(void);
 void baldur_usb_dp_start(void);
 }
 
 namespace {
 uint32_t started, mode, cdcArg;
+uint32_t honorSsArg;
 uint32_t ucsiArg = 1U;
 uint32_t repeaterArg = 0U;
 constexpr uint32_t kPolls = 1000;
@@ -673,11 +675,18 @@ void runHostStack()
 		printf("HES USBHOST: mode 3 MMIO map failed\n");
 		return;
 	}
-	if (!enableHostClocks()) {
+	if (honorSsArg) {
+		// Preserve the inherited clock/PHY snapshot for the reference preflight.
+		// It must retire device DMA before this driver changes the SMMU.
+		if (hes_honor_usb_enter_host() < 0) {
+			printf("HES USBHOST: reference USB3 handoff failed; adoption stopped\n");
+			return;
+		}
+	} else if (!enableHostClocks()) {
 		printf("HES USBHOST: host clocks unavailable\n");
 		return;
 	}
-	if (!setupCoherentSmmu()) {
+	if (!honorSsArg && !setupCoherentSmmu()) {
 		printf("HES USBHOST: SMMU Stage-1 setup failed; aborting mode 3\n");
 		return;
 	}
@@ -691,6 +700,7 @@ void runHostStack()
 		return;
 	}
 
+	if (!honorSsArg) {
 	/* Disarm any inherited device-mode state and VBUS override bits. */
 	rmw32(gHostCore, HES_DWC3_DCTL, 1U << 31, 0U);
 	write32(&gHostCore, HES_DWC3_DEVTEN, 0U);
@@ -723,6 +733,13 @@ void runHostStack()
 	rmw32(gHostCore, HES_DWC3_GCTL, HES_GCTL_PRTCAPDIR, HES_GCTL_HOST);
 	IOSleep(20);
 
+	}
+	// The reference has verified a halted controller and retired inherited
+	// device DMA before replacing this stream's translation context.
+	if (honorSsArg && !setupCoherentSmmu()) {
+		printf("HES USBHOST: reference SMMU setup failed; adoption stopped\n");
+		return;
+	}
 	hes_xhci hc = {};
 	if (!probe(gHostCore, hc))
 		return;
@@ -889,6 +906,7 @@ extern "C" void baldur_usb_dp_start(void)
 		return;
 	(void)PE_parse_boot_argn("hes-usb-host", &mode, sizeof(mode));
 	(void)PE_parse_boot_argn("hes-usb-cdc", &cdcArg, sizeof(cdcArg));
+	(void)PE_parse_boot_argn("hes-usb-ss", &honorSsArg, sizeof(honorSsArg));
 	(void)PE_parse_boot_argn("hes-usb-ucsi", &ucsiArg, sizeof(ucsiArg));
 	(void)PE_parse_boot_argn("hes-usb-repeater", &repeaterArg, sizeof(repeaterArg));
 	if (!mode)

@@ -1,0 +1,482 @@
+{
+  "source_commit": "a9bc37894139430c3e6ba0bb675f2daf5cf83bd7",
+  "hardware_booted": false,
+  "reviewed_local": "2027-01-01T17:44:36+08:00",
+  "runs": [
+    {
+      "id": 53118932301,
+      "run_number": 91,
+      "run_attempt": 1,
+      "name": "checks",
+      "head_sha": "a9bc37894139430c3e6ba0bb675f2daf5cf83bd7",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53118932301",
+      "logs": [
+        {
+          "job_id": 164489538107,
+          "job_name": "validate",
+          "bytes": 46298,
+          "sha256": "9df47d28f24a3fdb702e299fe1bcb784e7563dd765a30692fbf7124a9a6e0e82",
+          "proof": {
+            "WCN QRTR: v1/v2 wire fixtures, 256 extension lengths and control ports passed": true,
+            "WCN transport: compact, legacy and mixed RX handshakes passed (146 requests each)": true,
+            "WCN transport: 39 startup/I/O/clock fault cases": true,
+            "WCN SMMU tables: 148 complete independent tree walks, 16384 size plans, sparse MSI/Device attributes and invalid/overlap/40-bit boundaries passed": true,
+            "ArmCpu IRQ: all 24-bit IDs, route limits and four concurrent readers passed": true,
+            "ArmCpu IRQ: eight production entry/EOI/registration cases passed": true,
+            "Ran 21 tests": true,
+            "Ran 11 tests": true,
+            "test_hes_fan_hw_proto: all tests passed (simulation only)": true,
+            "test_hes_spmi_proto: all tests passed": true,
+            "HES-W00 power, TSENS and fan tests passed": true,
+            "AUDIT RESULT: PASSED": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 53118936999,
+      "run_number": 92,
+      "run_attempt": 1,
+      "name": "checks",
+      "head_sha": "a9bc37894139430c3e6ba0bb675f2daf5cf83bd7",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53118936999",
+      "logs": [
+        {
+          "job_id": 164489553032,
+          "job_name": "validate",
+          "bytes": 47207,
+          "sha256": "7ad6b9a853da02708e2c2e962ab878d857bb42853db3de6f06bd01a5c30a6c46",
+          "proof": {
+            "WCN QRTR: v1/v2 wire fixtures, 256 extension lengths and control ports passed": true,
+            "WCN transport: compact, legacy and mixed RX handshakes passed (146 requests each)": true,
+            "WCN transport: 39 startup/I/O/clock fault cases": true,
+            "WCN SMMU tables: 148 complete independent tree walks, 16384 size plans, sparse MSI/Device attributes and invalid/overlap/40-bit boundaries passed": true,
+            "ArmCpu IRQ: all 24-bit IDs, route limits and four concurrent readers passed": true,
+            "ArmCpu IRQ: eight production entry/EOI/registration cases passed": true,
+            "Ran 21 tests": true,
+            "Ran 11 tests": true,
+            "test_hes_fan_hw_proto: all tests passed (simulation only)": true,
+            "test_hes_spmi_proto: all tests passed": true,
+            "HES-W00 power, TSENS and fan tests passed": true,
+            "AUDIT RESULT: PASSED": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 53118990916,
+      "run_number": 46,
+      "run_attempt": 1,
+      "name": "stage4a-a840",
+      "head_sha": "a9bc37894139430c3e6ba0bb675f2daf5cf83bd7",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "https://github.com/bryangray957-afk/hes-w00-unixnu/actions/runs/53118990916",
+      "logs": [
+        {
+          "job_id": 164489725088,
+          "job_name": "build-kernel",
+          "bytes": 141196,
+          "sha256": "6878203fcccd0d9d7a0fab1644447fe4fadda58041afbffc58fc3ac767b024b8",
+          "proof": {
+            "wireless_archive_recipe_finished": true,
+            "prelink_finished": true,
+            "manifest_source_matches": true,
+            "kernel_hash_recorded": true
+          }
+        }
+      ]
+    }
+  ],
+  "manifest": {
+    "device": "hes-w00",
+    "stage": "4a-a840-kernel",
+    "os_profile": "macos-27.3-26C5035r",
+    "commit": "a9bc37894139430c3e6ba0bb675f2daf5cf83bd7",
+    "kernel_raw_bytes": 148832256,
+    "kernel_raw_sha256": "d336a750edcefc2d4baba4f232af6d5ef99922356b7ceef35e8d6085de3579d1",
+    "kernel_lzma_bytes": 24542883,
+    "kernel_lzma_sha256": "4365065e50ad8949d7030cdaf7d09ffccd21a5fef1a52a4fbfa713f4c6bea13e"
+  },
+  "kernel_artifact": {
+    "id": 18393313507,
+    "name": "hes-w00-stage4a-kernel",
+    "size_in_bytes": 24584433,
+    "digest": "sha256:b205e4e4b7849f97ad91a095d4bbbf491a9ffb6eeba22884936e08f90f27693a",
+    "created_at": "2027-01-01T09:43:32Z",
+    "expires_at": "2027-01-08T09:43:28Z",
+    "kernel_commit": "a9bc37894139430c3e6ba0bb675f2daf5cf83bd7"
+  },
+  "linked_symbols": {
+    "kernel_raw_sha256": "d336a750edcefc2d4baba4f232af6d5ef99922356b7ceef35e8d6085de3579d1",
+    "symbols": {
+      "_armcpu_irq_classify": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "b7143cb58e0b3d7284c052d5832bcba55b434d1becf277f119ec03985b5aae59"
+      },
+      "_armcpu_irq_needs_eoi": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "b7143cb58e0b3d7284c052d5832bcba55b434d1becf277f119ec03985b5aae59"
+      },
+      "_armcpu_lpi_attach": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "e58e6e62f87724375de6685c1396826806d06a01171f1f68baf7709d730bee3d"
+      },
+      "_armcpu_lpi_count": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "67e18296f7565854e56595f61f1d9fc9847d176f4f0f798c7942c874c4681c04"
+      },
+      "_armcpu_lpi_route_add": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "27f06b11d8d13606b686c14dd67a99ef7decb692840eb1ea79bf335630bdc403"
+      },
+      "_armcpu_lpi_route_count": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "acf54db7a28a777cdbfd3a944a09630251d8f945e40391ddd871d65b0eb9908d"
+      },
+      "_armcpu_lpi_route_dispatch": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "125644749db959933dc1fff32de52dc1b75da625e8592eb789f1071b369da399"
+      },
+      "_armcpu_lpi_route_used": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "5102fc595ecfb9c983620a7aa821c3e1bb67800d192fe0821da40edb6384d885"
+      },
+      "_hes_wcn_fw_event": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "1c78f5e58c214392b17765288c2adb5d9817016a7283f51421256cff5c371dc5"
+      },
+      "_hes_wcn_qrtr_decode": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "9f2563be66f5082e186e229ae8d903ffc0419ea18b45592a1f5b124123332347"
+      },
+      "_hes_wcn_qrtr_encode": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "0eaf5c046d203b221c39552a52892c502fe910bb8a8fd23fe0645dc92a6f3aff"
+      },
+      "_hes_wcn_smmu_table_bytes": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "ec3bb0931ecda679a89fd615db96a6d941a86594cf6121f368bbe5948360cb5f"
+      },
+      "_hes_wcn_smmu_tables_build": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "88d0784a12db6a190b84f3259b730386c374e601a360ad7e23c774cc4a165ae3"
+      },
+      "_hes_wcn_transport_exchange": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "43168d85f41c51da031e4523edad78cf4f554165a599d3eb65e0b76a25c9c2b0"
+      },
+      "_hes_wcn_transport_init": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "9bc360af9609829ba81f19a0290972f1123b464e012c5eeabf712c8c89218dd0"
+      },
+      "_hes_wcn_transport_open": {
+        "defined": true,
+        "weak": false,
+        "section": "__text",
+        "segment": "__TEXT_EXEC",
+        "first32_sha256": "d9f3cb8ca77ad82dd1c9568e4c7a0968e498da6453351a613d6a90fd8af3f033"
+      }
+    },
+    "source_commit": "a9bc37894139430c3e6ba0bb675f2daf5cf83bd7"
+  },
+  "arm64_dma_barriers": {
+    "source_commit": "a9bc37894139430c3e6ba0bb675f2daf5cf83bd7",
+    "kernel_raw_sha256": "d336a750edcefc2d4baba4f232af6d5ef99922356b7ceef35e8d6085de3579d1",
+    "callbacks": {
+      "stageClaim": {
+        "symbol": "__ZN12_GLOBAL__N_110stageClaimEPv",
+        "bytes": 964,
+        "dsb_sy_offsets": [
+          644
+        ]
+      },
+      "stageBoot": {
+        "symbol": "__ZN12_GLOBAL__N_19stageBootEPvPK15hes_wcn_fw_planP15hes_wcn_runtime",
+        "bytes": 512,
+        "dsb_sy_offsets": [
+          336
+        ]
+      },
+      "stageDoorbell": {
+        "symbol": "__ZN12_GLOBAL__N_113stageDoorbellEPv15hes_wcn_ring_idy",
+        "bytes": 52,
+        "dsb_sy_offsets": [
+          32
+        ]
+      },
+      "stageProducer": {
+        "symbol": "__ZN12_GLOBAL__N_113stageProducerEPv15hes_wcn_ring_idPy",
+        "bytes": 96,
+        "dsb_sy_offsets": [
+          68
+        ]
+      }
+    },
+    "hardware_dma_verified": false
+  },
+  "arm64_irq_calls": {
+    "source_commit": "a9bc37894139430c3e6ba0bb675f2daf5cf83bd7",
+    "kernel_raw_sha256": "d336a750edcefc2d4baba4f232af6d5ef99922356b7ceef35e8d6085de3579d1",
+    "function": "__ZN6ArmCpu9interruptEv",
+    "bytes": 1360,
+    "direct_bl_offsets": {
+      "_armcpu_irq_classify": [
+        88,
+        224
+      ],
+      "_armcpu_lpi_route_dispatch": [
+        884
+      ]
+    },
+    "hardware_interrupt_verified": false
+  },
+  "arm64_msi_calls": {
+    "source_commit": "a9bc37894139430c3e6ba0bb675f2daf5cf83bd7",
+    "kernel_raw_sha256": "d336a750edcefc2d4baba4f232af6d5ef99922356b7ceef35e8d6085de3579d1",
+    "function": "_hes_wcn_staged_kiwi_v2",
+    "bytes": 1696,
+    "direct_bl_offsets": {
+      "_hes_wcn_smmu_table_bytes": [
+        948
+      ],
+      "_hes_wcn_smmu_tables_build": [
+        1140
+      ]
+    },
+    "hardware_msi_verified": false,
+    "scope": "Call-site inclusion only; exact mapping semantics are covered by source-matched host tests, not this decoder."
+  },
+  "local_checks": {
+    "recorded_local": "2027-01-01T17:22:58.391431+08:00",
+    "checks": [
+      {
+        "command": [
+          "gcc",
+          "-std=c11",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-omit-frame-pointer",
+          "-Ipackage/HesWireless",
+          "-fsanitize=address,undefined",
+          "tests/test_hes_wcn7850_tables.c",
+          "package/HesWireless/HesWcn7850Tables.c",
+          "-o",
+          "/tmp/hes-msi46-zi1nsjaa/gcc-tables"
+        ],
+        "exit_code": 0,
+        "output": ""
+      },
+      {
+        "command": [
+          "/tmp/hes-msi46-zi1nsjaa/gcc-tables"
+        ],
+        "exit_code": 0,
+        "output": "WCN SMMU tables: 148 complete independent tree walks, 16384 size plans, sparse MSI/Device attributes and invalid/overlap/40-bit boundaries passed\n"
+      },
+      {
+        "command": [
+          "clang",
+          "-std=c11",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-omit-frame-pointer",
+          "-Ipackage/HesWireless",
+          "tests/test_hes_wcn7850_tables.c",
+          "package/HesWireless/HesWcn7850Tables.c",
+          "-o",
+          "/tmp/hes-msi46-zi1nsjaa/clang-tables"
+        ],
+        "exit_code": 0,
+        "output": ""
+      },
+      {
+        "command": [
+          "/tmp/hes-msi46-zi1nsjaa/clang-tables"
+        ],
+        "exit_code": 0,
+        "output": "WCN SMMU tables: 148 complete independent tree walks, 16384 size plans, sparse MSI/Device attributes and invalid/overlap/40-bit boundaries passed\n"
+      },
+      {
+        "command": [
+          "gcc",
+          "-std=c11",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fsanitize=address,undefined",
+          "-DHES_TEST_DRIVERS",
+          "-Ipackage/HesWireless",
+          "tests/test_hes_wcn7850_proto.c",
+          "package/HesWireless/HesWcn7850Proto.c",
+          "package/HesWireless/HesWcn7850Pcie.c",
+          "package/HesWireless/HesWcn7850BtUart.c",
+          "package/HesWireless/HesWcn7850Qmi.c",
+          "package/HesWireless/HesWcn7850Fw.c",
+          "package/HesWireless/HesWcn7850BtFw.c",
+          "package/HesWireless/HesWcn7850StageProto.c",
+          "-o",
+          "/tmp/hes-msi46-zi1nsjaa/proto"
+        ],
+        "exit_code": 0,
+        "output": ""
+      },
+      {
+        "command": [
+          "/tmp/hes-msi46-zi1nsjaa/proto"
+        ],
+        "exit_code": 0,
+        "output": "WCN QRTR: v1/v2 wire fixtures, 256 extension lengths and control ports passed\nHES-W00 WCN7850: SMMU Stage-1 and QUP3 SE5 UART passed\nHES-W00 WCN7850: reservations, staged blobs, Apple80211 and UART dividers passed\nHES-W00 WCN7850: QMI TLV, WLFW and segmented BDF passed\nHES-W00 WCN7850: Bluetooth TLV, EDL and firmware download passed\nHES-W00 WCN7850: PCIe, iATU, MHI, BHI/BHIe, QRTR and H4 passed\n"
+      },
+      {
+        "command": [
+          "gcc",
+          "-std=c11",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fsanitize=address,undefined",
+          "-DHES_TEST_DRIVERS",
+          "-Ipackage/HesWireless",
+          "tests/test_hes_wcn7850_transport.c",
+          "package/HesWireless/HesWcn7850Proto.c",
+          "package/HesWireless/HesWcn7850Qmi.c",
+          "package/HesWireless/HesWcn7850Fw.c",
+          "package/HesWireless/HesWcn7850Transport.c",
+          "-o",
+          "/tmp/hes-msi46-zi1nsjaa/transport"
+        ],
+        "exit_code": 0,
+        "output": ""
+      },
+      {
+        "command": [
+          "/tmp/hes-msi46-zi1nsjaa/transport"
+        ],
+        "exit_code": 0,
+        "output": "WCN transport: compact, legacy and mixed RX handshakes passed (146 requests each)\nWCN transport: 39 startup/I/O/clock fault cases plus stale and negative QMI passed\nWCN transport: production DMA, EE, START_CH, dual events, HELLO, RESUME_TX, WLFW and wraparound passed\n"
+      },
+      {
+        "command": [
+          "python3",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-p",
+          "test_hes_wcn7850_stage.py",
+          "-v"
+        ],
+        "exit_code": 0,
+        "output": "test_copy_msi_target (test_hes_wcn7850_stage.StageLifetime.test_copy_msi_target) ... ok\ntest_failed_shutdown_retains_dma (test_hes_wcn7850_stage.StageLifetime.test_failed_shutdown_retains_dma) ... ok\ntest_invalid_grant_quarantine (test_hes_wcn7850_stage.StageLifetime.test_invalid_grant_quarantine) ... ok\ntest_invalid_grant_shutdown (test_hes_wcn7850_stage.StageLifetime.test_invalid_grant_shutdown) ... ok\ntest_launch_failed (test_hes_wcn7850_stage.StageLifetime.test_launch_failed) ... ok\ntest_missing_msi_mapping_before_claim (test_hes_wcn7850_stage.StageLifetime.test_missing_msi_mapping_before_claim) ... ok\ntest_no_msi_grant_no_wifi_allocations (test_hes_wcn7850_stage.StageLifetime.test_no_msi_grant_no_wifi_allocations) ... ok\ntest_normal_claim_release (test_hes_wcn7850_stage.StageLifetime.test_normal_claim_release) ... ok\ntest_prepare_failed (test_hes_wcn7850_stage.StageLifetime.test_prepare_failed) ... ok\ntest_producer_failed (test_hes_wcn7850_stage.StageLifetime.test_producer_failed) ... ok\ntest_ready_failed (test_hes_wcn7850_stage.StageLifetime.test_ready_failed) ... ok\ntest_reject_translation_frame_base_as_doorbell (test_hes_wcn7850_stage.StageLifetime.test_reject_translation_frame_base_as_doorbell) ... ok\ntest_reject_unresolved_msi_target (test_hes_wcn7850_stage.StageLifetime.test_reject_unresolved_msi_target) ... ok\ntest_reservation_refused (test_hes_wcn7850_stage.StageLifetime.test_reservation_refused) ... ok\ntest_table_allocation_failed (test_hes_wcn7850_stage.StageLifetime.test_table_allocation_failed) ... ok\ntest_table_physical_overlap (test_hes_wcn7850_stage.StageLifetime.test_table_physical_overlap) ... ok\ntest_table_prepare_failed (test_hes_wcn7850_stage.StageLifetime.test_table_prepare_failed) ... ok\ntest_table_segment_truncated (test_hes_wcn7850_stage.StageLifetime.test_table_segment_truncated) ... ok\ntest_wrong_msi_iova_before_claim (test_hes_wcn7850_stage.StageLifetime.test_wrong_msi_iova_before_claim) ... ok\ntest_wrong_root_quarantine (test_hes_wcn7850_stage.StageLifetime.test_wrong_root_quarantine) ... ok\ntest_wrong_root_shutdown (test_hes_wcn7850_stage.StageLifetime.test_wrong_root_shutdown) ... ok\n\n----------------------------------------------------------------------\nRan 21 tests in 1.065s\n\nOK\n"
+      },
+      {
+        "command": [
+          "python3",
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-p",
+          "test_hes_armcpu_irq.py",
+          "-v"
+        ],
+        "exit_code": 0,
+        "output": "ArmCpu IRQ: all 24-bit IDs, route limits and four concurrent readers passed\nArmCpu IRQ: eight production entry/EOI/registration cases passed\ntest_classification_and_publication (test_hes_armcpu_irq.ArmCpuIrqTest.test_classification_and_publication) ... ok\ntest_production_entry (test_hes_armcpu_irq.ArmCpuIrqTest.test_production_entry) ... ok\n\n----------------------------------------------------------------------\nRan 2 tests in 1.150s\n\nOK\n"
+      }
+    ],
+    "sources": [
+      {
+        "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/include/linux/irqchip/arm-gic-v3.h",
+        "sha256": "df5ad9bb62fe199bd6b9c2201ab69b961018899f34128f19be9a5c1ff0cb02f1",
+        "definitions": [
+          "#define GITS_TRANSLATER\t\t\t0x10040"
+        ]
+      },
+      {
+        "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/iommu/io-pgtable-arm.c",
+        "sha256": "b78adbf87352e574556638fae1206d62bfbc06787a85125f75b9d5da0abab278",
+        "definitions": [
+          "#define ARM_LPAE_MAIR_ATTR_DEVICE\t0x04",
+          "#define ARM_LPAE_MAIR_ATTR_NC\t\t0x44"
+        ]
+      }
+    ],
+    "source_sha256_lf": {
+      "package/HesWireless/HesWcn7850Hw.h": "3d8a3f162183ccaa554aba3559e310ce15255fb6b293947664b0ea444e9c0c9a",
+      "package/HesWireless/HesWcn7850Tables.c": "8f3c129ea320bec57b2662dc48496d77f28ffdc3720d53fa4783621d2bbda763",
+      "package/HesWireless/HesWcn7850Tables.h": "979fe20108ffa5e2b2eb0ec32efbb26f5b528ceb64f74327af9bb6b978365552",
+      "package/HesWireless/HesWcn7850Pcie.c": "01ec5bd40ff05cabc76c858b89899bf43da70db6efb690255725edcf3d4dc90d",
+      "package/HesWireless/HesWcn7850Pcie.h": "9e2292827a4fd5b29808c5675fbc49f1fed122a3b8fea81d65aaec6f1905cd9e",
+      "package/HesWireless/HesWcn7850Stage.cpp": "bef422335067e6861f0f8ff337a6216995ddf71a64481e32ec9a33a838c9ab0b",
+      "package/HesWireless/HesWcn7850StageProto.h": "264d4b1ef130ed248cb99f421021e18dd0f674e3b5137007c336f0782cb06d33",
+      "tests/test_hes_wcn7850_tables.c": "e12dc34ce2f3bf0eaaf126231440b4f4329aa1e9e84cdb93e28f54c7e32cfc7f",
+      "tests/test_hes_wcn7850_proto.c": "3a375e1f79d53e5110930296793dbd14f5eee777ca4bf1963e0a66b8aca04eed",
+      "tests/test_hes_wcn7850_stage.py": "f495168793fb61aa3eb2487c6a121d6d37b37b342110c9c681439f4f8db25e7e"
+    },
+    "toolchain_note": "GCC/G++ uses ASan/UBSan; Clang O2 table check uses no sanitizer because this host lacks Clang sanitizer runtime archives.",
+    "hardware_booted": false,
+    "complete_goal_status": "active"
+  },
+  "source_hashes_match_commit": true,
+  "hardware_build_number": 46,
+  "efi_built": false,
+  "other_hardware_acceptance": "Build #40 has separate attended observations in DAILY_40_ATTENDED_20270101.md/json.",
+  "complete_goal_status": "active",
+  "finalized_local": "2027-01-01T17:45:13+08:00"
+}

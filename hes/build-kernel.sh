@@ -32,7 +32,7 @@ if [[ "${HES_DATA_ROOT:-0}" == 1 ]]; then
   export CCC_OVERRIDE_OPTIONS="${CCC_OVERRIDE_OPTIONS:-#} +-fmacro-prefix-map=$PWD/out/hes/macos-27.3-26C5035r/hes_macos/tree/.cache/xnu-work/="
 fi
 if [[ "${HES_PUBLIC_CI:-0}" == 1 && "${HES_EARLY_DIAG:-0}" == 1 ]]; then
-  export MAKEFLAGS="${MAKEFLAGS:-} start.o_INCFLAGS=-DHES_EARLY_PIXEL_TRACE=1"
+  export MAKEFLAGS="${MAKEFLAGS:-} arm_init.o_CFLAGS_ADD=-DHES_QUIET_BOOT=1 start.o_INCFLAGS=-DHES_EARLY_PIXEL_TRACE=1"
 elif [[ "${HES_QUIET_BOOT:-0}" == 1 ]]; then
   export MAKEFLAGS="${MAKEFLAGS:-} arm_init.o_CFLAGS_ADD=-DHES_QUIET_BOOT=1 start.o_SFLAGS_ADD=-DHES_QUIET_BOOT=1 start.o_INCFLAGS=-DHES_QUIET_BOOT=1"
 else

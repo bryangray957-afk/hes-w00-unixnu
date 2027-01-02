@@ -6,6 +6,9 @@ umask 077
 export CCC_OVERRIDE_OPTIONS='#+-Wno-incompatible-sysroot x-Wno-unused-but-set-global'
 if [[ "${HES_PUBLIC_CI:-0}" == 1 ]]; then
   export CCC_OVERRIDE_OPTIONS="${CCC_OVERRIDE_OPTIONS} x-Wno-unnecessary-virtual-specifier +-Wno-unknown-warning-option +-DHES_UNIXNU_BASE=83216384u"
+  if [[ "${HES_EARLY_DIAG:-0}" == 1 ]]; then
+    export CCC_OVERRIDE_OPTIONS="${CCC_OVERRIDE_OPTIONS} +-DHES_HUD_DIAG=1"
+  fi
 fi
 # Legacy script name. HES-W00 requires 4 KiB translations.
 case "${HES_PAGE_SIZE:-4096}" in

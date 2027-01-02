@@ -135,8 +135,11 @@ extern "C" unsigned hes_ws_state,hes_ws_count,hes_ws_abort_state;
 extern "C" unsigned hes_ws_trace_state;
 extern "C" char hes_ws_trace[3][96];
 extern "C" char hes_ws_line[96],hes_ws_abort[96];
+#ifdef HES_HUD_DIAG
+extern "C" volatile int native_gpu_addon_written,native_gpu_addon_same,native_gpu_addon_stage,native_gpu_bundle_system_view;
+#endif
 static inline void hesGuiText(volatile uint32_t *screen,unsigned top,const char *msg,bool presenter=false){
-#ifdef HES_QUIET_BOOT
+#if defined(HES_QUIET_BOOT) && !defined(HES_HUD_DIAG)
     return;
 #endif
 	static const uint16_t glyphs[128] = {29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,29314,0,29314,29314,29314,29314,21157,29314,29314,10530,8778,29314,1488,20,448,2,4772,31599,11415,29671,29647,23497,31183,31215,29257,31727,31695,1040,29314,29314,3640,29314,29314,29314,11245,27566,14627,27502,31143,31140,14699,23533,29847,4714,23469,18727,24557,24573,11114,27556,11131,27565,14798,29842,23407,23402,23549,23213,23186,29351,29314,29314,29314,29314,7,29314,11245,27566,14627,27502,31143,31140,14699,23533,29847,4714,23469,18727,24557,24573,11114,27556,11131,27565,14798,29842,23407,23402,23549,23213,23186,29351,29314,29314,29314,29314,29314};
@@ -540,7 +543,7 @@ static void hesRunAndReturn(volatile uint32_t *screen){
         snprintf(ufsLine, sizeof(ufsLine), "UFS S%x E%x C%u X%x O%x/%x/%x P%x",
                  report.stage, report.error, report.checked, hesExitDelta,
                  hesOccupancy.failure, hesOccupancy.counts, hesOccupancy.banks[0], storageState);
-        hes_early_line(1, ufsLine);
+        hes_early_line(0, ufsLine);
     }
 #endif
 #ifdef HES_SYSTEM_ROOT
@@ -576,9 +579,14 @@ static void hesRunAndReturn(volatile uint32_t *screen){
                 unsigned lastLoad[8]={};
                 unsigned lastWrites=0,lastFailures=0;
 #endif
-#ifdef HES_QUIET_BOOT
+#if defined(HES_QUIET_BOOT) && !defined(HES_HUD_DIAG)
                 // USB capture runs independently. Release the scratch surfaces.
                 return;
+#endif
+#ifdef HES_HUD_DIAG
+                screen=reinterpret_cast<volatile uint32_t *>(native_legacy_gop_virtual);
+                if(!screen)return;
+                char lastDiagTop[96]={};
 #endif
                 // Keep progress visible after launchd's 1900th call, even without EP0.
                 // Redraw only changed rows. Stop permanently on the first desktop frame.
@@ -588,6 +596,21 @@ static void hesRunAndReturn(volatile uint32_t *screen){
                     IOSleep(2000);
                     if(__atomic_load_n(&hesDesktopFrame,__ATOMIC_ACQUIRE) ||
                        __atomic_load_n(&hes_message_ready,__ATOMIC_ACQUIRE))return;
+#ifdef HES_HUD_DIAG
+                    {
+                        char diagTop[96]={};
+                        snprintf(diagTop,sizeof(diagTop),"D%d/%d SH%d/%d AD%d/%d/%d/%d S%d V%d",
+                            native_owner_data_stage,native_owner_data_status,
+                            native_owner_boot_shim_stage,native_owner_boot_shim_status,
+                            native_gpu_addon_files,native_gpu_addon_written,
+                            native_gpu_addon_same,native_gpu_addon_failed,
+                            native_gpu_addon_stage,native_gpu_bundle_system_view);
+                        if(tick==1 || memcmp(lastDiagTop,diagTop,sizeof(diagTop))){
+                            hesGuiText(screen,20,diagTop);
+                            memcpy(lastDiagTop,diagTop,sizeof(diagTop));
+                        }
+                    }
+#endif
                     char gui[96]={};
                     snprintf(gui,sizeof(gui),"WS EXITS %u CLIENT %u PID %d TYPE %x RC %x",
                         __atomic_load_n(&hes_ws_count,__ATOMIC_RELAXED),native_legacy_client_calls,

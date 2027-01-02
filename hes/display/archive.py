@@ -854,7 +854,7 @@ if os.getenv('HES_HD224_120')=='1':
         assert high and all(os.getenv(k)=='1' for k in ('HES_DAILY','HES_BALDUR_DESKTOP','HES_IDLE_REFRESH'))
     runpy.run_path(str(local/'hd224.py'))['generate'](out,high)
 s+='''
-    compile_cpp(pkg.parent.parent/'hes/display/HesBoardHooks.cpp',out/'HesBoardHooks.o',tuple('-D'+k+'=1' for k in ('HES_GOODIX','HES_INTERACTIVE_CPU','HES_ICELAND_DVFS') if os.getenv(k)=='1'))
+    compile_cpp(pkg.parent.parent/'hes/display/HesBoardHooks.cpp',out/'HesBoardHooks.o',tuple('-D'+k+'=1' for k in ('HES_GOODIX','HES_INTERACTIVE_CPU','HES_ICELAND_DVFS') if os.getenv(k)=='1')+(('-DHES_SMP_EDGE_STUB=1',) if os.getenv('HES_PUBLIC_CI')=='1' and os.getenv('HES_EDGE')!='1' and os.getenv('HES_EDGE_INPUT')=='1' else ()))
     archive=out/'libHesDisplay.a'
     archive.unlink(missing_ok=True)
     files=[disp_late,gop_late,out/'HesBoardHooks.o',out/'IcelandLegacyDisplayProbe.o',out/'LegacyDisplaySupport27.o',out/'original-bindings.o',out/'original-addresses.o']

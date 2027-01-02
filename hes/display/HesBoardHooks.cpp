@@ -8,6 +8,12 @@
 #endif
 extern "C" {
 volatile uint32_t sheng_system_sleeping = 0;
+#ifdef HES_SMP_EDGE_STUB
+extern uint64_t hes_edge_input_until;
+extern unsigned hes_edge_input_seen;
+uint64_t hes_edge_input_until = 0;
+unsigned hes_edge_input_seen = 0;
+#endif
 bool sheng_sched_has_active_gpu_render() { return false; }
 void sheng_gpu_note_display_wait() {}
 void sheng_display_standby_notify(bool) {}

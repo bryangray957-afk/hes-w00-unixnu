@@ -470,7 +470,7 @@ jobs:
           export HES_IDLE_POWER=1
           export HES_C4=1
           export HES_IDLE_REFRESH=1
-          export HES_EDGE=1
+          export HES_EDGE=0
           export HES_EXTERNAL_SEED=0
           export HES_VIDEO=0
           export HES_PANEL_WAKE=1
@@ -512,7 +512,7 @@ jobs:
               "landscape": True,
               "compass_hid": True,
               "fast_charge": True,
-              "arm_amp_edge": True,
+              "arm_amp_edge": False,
               "public_ci": True,
               "kernel_raw_bytes": len(raw),
               "kernel_raw_sha256": hashlib.sha256(raw).hexdigest(),

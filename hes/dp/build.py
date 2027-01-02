@@ -2,6 +2,7 @@
 """Build only the matched SM8850 DP components in a private output tree."""
 from hashlib import sha256
 from pathlib import Path
+import os
 import re
 import subprocess
 
@@ -66,6 +67,8 @@ def hardware(dt):
 def monitor_source():
     # Import the monitor parser alone. The HES route owns its own PLL,
     # CTA clock budget, transfer units and physical register sequence.
+    if os.getenv('HES_PUBLIC_CI')=='1':
+        return (here/'HesEdidParser.cpp').read_text()
     p=root/'UniXNU-baldur/package/BaldurUsbDp/BaldurDpModes.inc'
     raw=p.read_bytes()
     if sha256(raw).hexdigest()!='228ee8b137cec0113b91000b0b0c53f5c2e93b70fcab9004e058189ca16b2699':
@@ -275,12 +278,12 @@ def training(s,t):
     return s
 
 def build(env,bsd):
-    for n in ('live','running'):
-        hardware(root/'private'/(n+'.dtb'))
+    if os.getenv('HES_PUBLIC_CI')!='1':
+        for n in ('live','running'):
+            hardware(root/'private'/(n+'.dtb'))
     out=env['out']/'dp'
     out.mkdir(exist_ok=True)
     src=out/'HesDpLink.c'
-    import os
     src.write_text(link_source(os.getenv('HES_UFS_DATA')!='1'))
     obj=src.with_suffix('.o')
     bsd(env,src,obj,('-Oz','-I',str(here),'-I',str(pkg/'dp'),'-Wno-unused-variable','-Wno-unused-function',

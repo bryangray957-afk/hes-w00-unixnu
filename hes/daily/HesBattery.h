@@ -74,7 +74,30 @@ struct Sample {
     int32_t gaugeWords[gaugeSize/4];
     int32_t fgState,ccValue;
     bool haveState,haveCc;
+    uint32_t scState,adapterType;
+    bool haveScState,haveAdapterType;
     bool has(unsigned f) const {return f<Fields && (mask & (1u<<f));}
+    bool telemetryResponse(uint32_t prop,const uint8_t *data,size_t bytes){
+        if(!data || bytes!=532)return false;
+        auto word=[&](unsigned off){
+            uint32_t v;
+            memcpy(&v,data+off,sizeof v);
+            return v;
+        };
+        if(word(0)!=gaugeOwner || word(4)!=1 || word(8)!=gaugeGet || word(12)!=prop)return false;
+        const bool ok=word(528)==stateSize;
+        if(prop==0x30au){
+            haveScState=ok;
+            scState=ok?word(16):0;
+            return true;
+        }
+        if(prop==0x314u){
+            haveAdapterType=ok;
+            adapterType=ok?word(16):0;
+            return true;
+        }
+        return false;
+    }
     // Ignore unrelated, unsolicited and out-of-order messages. A matching
     // error ends just this query, without copying forward a stale value.
     bool response(unsigned field,const uint8_t *data,size_t bytes){
@@ -185,6 +208,92 @@ struct Sample {
         return f<Fields ? unsigned(value[f]+500)/1000u : 0;
     }
 };
+// .117 adsp_charge.ko direct-charge telemetry & enable properties.
+constexpr unsigned scStateID=0x30au,adapterTypeID=0x314u;
+constexpr unsigned fastChgProps[]={0x101u,0x11cu,0x300u};
+constexpr unsigned fastChgCount=sizeof(fastChgProps)/sizeof(fastChgProps[0]);
+struct OemSetU32 {
+    uint32_t owner=gaugeOwner,type=1,op=0x10001u,property=0,value=0;
+    uint8_t padding[508]={};
+    uint32_t used=4;
+    OemSetU32()=default;
+    OemSetU32(uint32_t prop,uint32_t val):property(prop),value(val){}
+};
+static_assert(sizeof(OemSetU32)==532,"Honor OEM SET u32 layout");
+inline unsigned oemGetQuery(uint32_t prop,Packet &p){
+    p={gaugeOwner,1,gaugeGet,prop,stateSize,0};
+    return 20;
+}
+struct FastCharge {
+    enum Step : unsigned { Idle, Sending, Waiting };
+    Step step=Idle;
+    bool enabled=true,active=false,sending=false,pending=false;
+    unsigned index=0,ackMask=0,errMask=0,inFlightProp=0,lastReportKey=0;
+    uint64_t until=0;
+    static bool safe(const Sample &s){
+        if(!s.stableUsb() || !s.value[Usb])return false;
+        if(!s.has(Present) || !s.value[Present])return false;
+        if(!s.has(Voltage) || s.value[Voltage]<3300000 || s.value[Voltage]>4550000)return false;
+        if(!s.has(Temp) || s.value[Temp]<0 || s.value[Temp]>450)return false;
+        return true;
+    }
+    void reset(){
+        step=Idle;active=false;sending=false;pending=false;
+        index=0;ackMask=0;errMask=0;inFlightProp=0;until=0;
+    }
+    void disconnect(){
+        reset();
+    }
+    void observe(const Sample &s,uint64_t now){
+        if(!enabled)return;
+        if(s.stableUsb() && !s.value[Usb]){
+            reset();
+            return;
+        }
+        if(!safe(s) || sending || pending || index>=fastChgCount)return;
+        active=true;
+        inFlightProp=fastChgProps[index];
+        step=Sending;sending=true;pending=false;until=now+500;
+    }
+    OemSetU32 packet() const {
+        return OemSetU32(inFlightProp,1u);
+    }
+    void sent(uint64_t now){
+        sending=false;pending=true;step=Waiting;until=now+500;
+    }
+    void sendFailed(){
+        if(index<fastChgCount)errMask|=1u<<index;
+        sending=false;pending=false;step=Idle;inFlightProp=0;until=0;
+        ++index;
+    }
+    bool timeout(uint64_t now){
+        if(!pending || now<until)return false;
+        if(index<fastChgCount)errMask|=1u<<index;
+        pending=false;step=Idle;inFlightProp=0;until=0;
+        ++index;
+        return true;
+    }
+    bool receive(const uint8_t *data,unsigned n){
+        if(!pending || !data || n!=16)return false;
+        uint32_t words[4];
+        memcpy(words,data,sizeof words);
+        if(words[0]!=gaugeOwner || words[1]!=1 || words[2]!=0x10001u)return false;
+        if(index<fastChgCount){
+            if(words[3]==0)ackMask|=1u<<index;
+            else errMask|=1u<<index;
+        }
+        pending=false;step=Idle;inFlightProp=0;until=0;
+        ++index;
+        return true;
+    }
+    bool complete() const {return index>=fastChgCount;}
+};
+inline unsigned adapterWatts(const Sample &s){
+    if(!s.stableUsb() || !s.value[Usb] || !s.has(UsbVoltage) || !s.has(UsbCurrent))return 0;
+    if(s.value[UsbVoltage]<=0 || s.value[UsbCurrent]<=0)return 0;
+    const uint64_t w=(uint64_t(uint32_t(s.value[UsbVoltage]))*uint64_t(uint32_t(s.value[UsbCurrent])))/1000000000000ull;
+    return w>150ull?150u:unsigned(w);
+}
 #ifdef HES_HONOR_QBG
 // .117 adsp_fg_probe builds base_cfg0 at device+0x238. Its work item
 // starts at +0x10. adsp_fg_glink_sync_work sends item+0x228, 80 bytes.

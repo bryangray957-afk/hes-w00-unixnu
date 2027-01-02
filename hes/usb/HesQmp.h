@@ -260,6 +260,10 @@ struct Qmp {
         }
         if(b.ss && !stop(b))return false;
         if(!wantSS)return true;
+        if(!hes_usb_qmp_table[0][0] && !hes_usb_qmp_table[0][1]){
+            fail(Power,0x7f1);
+            return b.idle();
+        }
         if((phy[0]&2) || (domain[0]&1) || (domain[2]&1))return fail(Ownership);
         const unsigned saved=gcc[29]&3;
         if(saved!=0 && saved!=idleParent)return fail(Clock,12);

@@ -34,6 +34,9 @@ extern "C" unsigned hes_dp_state(unsigned expected){
 #include <IOKit/pwr_mgt/IOPMPrivate.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #endif
+#ifdef HES_FAST_CHARGE
+extern "C" boolean_t PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg);
+#endif
 extern "C" unsigned hes_panel_dark;
 extern "C" void hes_record(const char *);
 extern "C" void hes_battery_static_init() __asm__("__GLOBAL__sub_I_HesBattery.cpp");
@@ -89,6 +92,48 @@ public:
         setFlag("HESHonorGauge",s.gaugeFull!=0);
         setNum("HESHonorSOC",s.gaugeFull?int(s.gaugeSoc):-1);
         setNum("HESBatteryManagerSOC",s.has(Capacity)?s.value[Capacity]:-1);
+#ifdef HES_FAST_CHARGE
+        if(s.has(Current)){
+            setNum("Amperage",s.value[Current]/1000);
+            setNum("InstantAmperage",s.value[Current]/1000);
+            setNum("HESRawBatteryCurrent",s.value[Current]);
+        }else{
+            forgetNamed("Amperage");
+            forgetNamed("InstantAmperage");
+            forgetNamed("HESRawBatteryCurrent");
+        }
+        if(ac){
+            const unsigned usbMv=s.has(UsbVoltage) && s.value[UsbVoltage]>0 ? unsigned(s.value[UsbVoltage])/1000u : 0u;
+            const unsigned usbMa=s.has(UsbCurrent) && s.value[UsbCurrent]>0 ? unsigned(s.value[UsbCurrent])/1000u : 0u;
+            const unsigned watts=hes::battery::adapterWatts(s);
+            setNum("HESUsbVoltageMv",int64_t(usbMv));
+            setNum("HESUsbCurrentMa",int64_t(usbMa));
+            if(s.haveScState)setNum("HESDcScState",int64_t(s.scState));
+            if(s.haveAdapterType)setNum("HESAdapterType",int64_t(s.adapterType));
+            if(auto *ad=OSDictionary::withCapacity(6)){
+                auto putA=[&](const char *key,unsigned val){
+                    if(auto *n=OSNumber::withNumber((unsigned long long)val,32)){
+                        ad->setObject(key,n);n->release();
+                    }
+                };
+                if(usbMv){putA("Voltage",usbMv);putA("AdapterVoltage",usbMv);}
+                if(usbMa)putA("Current",usbMa);
+                putA("Watts",watts);
+                ad->setObject("IsWireless",kOSBooleanFalse);
+                if(auto *desc=OSString::withCString(watts>=20?"USB-PD/Honor Fast Charger":"USB Charger")){
+                    ad->setObject("Description",desc);desc->release();
+                }
+                if(auto *k=OSSymbol::withCString("AdapterDetails")){setPSProperty(k,ad);k->release();}
+                ad->release();
+            }
+        }else{
+            forgetNamed("AdapterDetails");
+            forgetNamed("HESUsbVoltageMv");
+            forgetNamed("HESUsbCurrentMa");
+            forgetNamed("HESDcScState");
+            forgetNamed("HESAdapterType");
+        }
+#endif
         // Match the power-source dictionary used by the macOS consumer.
         if(auto *data=OSDictionary::withCapacity(7)){
             auto put=[&](const char *key,unsigned val){
@@ -121,6 +166,7 @@ public:
 #endif
         if(!published){published=true;registerService();}
     }
+    void setFastChargeAck(unsigned mask){setNum("HESFastChargeAck",int64_t(mask));}
     void stale(){
         if(published){setFlag("HESReadingStale",true);updateStatus();}
     }
@@ -208,6 +254,15 @@ struct BattWorkerCtx {
 #ifdef HES_HONOR_QBG
     hes::battery::GaugeStartup startup;
 #endif
+#ifdef HES_FAST_CHARGE
+    hes::battery::FastCharge fastCharge;
+    unsigned dcCursor=0;
+    bool dcWaiting=false;
+    uint64_t dcDeadline=0;
+    uint32_t lastScState=0,lastAdapterType=0;
+    bool lastHaveSc=false,lastHaveAd=false;
+    unsigned lastFcKey=~0u;
+#endif
 };
 // @doorbell
 void logBat(int pct,int status,int usb){
@@ -226,6 +281,11 @@ void onSoccpState(void *ctx,QcomGlinkChannel *,int up){
 #ifdef HES_HONOR_QBG
     c->startup.disconnect();
 #endif
+#ifdef HES_FAST_CHARGE
+    c->fastCharge.disconnect();
+    c->dcCursor=0;c->dcWaiting=false;c->dcDeadline=0;
+    c->lastScState=c->lastAdapterType=0;c->lastHaveSc=c->lastHaveAd=false;c->lastFcKey=~0u;
+#endif
     c->restarted=true;
     c->opened=nowMs();
     c->helloAt=c->opened+250;
@@ -238,6 +298,19 @@ void onSoccpRx(void *ctx,QcomGlinkChannel *,const uint8_t *data,uint32_t n){
     auto *c=static_cast<BattWorkerCtx *>(ctx);
 #ifdef HES_HONOR_QBG
     if(c->up && c->announced && c->startup.receive(data,n))return;
+#endif
+#ifdef HES_FAST_CHARGE
+    if(c->up && c->announced && c->fastCharge.receive(data,n))return;
+    if(c->up && c->dcWaiting){
+        const uint32_t prop=c->dcCursor==0?hes::battery::scStateID:hes::battery::adapterTypeID;
+        if(c->sample.telemetryResponse(prop,data,n)){
+            c->lastScState=c->sample.scState;c->lastHaveSc=c->sample.haveScState;
+            c->lastAdapterType=c->sample.adapterType;c->lastHaveAd=c->sample.haveAdapterType;
+            c->dcWaiting=false;
+            ++c->dcCursor;
+            return;
+        }
+    }
 #endif
 #ifdef HES_TYPEC
     if(c->up && (c->alt.receive(data,n) || c->port.receive(data,n,nowMs())))return;
@@ -265,6 +338,13 @@ void monitor(BattWorkerCtx *c){
     int last=-1;
     uint64_t start=nowMs(),due=start,deadline=0,lastGood=start,reportAt=0;
     bool scanning=false,stale=false;
+#ifdef HES_FAST_CHARGE
+    {
+        unsigned fcFlag=1u;
+        if(PE_parse_boot_argn("hes-fastchg",&fcFlag,sizeof fcFlag) && fcFlag==0u)
+            c->fastCharge.enabled=false;
+    }
+#endif
 #ifdef HES_TYPEC
     uint64_t supply=0;
     bool discard=false,confirm=false;
@@ -536,6 +616,28 @@ void monitor(BattWorkerCtx *c){
                         continue;
                     }
                 }
+#ifdef HES_FAST_CHARGE
+                if(c->lastHaveSc){c->sample.haveScState=true;c->sample.scState=c->lastScState;}
+                if(c->lastHaveAd){c->sample.haveAdapterType=true;c->sample.adapterType=c->lastAdapterType;}
+                c->fastCharge.observe(s,now);
+                if(svc)svc->setFastChargeAck(c->fastCharge.ackMask);
+                {
+                    const unsigned usbMv=s.stableUsb() && s.value[Usb] && s.has(UsbVoltage) && s.value[UsbVoltage]>0 ? unsigned(s.value[UsbVoltage])/1000u : 0u;
+                    const unsigned usbMa=s.stableUsb() && s.value[Usb] && s.has(UsbCurrent) && s.value[UsbCurrent]>0 ? unsigned(s.value[UsbCurrent])/1000u : 0u;
+                    const unsigned watts=adapterWatts(s);
+                    const unsigned fcKey=(c->fastCharge.ackMask<<20)|(c->fastCharge.errMask<<16)|(c->lastScState<<8)|(watts&255u);
+                    if(fcKey!=c->lastFcKey || now>=reportAt){
+                        c->lastFcKey=fcKey;
+                        char fcLine[96];
+                        snprintf(fcLine,sizeof fcLine,"MARK DAILY FASTCHG %x %x %u %u %u %u %u",
+                                 c->fastCharge.ackMask,c->fastCharge.errMask,c->lastScState,
+                                 c->lastAdapterType,usbMv,usbMa,watts);
+                        hes_record(fcLine);
+                    }
+                    if(s.stableUsb() && s.value[Usb] && c->dcCursor>=2u)c->dcCursor=0u;
+                    else if(s.stableUsb() && !s.value[Usb]){c->dcCursor=0u;c->lastScState=c->lastAdapterType=0;c->lastHaveSc=c->lastHaveAd=false;}
+                }
+#endif
                 if(refresh.publish(s,now,dark))svc->publish(s);
                 const int key=s.percent()*32+s.value[Status]*2+s.value[Usb]+(s.gaugeFull?16:0);
                 if(key!=last || now>=reportAt){
@@ -559,10 +661,46 @@ void monitor(BattWorkerCtx *c){
             // catches that case without changing steady-state poll rates.
             if(confirm){confirm=false;if(pause>1000)due=now+1000;}
 #endif
+#ifdef HES_FAST_CHARGE
+        if(c->fastCharge.timeout(now)){
+            char fcLine[96];
+            snprintf(fcLine,sizeof fcLine,"MARK DAILY FASTCHG %x %x %u %u %u %u %u",
+                     c->fastCharge.ackMask,c->fastCharge.errMask,c->lastScState,
+                     c->lastAdapterType,0u,0u,0u);
+            hes_record(fcLine);
+        }
+        if(c->dcWaiting && now>=c->dcDeadline){
+            c->dcWaiting=false;
+            ++c->dcCursor;
+        }
+        if(!scanning && !c->waiting && !c->dcWaiting && c->up && c->announced
+#ifdef HES_HONOR_QBG
+           && !c->startup.sending && !c->startup.pending
+#endif
+        ){
+            if(c->fastCharge.sending){
+                const auto fcPkt=c->fastCharge.packet();
+                const int rc=qcom_glink_send(&c->glink,c->ch,&fcPkt,sizeof fcPkt);
+                if(rc==QcomGlinkOk)c->fastCharge.sent(now);
+                else if(rc!=QcomGlinkAgain)c->fastCharge.sendFailed();
+            }else if(!c->fastCharge.pending && c->dcCursor<2u && c->sample.stableUsb() && c->sample.value[Usb]){
+                Packet dpkt;
+                const uint32_t prop=c->dcCursor==0?scStateID:adapterTypeID;
+                const unsigned dlen=oemGetQuery(prop,dpkt);
+                const int rc=qcom_glink_send(&c->glink,c->ch,&dpkt,dlen);
+                if(rc==QcomGlinkOk){c->dcWaiting=true;c->dcDeadline=now+500;}
+                else if(rc!=QcomGlinkAgain){++c->dcCursor;}
+            }
+        }
+#endif
 #ifdef HES_HONOR_QBG
             // Start only after a complete placeholder scan. No writes once
             // a real power source has been published.
+#ifdef HES_PUBLIC_CI_QBG_RUNTIME
+            if(!svc && hesQbgLoaded==1u && startup.needed(s,c->announced)){
+#else
             if(!svc && startup.needed(s,c->announced)){
+#endif
                 startup.begin(GaugeStartup::Base,now);
                 continue;
             }

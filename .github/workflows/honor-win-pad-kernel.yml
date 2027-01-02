@@ -48,7 +48,8 @@ jobs:
             hes/gpu/archive.py \
             hes/display/hd224.py \
             hes/daily/microphone.py \
-            hes/system/root_config.py
+            hes/system/root_config.py \
+            hes/dp/build.py
           python3 - <<'PY'
           import yaml
           from pathlib import Path
@@ -65,6 +66,11 @@ jobs:
           set -euo pipefail
           python3 -B hes/scripts/test-toolchain.py
           python3 -B hes/scripts/test-hes-sources.py
+          g++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ihes/dp hes/tests/dp-edid-parser.cpp hes/dp/HesEdidParser.cpp -o /tmp/test-dp-edid
+          /tmp/test-dp-edid
+          g++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ihes/daily hes/tests/fast-charge.cpp -o /tmp/test-fast-charge
+          /tmp/test-fast-charge
+          rm -f /tmp/test-dp-edid /tmp/test-fast-charge
 
   build-kernel:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-4b012c0-') }}
@@ -75,7 +81,7 @@ jobs:
       HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
       HOMEBREW_NO_INSTALL_CLEANUP: 1
       HES_PUBLIC_CI: "1"
-      HES_DP_ENABLE: "0"
+      HES_DP_ENABLE: "1"
     steps:
       - name: checkout ported repo
         uses: actions/checkout@v4
@@ -352,7 +358,7 @@ jobs:
         run: |
           set -euo pipefail
           export HES_PUBLIC_CI=1
-          export HES_DP_ENABLE=0
+          export HES_DP_ENABLE=1
           export HES_KERNEL_ONLY=1
           export HES_DAILY=1
           export HES_ALB_DAILY=1

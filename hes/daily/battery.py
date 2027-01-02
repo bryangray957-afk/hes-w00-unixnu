@@ -125,15 +125,27 @@ def compose(qbg=False,usb=False):
     init=init.replace('if (szDesc >= 16u && szTx >= 64u)', 'if (szDesc >= 16u && !(offDesc & 3u) && szTx >= 64u)')
     insert('connect',init)
     # Do not import voltage/current control, OTG commands or a synthetic AC fallback.
-    if os.getenv('HES_PUBLIC_CI')=='1':
-        qbg=False
-    insert('packets',qbg_source() if qbg else '')
+    public_ci=os.getenv('HES_PUBLIC_CI')=='1'
+    if qbg and public_ci:
+        insert('packets',
+               'extern "C" {\n'
+               'extern uint32_t hesBatteryModel[133];\n'
+               'extern uint32_t hesQbgProfile[2005];\n'
+               'extern uint32_t hesQbgLoaded;\n'
+               'alignas(8) uint32_t hesBatteryModel[133] = {};\n'
+               'alignas(8) uint32_t hesQbgProfile[2005] = {};\n'
+               'uint32_t hesQbgLoaded = 0;\n'
+               '}\n')
+        inc='#define HES_PUBLIC_CI_QBG_RUNTIME 1\n'+inc
+    else:
+        insert('packets',qbg_source() if qbg else '')
     if qbg:
         inc='#define HES_HONOR_QBG 1\n'+inc
-    if usb:inc='#define HES_TYPEC 1\n'+inc
+    if usb:
+        inc='#define HES_TYPEC 1\n#define HES_FAST_CHARGE 1\n'+inc
     assert 'qcom_glink_send(&glink,ch,port.packet,port.bytes)' in inc
     assert 'qcom_glink_send(&glink,ch,alt.packet,alt.bytes)' in inc
-    assert inc.count('qcom_glink_send(')==5 and 'PMIC_RTR_SOCCP_APPS' in inc
+    assert inc.count('qcom_glink_send(')==7 and 'PMIC_RTR_SOCCP_APPS' in inc
     assert 'qcom_glink_send(&c->glink,c->ch,&hello,sizeof hello)' in inc
     assert 'qcom_glink_send(&c->glink,c->ch,&p,size)' in inc
     assert 'qcom_glink_send(&c->glink,c->ch,packet,bytes)' in inc

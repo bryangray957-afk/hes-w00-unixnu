@@ -47,7 +47,8 @@ jobs:
             hes/gpu/prepare.py \
             hes/gpu/archive.py \
             hes/display/hd224.py \
-            hes/daily/microphone.py
+            hes/daily/microphone.py \
+            hes/system/root_config.py
           python3 - <<'PY'
           import yaml
           from pathlib import Path
@@ -517,3 +518,4 @@ jobs:
           path: |
             ${{ runner.temp }}/build-4b012c0.log
             private/hes-kernel.*/**/*.log
+            upstream/out/hes/*/*/logs/*.log

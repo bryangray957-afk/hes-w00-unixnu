@@ -17,7 +17,10 @@ if root:
             raise ValueError('VM16K requires 4 KiB translations')
         assert 'CONFIG_XNU_ARM64_16K_PAGES=n' in s
         s=s.replace('CONFIG_XNU_NATIVE_CS_HASH_CACHE=y','CONFIG_XNU_NATIVE_CS_HASH_CACHE=n')
-        s+='\nCONFIG_XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -DHES_VM16K=1"\n'
+        if os.getenv('HES_PUBLIC_CI')=='1':
+            s+='\nCONFIG_XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -DHES_VM16K=1"\n'
+        else:
+            s+='\nCONFIG_XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -DHES_VM16K=1"\n'
     if os.getenv('HES_PAGE_SIZE')=='16384':
         assert 'CONFIG_XNU_ARM64_16K_PAGES=n' in s
         s=s.replace('CONFIG_XNU_ARM64_16K_PAGES=n','CONFIG_XNU_ARM64_16K_PAGES=y')

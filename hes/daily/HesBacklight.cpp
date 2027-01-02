@@ -13,6 +13,7 @@
 extern "C" void hes_bt_foreground(bool);
 #ifdef HES_MOTION_HID
 extern "C" uint64_t hes_motion_counts();
+extern "C" uint32_t hes_compass_count();
 extern "C" bool hes_motion_test();
 #endif
 #ifdef HES_DFPS
@@ -58,6 +59,7 @@ class HesBacklight : public IOService {
 #endif
 #ifdef HES_MOTION_HID
     uint64_t lastMotion=~0ull;
+    unsigned lastCompass=~0u;
 #endif
     void metric(const char *key,unsigned v,unsigned &old){
         if(v!=old || !getProperty(key)){
@@ -89,6 +91,7 @@ public:
         const uint64_t motion=hes_motion_counts();
         if(motion!=lastMotion && setProperty("HESMotionCounts",(unsigned long long)motion,64))
             lastMotion=motion;
+        metric("HESCompassCount",hes_compass_count(),lastCompass);
 #endif
 #ifdef HES_DFPS
         const uint64_t selection=hes_dfps_status();

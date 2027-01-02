@@ -14,6 +14,8 @@ extern "C" { unsigned hes_fan_thermal; }
 #ifdef HES_C4
 extern "C" void hes_c4_cancel();
 extern "C" bool hes_c4_sample(bool,unsigned,unsigned *);
+extern "C" void hes_c4_set_dark(bool);
+extern "C" void hes_c4_deep_stats(unsigned *,unsigned *,unsigned *);
 #endif
 #ifdef HES_CPU_LOAD
 extern "C" {
@@ -1385,16 +1387,34 @@ struct HesPerfWorker {
         if(parked && !quietAtStart && !quiet() && !gpuMode &&
            __atomic_exchange_n(&idleAfterRetire,0u,__ATOMIC_ACQ_REL) && steady())
             changed(true);
+        const bool isDark=__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE)!=0;
+        hes_c4_set_dark(isDark);
+        const bool c4Rest=parked || (isDark && !perf.error && !gpuPending && allowed);
+        static bool lastDarkSent;
         unsigned stat[5]{};
-        if(hes_c4_sample(parked,nowMs,stat)){
+        if(hes_c4_sample(c4Rest,nowMs,stat)){
             char line[96];
             snprintf(line,sizeof line,"MARK C4 ms=%u sgi=%x mask=%x in=%u out=%u err=%d",
                      unsigned(nowMs),stat[0],stat[1],stat[2],stat[3],int(stat[4]));
             hes_record(line);
+            unsigned dIn=0,dOut=0,dOk=0;
+            hes_c4_deep_stats(&dIn,&dOut,&dOk);
+            snprintf(line,sizeof line,"MARK DEEPSLEEP dark=%u allowed=%u in=%u out=%u",
+                     unsigned(isDark),dOk,dIn,dOut);
+            hes_record(line);
+            lastDarkSent=isDark;
+        }else if(isDark!=lastDarkSent){
+            lastDarkSent=isDark;
+            unsigned dIn=0,dOut=0,dOk=0;
+            hes_c4_deep_stats(&dIn,&dOut,&dOk);
+            char line[80];
+            snprintf(line,sizeof line,"MARK DEEPSLEEP dark=%u allowed=%u in=%u out=%u",
+                     unsigned(isDark),dOk,dIn,dOut);
+            hes_record(line);
         }
         // A touch or a new scanout may have arrived during the initial
         // capability query. Do not re-arm over its cancellation.
-        if(parked && (!steady() || activity.active(mach_absolute_time()) ||
+        if(parked && !isDark && (!steady() || activity.active(mach_absolute_time()) ||
                      lightActivity.active(mach_absolute_time())))hes_c4_cancel();
 #endif
         if(parked){

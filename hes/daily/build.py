@@ -932,6 +932,9 @@ def build(env,peripherals_only=False):
     dest=env['out']/'daily'
     dest.mkdir(exist_ok=True)
     (dest/'IcelandSmmuBypass.h').write_text(stream_header())
+    (dest/'QcomQrtr.h').write_text(once((shared/'QcomQrtr.h').read_text(),
+                                       '#define QCOM_QRTR_MAX_LOCAL 12u',
+                                       '#define QCOM_QRTR_MAX_LOCAL 16u'))
     include=[dest,here,here.parent/'usb',shared,pkg/'common',wifi,audio,root/'sheng/drivers/Ath12kWifi/include',bt/'include',bt/'src']
     flags=tuple(x for path in include for x in ('-I',str(path)))
     objs=[]

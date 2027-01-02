@@ -70,7 +70,15 @@ jobs:
           /tmp/test-dp-edid
           g++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ihes/daily hes/tests/fast-charge.cpp -o /tmp/test-fast-charge
           /tmp/test-fast-charge
-          rm -f /tmp/test-dp-edid /tmp/test-fast-charge
+          mkdir -p /tmp/sheng-hdr
+          curl -fsSL https://raw.githubusercontent.com/UniXNU/UniXNU-sheng/d08f67e108e3a123ad42b42c308fbc417da20951/package/QcomQshAls.h -o /tmp/sheng-hdr/QcomQshAls.h
+          curl -fsSL https://raw.githubusercontent.com/UniXNU/UniXNU-sheng/d08f67e108e3a123ad42b42c308fbc417da20951/package/QcomQshPb.h -o /tmp/sheng-hdr/QcomQshPb.h
+          curl -fsSL https://raw.githubusercontent.com/UniXNU/UniXNU-sheng/d08f67e108e3a123ad42b42c308fbc417da20951/package/QcomGlink.h -o /tmp/sheng-hdr/QcomGlink.h
+          g++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ihes/daily -Ihes/tests -I/tmp/sheng-hdr hes/tests/compass.cpp -o /tmp/test-compass
+          /tmp/test-compass
+          g++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ihes/package hes/tests/deep-sleep.cpp -o /tmp/test-deep-sleep
+          /tmp/test-deep-sleep
+          rm -rf /tmp/test-dp-edid /tmp/test-fast-charge /tmp/test-compass /tmp/test-deep-sleep /tmp/sheng-hdr
 
   build-kernel:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-4b012c0-') }}
@@ -374,8 +382,9 @@ jobs:
           export HES_HID_SLOT_IDS=1
           export HES_DPU=1
           export HES_HD224_120=1
-          export HES_HD224_165=0
-          export HES_DFPS=0
+          export HES_HD224_165=1
+          export HES_DFPS=1
+          export HES_LANDSCAPE=1
           export HES_DISPLAY_RECOVERY=1
           export HES_HIDPI=0
           export HES_MEDIUM_SCALE=0
@@ -451,12 +460,21 @@ jobs:
           export HES_STAGE_TOUCH=1
           export HES_READ_METER=1
           export HES_BALANCED_DVFS=1
-          export HES_EDGE_INPUT=0
+          export HES_EDGE_INPUT=1
+          export HES_WS_OVERLAP=1
+          export HES_CLIENT_PRESENT=1
+          export HES_WS_FENCE=1
+          export HES_QUEUED_SCANOUT=1
+          export HES_FRAME_BW=1
+          export HES_BLANK_PACE=1
+          export HES_IDLE_POWER=1
+          export HES_C4=1
+          export HES_IDLE_REFRESH=1
           export HES_EDGE=0
           export HES_EXTERNAL_SEED=0
           export HES_VIDEO=0
-          export HES_PANEL_WAKE=0
-          export HES_FRAME_VOTE=0
+          export HES_PANEL_WAKE=1
+          export HES_FRAME_VOTE=1
           export HES_BALDUR_DESKTOP=1
           export HES_BALDUR_DVFS=0
           export HES_STAGE_STREAM=1
@@ -488,7 +506,12 @@ jobs:
               "base": "UniXNU-Honor-Win-Pad-4b012c0",
               "os_profile": "macos-27.3-26C5035r",
               "commit": os.environ.get("GITHUB_SHA", ""),
-              "dp_enabled": False,
+              "dp_enabled": os.environ.get("HES_DP_ENABLE") == "1",
+              "c4_deep_sleep": True,
+              "dfps_240hz": True,
+              "landscape": True,
+              "compass_hid": True,
+              "fast_charge": True,
               "public_ci": True,
               "kernel_raw_bytes": len(raw),
               "kernel_raw_sha256": hashlib.sha256(raw).hexdigest(),

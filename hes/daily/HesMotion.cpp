@@ -38,6 +38,7 @@ struct ImuEvents {
     }
 } imu;
 bool motionPorts;
+bool magPortReady;
 uint64_t millis(){
     uint64_t ns=0;
     absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
@@ -57,7 +58,7 @@ void service(void *,QcomQrtr *,uint32_t id,uint32_t instance,uint32_t node,uint3
     if(changed)wakeMotion();
 }
 void receive(void *,QcomQrtr *,uint32_t port,uint32_t node,uint32_t remote,const uint8_t *data,uint32_t length){
-    unsigned k=port-basePort;
+    unsigned k=kindOfPort(port);
     if(k>=Count)return;
     Message m{};
     Reject why=Reject::Envelope;
@@ -93,7 +94,7 @@ void handle(unsigned k){
     if(a.op!=Op::None){
         uint8_t wire[192];
         const size_t bytes=encode(k,a.op,a.id,a.us,a.txn,wire,sizeof wire);
-        if(!bytes || sheng_qrtr_send_data(basePort+k,node,port,wire,uint32_t(bytes))){
+        if(!bytes || sheng_qrtr_send_data(portOf(k),node,port,wire,uint32_t(bytes))){
             Message fault{};
             fault.response=a.txn;fault.fault=true;
             IOSimpleLockLock(motionGate);
@@ -118,7 +119,8 @@ void handle(unsigned k){
 void drive(void *,wait_result_t){
     for(;;){
         unsigned seen=__atomic_load_n(&ticket,__ATOMIC_ACQUIRE);
-        if(motionPorts)for(unsigned k=0;k<Count;k++)handle(k);
+        if(motionPorts)for(unsigned k=0;k<2;k++)handle(k);
+        if(magPortReady)handle(Mag);
         handleRgb();
         // Once enumeration and the one-sample probe finish, there is no
         // motion timer. The service tick handles bounded recovery.
@@ -159,6 +161,9 @@ extern "C" uint64_t hes_motion_counts(){
     const uint32_t g=__atomic_load_n(frames+1,__ATOMIC_RELAXED);
     return (uint64_t(g)<<32)|a;
 }
+extern "C" uint32_t hes_compass_count(){
+    return __atomic_load_n(frames+Mag,__ATOMIC_RELAXED);
+}
 extern "C" bool hes_motion_test(){
     if(!__atomic_load_n(&registered,__ATOMIC_ACQUIRE) || !motionPorts ||
        __atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE))return false;
@@ -195,14 +200,16 @@ extern "C" int hes_motion_attach(){
     if(!table)return 0;
     for(unsigned i=0;i<3 && !motionGate;i++)motionGate=IOSimpleLockAlloc();
     if(!motionGate)return 0;
-    // One locator, two motion ports, three RGB clients and six TFTP listeners.
-    static_assert(QCOM_QRTR_MAX_LOCAL>=12,"keep room for sensor registry TFTP");
-    motionPorts=hes::sensor::routes(*table,hes::motion::basePort,hes::motion::Count,
+    // One locator, three motion ports (accel/gyro/mag), three RGB clients and six TFTP listeners.
+    static_assert(QCOM_QRTR_MAX_LOCAL>=13,"keep room for compass and sensor registry TFTP");
+    motionPorts=hes::sensor::routes(*table,hes::motion::basePort,2,
+        [](unsigned p){return !sheng_qrtr_register_port(0,0,p,receive,nullptr);});
+    magPortReady=hes::sensor::routes(*table,hes::motion::magPort,1,
         [](unsigned p){return !sheng_qrtr_register_port(0,0,p,receive,nullptr);});
     lampPort=hes::sensor::routes(*table,hes::rgb::port,3,
         [](unsigned p){return !sheng_qrtr_register_port(0,0,p,recvRgb,nullptr);});
     lampRoutes=lampPort?7:0;
-    if(!motionPorts && !lampPort){
+    if(!motionPorts && !magPortReady && !lampPort){
         IOSimpleLockFree(motionGate);motionGate=nullptr;
         hes_record("MARK DAILY SENSORPORT 0 0 0");
         return 0;
@@ -221,12 +228,14 @@ extern "C" void hes_motion_tick(unsigned second){
     const uint64_t now=millis();
     bool retry=false;
     ImuEvents events{};
-    unsigned mask=0,rx[2]={},errors=0;
+    unsigned mask=0,rx[Count]{},errors=0;
     IOSimpleLockLock(motionGate);
     const bool changed=display!=dark;
     display=dark;
-    if(motionPorts && state.online && !dark)
-        for(auto &c:state.ch)retry|=c.rearm(now,false,changed);
+    if(state.online && !dark){
+        if(motionPorts){retry|=state.ch[Accel].rearm(now,false,changed);retry|=state.ch[Gyro].rearm(now,false,changed);}
+        if(magPortReady)retry|=state.ch[Mag].rearm(now,false,changed);
+    }
     if(second%30==22)events=imu;
     if(second%30==20){
         mask=unsigned(state.online);
@@ -234,7 +243,8 @@ extern "C" void hes_motion_tick(unsigned second){
             const auto &c=state.ch[k];
             if(hes::motion::valid(c.id))mask|=2u<<k;
             if(c.active)mask|=8u<<k;
-            rx[k]=c.received;errors+=c.errors;
+            rx[k]=c.received;
+            if(k<2)errors+=c.errors;
         }
     }
     IOSimpleLockUnlock(motionGate);
@@ -277,6 +287,13 @@ extern "C" void hes_motion_tick(unsigned second){
         errors+=counter(&bad)+counter(failed)+counter(failed+1);
         snprintf(line,sizeof line,"MARK DAILY MOTION %u %u %u %u %u %u",mask,rx[0],rx[1],
             counter(frames),counter(frames+1),errors);
+        hes_record(line);
+        const unsigned magFound=unsigned((mask>>3)&1u);
+        const unsigned magActive=unsigned((mask>>5)&1u);
+        snprintf(line,sizeof line,"MARK DAILY COMPASS %u %u %u %u %u %u",
+            unsigned(mask&1u),magFound,magActive,rx[Mag],counter(frames+Mag),counter(failed+Mag));
+        hes_record(line);
+        return;
     }else{
         snprintf(line,sizeof line,"MARK DAILY SENSORPD %d %d %d %d %d %d",
             native_fastrpc_stats[0],native_fastrpc_stats[1],native_fastrpc_stats[2],

@@ -7,13 +7,20 @@
 // .117 routes BMI3x0 through sensor_pd. The registry already has the board's
 // {-x, -y, +z} orientation. Never reapply it or rotate the desktop here.
 namespace hes { namespace motion {
-enum Kind : unsigned { Accel, Gyro, Count };
+enum Kind : unsigned { Accel, Gyro, Mag, Count };
 enum class Op : uint8_t { None, Lookup, Start, Stop };
 constexpr uint32_t basePort=0x4010;
+constexpr uint32_t magPort=0x4015u;
+constexpr uint32_t portOf(unsigned kind){
+    return kind==Accel ? basePort : kind==Gyro ? basePort+1u : magPort;
+}
+constexpr unsigned kindOfPort(uint32_t port){
+    return port==basePort ? Accel : port==basePort+1u ? Gyro : port==magPort ? Mag : Count;
+}
 constexpr QshSuid lookup={QSH_SUID_LOOKUP_LOW,QSH_SUID_LOOKUP_HIGH};
 constexpr bool same(QshSuid a,QshSuid b){return a.low==b.low && a.high==b.high;}
 constexpr bool valid(QshSuid a){return (a.low || a.high) && !same(a,lookup);}
-inline const char *name(unsigned kind){return kind==Accel?"accel":"gyro";}
+inline const char *name(unsigned kind){return kind==Accel?"accel":kind==Gyro?"gyro":"mag";}
 struct Sample {int32_t v[3];};
 static_assert(sizeof(Sample)==12,"BMI HID input length");
 // IOHIDSensorPropertyReportInterval is expressed in microseconds.
@@ -30,13 +37,13 @@ constexpr uint32_t rateBits(unsigned us){
 // Do not use FP/SIMD state on an ADSP callback or publish NaNs as motion.
 inline bool axis(unsigned kind,uint32_t bits,int32_t &out){
     const unsigned e=(bits>>23)&255u;
-    if(kind>=Count || e>135)return false;
+    if(kind>=Count || e>(kind==Mag?140u:135u))return false;
     if(e<95){out=0;return true;}
-    const uint64_t scale=kind==Accel?6682812u:3754936206u;
+    const uint64_t scale=kind==Accel?6682812u:kind==Gyro?3754936206u:65536000u;
     const unsigned shift=166-e;
     const uint64_t sig=(bits&0x7fffffu)|0x800000u;
     const uint64_t v=shift>=64?0:(sig*scale+(uint64_t(1)<<(shift-1)))>>shift;
-    if(v>(kind==Accel?32000u:4096000u))return false;
+    if(v>(kind==Accel?32000u:kind==Gyro?4096000u:10000000u))return false;
     out=(bits>>31)?-int32_t(v):int32_t(v);
     return true;
 }

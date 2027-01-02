@@ -17,7 +17,8 @@ constexpr unsigned gr1=4096, cb0=128*4096;
 template<class Map, class Read>
 static uint64_t bankMode(const HesRoute &s, Map mapped, Read read) {
     constexpr auto refused=0x410c000000000000ULL;
-    if(s.id0!=0x4c017e74 || s.id1!=0x60000051 || s.control!=0x002d0406 ||
+    if(s.id0!=0x4c017e74 || s.id1!=0x60000051 ||
+       (s.control!=0x002d0406 && s.control!=0x002b0406 && s.control!=0x002f0406) ||
        s.fault || s.matches!=1 || s.slot || s.smr!=0x80000060 || s.s2cr)
         return refused|1;
     if(!mapped(gr0Base+gr1) || !mapped(gr0Base+cb0))return refused|2;
@@ -52,7 +53,8 @@ static uint64_t compareRoute(Map mapped, Read read, Test test) {
               a.smr==b.smr && a.s2cr==b.s2cr;
     unsigned slot=!same?0xfe:b.matches==1?b.slot:0xff;
     // Only report details for a stable reproduction of the KBL baseline.
-    if(same && x==8 && slot==0 && b.control==0x002d0406) {
+    if(same && x==8 && slot==0 &&
+       (b.control==0x002d0406 || b.control==0x002b0406 || b.control==0x002f0406)) {
         if constexpr(report==Report::Smr)return 0x410a880000000000ULL|b.smr;
         if constexpr(report==Report::S2cr)return 0x410b880000000000ULL|b.s2cr;
     }

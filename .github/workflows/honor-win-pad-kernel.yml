@@ -478,6 +478,7 @@ jobs:
           export HES_BALDUR_DESKTOP=1
           export HES_BALDUR_DVFS=0
           export HES_STAGE_STREAM=1
+          export HES_EARLY_DIAG=1
           export HES_KERNELCACHE="$PWD/private/d12-work/mac17j"
           bash hes/build-hes16.sh | tee "$RUNNER_TEMP/build-4b012c0.log"
           KOUT=$(grep -m1 '^/.*hes-kernel\.' "$RUNNER_TEMP/build-4b012c0.log" || true)
@@ -514,6 +515,8 @@ jobs:
               "fast_charge": True,
               "arm_amp_edge": False,
               "unixnu_lba_base": 83216384,
+              "smmu_cr0_kbl": True,
+              "early_fb_diag": True,
               "public_ci": True,
               "kernel_raw_bytes": len(raw),
               "kernel_raw_sha256": hashlib.sha256(raw).hexdigest(),

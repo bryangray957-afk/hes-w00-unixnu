@@ -82,7 +82,7 @@ private:
         Routes out{};
         auto valid = [&]() {
             return read(0x20) == 0x4c017e74 && read(0x24) == 0x60000051 && read(0x28) == 0x5211 &&
-                   read(0) == 0x002d0406 && !read(0x48);
+                   ([](uint32_t c){ return c == 0x002d0406 || c == 0x002b0406 || c == 0x002f0406; }(read(0))) && !read(0x48);
         };
         if (!valid()) {
             out.errors = 1;

@@ -52,7 +52,8 @@ class Provider {
     }
     bool stable() const {
         return !r.usbQuarantined && r.exclusive && r.gr0 && r.gr1 && read(0x20) == 0x4c017e74 &&
-               read(0x24) == 0x60000051 && read(0x28) == 0x5211 && read(0) == 0x002d0406 &&
+               read(0x24) == 0x60000051 && read(0x28) == 0x5211 &&
+               ([](uint32_t c){ return c == 0x002d0406 || c == 0x002b0406 || c == 0x002f0406; }(read(0))) &&
                !read(0x48);
     }
     // D132 inherited exact SID at slot 0. Reject another matching stream

@@ -5,9 +5,10 @@ STATIC UINT32
 HesUsb135 (VOID)
 {
   CONST UINTN Base = 0x15000000;
+  UINT32 Cr0 = MmioRead32 (Base);
   if (MmioRead32 (Base + 0x20) != 0x4C017E74 ||
       MmioRead32 (Base + 0x24) != 0x60000051 ||
-      MmioRead32 (Base) != 0x002D0406 || MmioRead32 (Base + 0x48))
+      (Cr0 != 0x002D0406 && Cr0 != 0x002B0406 && Cr0 != 0x002F0406) || MmioRead32 (Base + 0x48))
     return 0x1FFFF;
   UINT32 Count = 0, Result = 0x4FFFF;
   for (UINT32 I = 0; I < 116; ++I) {
@@ -23,6 +24,7 @@ HesUsb135 (VOID)
     Result = (State << 16) | (I << 8) | (Type ? 255 : (R & 255));
     ++Count;
   }
-  if (MmioRead32 (Base) != 0x002D0406 || MmioRead32 (Base + 0x48)) return 0x3FFFF;
+  UINT32 Cr0After = MmioRead32 (Base);
+  if ((Cr0After != 0x002D0406 && Cr0After != 0x002B0406 && Cr0After != 0x002F0406) || MmioRead32 (Base + 0x48)) return 0x3FFFF;
   return Count > 1 ? 0x6FFFF : Result;
 }

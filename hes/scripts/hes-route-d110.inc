@@ -6,7 +6,7 @@
   UINT32 Fault = MmioRead32 (S + 0x48);
   UINT32 N = 0, Slot = MAX_UINT32, Smr = 0, Route = 0, State = 1;
   if (Id == 0x4C017E74 && MmioRead32 (S + 0x24) == 0x60000051 &&
-      Ctrl == 0x002D0406 && !Fault) {
+      (Ctrl == 0x002D0406 || Ctrl == 0x002B0406 || Ctrl == 0x002F0406) && !Fault) {
     State = 4;
     for (UINT32 I = 0; I < 116; ++I) {
       UINT32 V = MmioRead32 (S + 0x800 + I * 4);

@@ -438,7 +438,7 @@ check(shutil.which('llvm-objcopy',path=env['PATH']),'llvm-objcopy missing')
 tree=out if offline else Path(sys.argv[1]).resolve()
 sp.run([sys.executable,tool,'--device',root/'hes','--tree',tree],env=env,check=True)
 lib=tree/'build/adreno740/libAdreno740.a'
-sp.run(['xcrun','lipo','-verify_arch','arm64e',lib],check=True)
+sp.run(['xcrun','lipo',lib,'-verify_arch','arm64e'],check=True)
 def symbols(flag):
     return {l.split()[-1] for l in sp.check_output(['nm',flag,lib],text=True).splitlines() if l.split()}
 defs=symbols('-gU')

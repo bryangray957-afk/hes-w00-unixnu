@@ -56,7 +56,7 @@ def prepare(work):
     if os.getenv('HES_LLVM_BIN'):
         code=code.replace(
             "llvm = Path(subprocess.run(['brew', '--prefix', 'llvm'], check=True, capture_output=True, text=True).stdout.strip()) / 'bin'",
-            "llvm = Path(os.environ['HES_LLVM_BIN'])")
+            f"llvm = Path({os.environ['HES_LLVM_BIN']!r})")
     sys.argv=[str(builder),str(module),str(work/'ath')]
     exec(compile(code,str(builder),'exec'),dict(__file__=str(builder),__name__='__main__'))
     (work/'ath/source.commit').write_text(pin+'\n')

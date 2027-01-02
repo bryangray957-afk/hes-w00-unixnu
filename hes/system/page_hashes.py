@@ -1,8 +1,14 @@
 """Pin each 4 KiB verification-table page to the known HES system package."""
-import hashlib,json
+import hashlib,json,os
 from pathlib import Path
 
 def generate(out):
+    if os.getenv('HES_PUBLIC_CI')=='1':
+        pinned=Path(__file__).resolve().parent/'PagePins-26C5035r.inc'
+        raw=pinned.read_bytes()
+        assert hashlib.sha256(raw).hexdigest()=='66c198c1b641a05e86321b3d61ac26170f422bbaca1038e5f510763e391cbb68'
+        out.write_bytes(raw)
+        return
     work=Path(__file__).resolve().parents[2]/'private/d105-work'
     entries=json.loads((work/'layout.json').read_text())['entries']
     pins=['f10b77a0b2f0475c296a66c69ec3c1d26598dbca3e6b09751a0b1cc31af533b0',

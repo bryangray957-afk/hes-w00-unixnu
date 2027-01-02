@@ -92,6 +92,14 @@ def params(dt):
     return seq,host[::2]
 
 def table():
+    import os
+    if os.getenv('HES_PUBLIC_CI')=='1':
+        # Empty writable slot: runtime loader must populate from /private/var/firmware/usb-qmp.bin
+        # before SuperSpeed QMP training is allowed (never write zeroed pairs).
+        return ('// HES-W00 public CI runtime QMP slot (loaded before SS training)\n'
+                'extern "C" unsigned short hes_usb_qmp_table[166][2]={};\n'
+                'extern "C" bool hes_usb_qmp_loaded=false;\n'
+                'extern "C" const unsigned char hes_usb_repeater_host[10]={1,9,5,6,3,3,0,7,2,3};\n')
     live,running=(params(root/'private'/name) for name in ('live.dtb','running.dtb'))
     if live!=running:raise ValueError('inconsistent HES QMP tuning')
     pairs,host=live

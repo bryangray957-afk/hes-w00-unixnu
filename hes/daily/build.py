@@ -192,15 +192,19 @@ extern "C" bool hes_service_route(unsigned,unsigned,unsigned,bool,bool);''')
 
 def radio(dest):
     # GEN3 single-lane QMP settings come from this tablet, including delay_us.
-    cells=[int(x,16) for x in subprocess.check_output(['fdtget','-tx',root/'private/live.dtb',
-              '/soc/pcie@1c00000','qcom,phy-sequence'],text=True).split()]
-    assert len(cells)%3==0 and cells[:3]==[0x1440,3,0]
-    rows=list(zip(*[iter(cells)]*3))
-    assert rows[-2:]==[(0x1400,0,0),(0x1444,3,0)]
-    assert all(o%4==0 and o<0x2000 and max(v,u)<256 for o,v,u in rows)
-    phy=(wifi/'IcelandPciePhyTable.h').read_text().split('kIcelandPcie0PhySeq[] = {')[0]
-    (dest/'IcelandPciePhyTable.h').write_text(phy+'kIcelandPcie0PhySeq[] = {\n'+
-          ''.join('    { %#x, %#x, %d },\n'%r for r in rows[:-2])+'};\n')
+    if os.getenv('HES_PUBLIC_CI')=='1':
+        phy=(wifi/'IcelandPciePhyTable.h').read_text().split('kIcelandPcie0PhySeq[] = {')[0]
+        (dest/'IcelandPciePhyTable.h').write_text(phy+'kIcelandPcie0PhySeq[] = {\n    { 0, 0, 0 },\n};\n')
+    else:
+        cells=[int(x,16) for x in subprocess.check_output(['fdtget','-tx',root/'private/live.dtb',
+                  '/soc/pcie@1c00000','qcom,phy-sequence'],text=True).split()]
+        assert len(cells)%3==0 and cells[:3]==[0x1440,3,0]
+        rows=list(zip(*[iter(cells)]*3))
+        assert rows[-2:]==[(0x1400,0,0),(0x1444,3,0)]
+        assert all(o%4==0 and o<0x2000 and max(v,u)<256 for o,v,u in rows)
+        phy=(wifi/'IcelandPciePhyTable.h').read_text().split('kIcelandPcie0PhySeq[] = {')[0]
+        (dest/'IcelandPciePhyTable.h').write_text(phy+'kIcelandPcie0PhySeq[] = {\n'+
+              ''.join('    { %#x, %#x, %d },\n'%r for r in rows[:-2])+'};\n')
     p=(wifi/'IcelandWifiPcie.inc').read_text()
     p=once(p,'0x110e17cbu','0x110717cbu')
     (dest/'IcelandWifiPcie.inc').write_text(p)
@@ -550,7 +554,12 @@ uint32_t hes_bt_tx_take(uint8_t *,uint32_t,uint32_t *);''')
                 if(rstHiRc)return 6;''')
     addr='boardAddress' if os.getenv('HES_BT_PERSONAL')=='1' else 'nullptr'
     s=region(s,'                        // Patch NVM tag 17','                    if (patchBuf) IOFree(', f'''
-                        const unsigned rf=hes::hamiltonRf(nvmBuf,nvmLen,hesRf117);
+                        const unsigned rf=
+#ifdef HES_PUBLIC_CI_NO_BT_RF
+                            0u;
+#else
+                            hes::hamiltonRf(nvmBuf,nvmLen,hesRf117);
+#endif
                         __atomic_store_n(hes_bt_board,0x2eu,__ATOMIC_RELEASE);
                         __atomic_store_n(hes_bt_board+1,rf,__ATOMIC_RELEASE);
                         nvmOk = rf && hes::hamiltonUart(nvmBuf,nvmLen,opBaudCode,{addr}) &&
@@ -963,7 +972,16 @@ def build(env,peripherals_only=False):
     if usb:
         native_usb=runpy.run_path(str(root/'hes/usb/dual_role.py'))
         emit('HesUsbTuning.cpp',native_usb['table']())
-        objs.extend(runpy.run_path(str(root/'hes/dp/build.py'))['build'](env,bsd))
+        dp_on=os.getenv('HES_DP_ENABLE','0' if os.getenv('HES_PUBLIC_CI')=='1' else '1')=='1'
+        if dp_on:
+            objs.extend(runpy.run_path(str(root/'hes/dp/build.py'))['build'](env,bsd))
+        else:
+            emit('HesDpStub.cpp',
+                 'extern "C" bool hes_dp_link_update(unsigned,unsigned,bool){return false;}\n'
+                 'extern "C" bool hes_dp_link_end(){return true;}\n'
+                 'extern "C" unsigned hes_dp_link_stage(unsigned){return 0;}\n'
+                 'extern "C" void hes_dp_report(){}\n'
+                 'extern "C" void hes_dp_link_history(){}\n',mac=True)
         obj(here.parent/'usb'/'HesWcdSwitch.cpp',mac=True)
         obj(here/'HesRtc.cpp',mac=True)
         obj(here.parent/'usb'/'HesBulkPort.c',bs=True)

@@ -112,6 +112,15 @@ def motion_registry():
     return files
 
 def generate(shared,dest,motion=False):
+    import os
+    if os.getenv('HES_PUBLIC_CI')=='1':
+        vfs=(shared/'ShengSensorsVfs.h').read_text().replace('519','661').replace('SM8550','SM8850')
+        (dest/'ShengSensorsVfs.h').write_text(vfs)
+        (dest/'ShengSensorsRegistryData.h').write_text(
+            '#pragma once\n#include "ShengSensorsVfs.h"\n'
+            'static const ShengSensorRegFile kShengSensorRegFiles[1]={{"",nullptr,0}};\n'
+            'static const uint32_t kShengSensorRegFileCount=0u;\n')
+        return
     reg=json.loads(cache.read_text())
     validate(reg)
     if motion:

@@ -1,0 +1,348 @@
+name: honor-win-pad-kernel
+
+on:
+  push:
+    branches: [honor-win-pad-4b012c0]
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub macOS runner image"
+        type: choice
+        options: ["macos-15-intel", "macos-26", "macos-15"]
+        default: "macos-15-intel"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: honor-win-pad-kernel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout ported repo
+        uses: actions/checkout@v4
+
+      - name: install dtc
+        run: sudo apt-get update && sudo apt-get install -y device-tree-compiler
+
+      - name: syntax and YAML checks
+        run: |
+          set -euo pipefail
+          python3 -m py_compile \
+            hes/system/page_hashes.py \
+            hes/daily/battery.py \
+            hes/daily/chassis.py \
+            hes/daily/hamilton.py \
+            hes/daily/haptics.py \
+            hes/daily/speakers.py \
+            hes/daily/sensors.py \
+            hes/daily/build.py \
+            hes/usb/dual_role.py \
+            hes/display/archive.py
+          python3 - <<'PY'
+          import yaml
+          from pathlib import Path
+          yaml.safe_load(Path('.github/workflows/honor-win-pad-kernel.yml').read_text(encoding='utf-8'))
+          print('Workflow YAML OK')
+          PY
+
+      - name: run portable offline checks
+        env:
+          CC: gcc
+          CXX: g++
+          PYTHON: python3
+        run: |
+          set -euo pipefail
+          python3 -B hes/scripts/test-toolchain.py
+          python3 -B hes/scripts/test-hes-sources.py
+
+  build-kernel:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-4b012c0-') }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && (inputs.runner || 'macos-15-intel') || (contains(github.event.head_commit.message, '[build-4b012c0-macos26]') && 'macos-26' || 'macos-15-intel') }}
+    timeout-minutes: 180
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HES_PUBLIC_CI: "1"
+      HES_DP_ENABLE: "0"
+    steps:
+      - name: checkout ported repo
+        uses: actions/checkout@v4
+
+      - name: checkout pinned public dependencies
+        run: |
+          set -euo pipefail
+          clone_pin() {
+            local url="$1" ref="$2" dest="$3" sub="${4:-0}"
+            rm -rf "$dest"
+            git clone --filter=blob:none --no-checkout "$url" "$dest"
+            git -C "$dest" fetch --depth 1 origin "$ref" || git -C "$dest" fetch origin
+            git -C "$dest" checkout --detach "$ref"
+            if [ "$sub" = "1" ]; then
+              git -C "$dest" submodule update --init --recursive --depth 1
+            fi
+          }
+          clone_pin https://github.com/UniXNU/UniXNU.git 484b8a6c688ff05271750ee98a81ebfb4a422453 upstream 1
+          git -C upstream apply "$PWD/hes/patches/deps/unixnu.patch"
+          git -C upstream/drivers/ArmCpu fetch --depth 1 origin 13a27d44b1693cfe9073af6ab6264f8a307eccf7 || git -C upstream/drivers/ArmCpu fetch origin
+          git -C upstream/drivers/ArmCpu checkout --detach 13a27d44b1693cfe9073af6ab6264f8a307eccf7
+          git -C upstream/drivers/ArmCpu apply "$PWD/hes/patches/deps/armcpu.patch"
+          clone_pin https://github.com/zhangxucheng018/UniXNU-iceland.git ed9dc17c91cfc994d755c8bc76c2de70aed3c20d iceland 0
+          clone_pin https://github.com/UniXNU/UniXNU-sheng.git 2b4662bca3615c412d755c85cc78d0d57639986e sheng 1
+          clone_pin https://github.com/UniXNU/ShengHidInput.git 57ad33add7ec79c129c0c657307e009c2f09ff3a ShengHidInput 0
+          clone_pin https://github.com/UniXNU/NativeMetal.git bb5a94e9436866d5ed7327c5229421c84f547f07 NativeMetal 0
+          clone_pin https://github.com/Sunshineix/UniXNU-sm8850-common.git 01dc053d5bc4a8590b4f66a65761bbb998de8066 UniXNU-sm8850-common 0
+          mkdir -p private/sm8850-ref
+          git clone --depth 1 --branch IONetworkingFamily-188 https://github.com/apple-oss-distributions/IONetworkingFamily.git private/sm8850-ref/IONetworkingFamily-188
+
+      - name: select Xcode
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: install build tools
+        run: |
+          set -euo pipefail
+          BIN_DIR="$RUNNER_TEMP/hes-tools/bin"
+          mkdir -p "$BIN_DIR"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+          export PATH="$BIN_DIR:$PATH"
+          for tool in cmake ninja; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              brew install "$tool"
+            fi
+          done
+          if ! command -v unifdef >/dev/null 2>&1; then
+            XCODE_UNIFDEF="$(xcrun --find unifdef 2>/dev/null || true)"
+            if [ -n "$XCODE_UNIFDEF" ] && [ -x "$XCODE_UNIFDEF" ]; then
+              ln -sf "$XCODE_UNIFDEF" "$BIN_DIR/unifdef"
+            else
+              brew install unifdef
+            fi
+          fi
+          if ! command -v dtc >/dev/null 2>&1; then
+            if [ "$(uname -m)" = "arm64" ]; then
+              brew install dtc
+            else
+              git clone --depth 1 --branch v1.7.2 https://github.com/dgibson/dtc.git "$RUNNER_TEMP/dtc-src"
+              make -C "$RUNNER_TEMP/dtc-src" -j"$(sysctl -n hw.ncpu)" NO_PYTHON=1 NO_YAML=1 NO_VALGRIND=1 WARNINGS="" EXTRA_CFLAGS="-Wno-error" dtc
+              install -m 0755 "$RUNNER_TEMP/dtc-src/dtc" "$BIN_DIR/dtc"
+              rm -rf "$RUNNER_TEMP/dtc-src"
+            fi
+          fi
+          if ! command -v llvm-objcopy >/dev/null 2>&1; then
+            brew install llvm
+            echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          fi
+          OSSL=""
+          for cand in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl "$(command -v openssl 2>/dev/null || true)"; do
+            if [ -n "$cand" ] && [ -x "$cand" ] && [[ "$("$cand" version 2>/dev/null || true)" =~ ^OpenSSL\ (1\.1\.1|[3-9]\.) ]]; then
+              OSSL="$cand"
+              break
+            fi
+          done
+          if [ -z "$OSSL" ]; then
+            brew install openssl@3
+            OSSL="$(brew --prefix openssl@3)/bin/openssl"
+          fi
+          echo "HES_OPENSSL=$OSSL" >> "$GITHUB_ENV"
+          "$OSSL" version
+          dtc --version
+
+      - name: validate artifact encryption policy early
+        env:
+          PUBKEY_B64: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyYv8cAdPHF7I2W+0uuXEIxd/NwsXvP2Odgk5V+9PK3erBf8uytrl3QOGnto31PCSzoLgdJcwevYriQVOPsRUsVVGyZ03UfawY0B0SwEmm0QRNOKmCd7Foq9CMnXRGqEtippetI0YjJYoaOoToh/un273RHqWkfBFSvsGLeJXWOlTm+OKJ1GwsybS0ccjRsgQPLd9IsaAzbXvxZ62QgA001l/3b4KkHQse3mRCgECMYsU7D0Irazbwr/OCmnBwmRyNIHSWwYAprwGdt1j9iMpdpTyrtzm9zBYVeXJ/Fg8jiruh+cHmDUZpS+Kay2IBGA+5MBC/tVeYbVZnhXcH/Gs+QIDAQAB"
+        run: |
+          set -euo pipefail
+          OSSL="${HES_OPENSSL:?HES_OPENSSL not set}"
+          printf '%s' "$PUBKEY_B64" | base64 --decode > /tmp/hes-pub-check.der
+          "$OSSL" pkey -pubin -inform DER -in /tmp/hes-pub-check.der -noout
+          rm -f /tmp/hes-pub-check.der
+          echo "Public-key SPKI validated."
+
+      - name: fetch public 26C5035r IPSW and extract mac17j kernelcache
+        run: |
+          set -euo pipefail
+          cd upstream
+          python3 ./unixnu defconfig hes_macos_defconfig -D ../hes
+          python3 ./unixnu fetch
+          python3 ./unixnu ipsw fetch
+          python3 ./unixnu tree
+          cd ..
+          IPSW=$(find upstream -name '*26C5035r*.ipsw' -type f | head -n 1 || true)
+          [ -n "$IPSW" ] || { echo "ERROR: 26C5035r IPSW not found" >&2; exit 1; }
+          mkdir -p private/d12-work
+          HES_IPSW="$IPSW" python3 - <<'PY'
+          import hashlib, os, runpy
+          v = runpy.run_path('hes/gpu/kernelcache.py')
+          out = 'private/d12-work/mac17j'
+          with open(out, 'wb') as f:
+              f.write(v['buf'].raw[:v['n']])
+          h = hashlib.sha256(open(out, 'rb').read()).hexdigest()
+          assert h == 'd1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9', h
+          print('Extracted verified mac17j:', h)
+          PY
+
+      - name: build Ath12kWifi objects (128 .o)
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/hes-daily-work"
+          mkdir -m 700 -p "$WORK"
+          echo "HES_DAILY_WORK=$WORK" >> "$GITHUB_ENV"
+          HES_DAILY_WORK="$WORK" python3 -B hes/daily/ath12k.py "$WORK"
+          echo "Ath12k objects:" "$(ls "$WORK/ath"/*.o | wc -l)"
+
+      - name: build prelinked 4b012c0 daily kernel (HES_PUBLIC_CI=1)
+        run: |
+          set -euo pipefail
+          export HES_PUBLIC_CI=1
+          export HES_DP_ENABLE=0
+          export HES_KERNEL_ONLY=1
+          export HES_DAILY=1
+          export HES_ALB_DAILY=1
+          export HES_ROOT_STAGE=1
+          export HES_UFS_DATA=0
+          export HES_REUSE_M6=1
+          export HES_GOODIX=1
+          export HES_TOUCH_DIAG=1
+          export HES_TOUCH_STABILITY=1
+          export HES_TOUCH_QUIET_START=1
+          export HES_AFE_PAIR=1
+          export HES_HID_QUEUE_DIAG=1
+          export HES_HID_SLOT_IDS=1
+          export HES_DPU=1
+          export HES_HD224_120=1
+          export HES_HD224_165=1
+          export HES_TABLET_UI=1
+          export HES_PANEL_CADENCE=1
+          export HES_FAST_PRESENT=1
+          export HES_INTF_120=1
+          export HES_EDGE_PRESENT=1
+          export HES_GUARDED_SCANOUT=1
+          export HES_FRAME_FLOW=1
+          export HES_REGION_SYNC=1
+          export HES_SYNC_PAIR=1
+          export HES_ASYNC_GMU=1
+          export HES_QUIET_BOOT=1
+          export HES_UFS_WIDE=1
+          export HES_UFS_PIN_ROUTES=1
+          export HES_UFS_MCQ=1
+          export HES_UFS_IDLE_OPP=1
+          export HES_STORE_PROBE=1
+          export HES_PERSONA_DIAG=1
+          export HES_AUTO_LOGIN=1
+          export HES_DESKTOP_AWAKE=1
+          export HES_DOCK_VISIBLE=1
+          export HES_HWSCHED_RENDER=1
+          export HES_HWSCHED_PROBE=1
+          export HES_DESKTOP=1
+          export HES_METAL=1
+          export HES_A840_ONLY=1
+          export HES_VM16K=1
+          export HES_HIGH_RAM=1
+          export HES_PAGE_SIZE=4096
+          export HES_GENERIC_DMA=1
+          export HES_S1_DIAG=1
+          export HES_S1_PAIR_RELEASE=1
+          export HES_STAGE_SMALL=1
+          export HES_STAGE_MEDIUM=1
+          export HES_LOGIN_DIRECT=1
+          export HES_LAUNCH_IO=1
+          export HES_EXEC_VOTE=1
+          export HES_CPU_LOAD=1
+          export HES_INTERACTIVE_CPU=1
+          export HES_ICELAND_DVFS=1
+          export HES_UI_POWER=1
+          export HES_PRIME_FC=1
+          export HES_STAGE_TOUCH=1
+          export HES_READ_METER=1
+          export HES_BALANCED_DVFS=1
+          export HES_EDGE_INPUT=1
+          export HES_PANEL_WAKE=1
+          export HES_FRAME_VOTE=1
+          export HES_BALDUR_DESKTOP=1
+          export HES_BALDUR_DVFS=0
+          export HES_STAGE_STREAM=1
+          export HES_KERNELCACHE="$PWD/private/d12-work/mac17j"
+          bash hes/build-hes16.sh | tee "$RUNNER_TEMP/build-4b012c0.log"
+          KOUT=$(grep -m1 '^/.*hes-kernel\.' "$RUNNER_TEMP/build-4b012c0.log" || true)
+          [ -n "$KOUT" ] && [ -f "$KOUT/kernel.macho" ] || { echo "ERROR: prelinked kernel.macho not found" >&2; exit 1; }
+          echo "HES_KERNEL_PATH=$KOUT/kernel.macho" >> "$GITHUB_ENV"
+
+      - name: compress and encrypt kernel artifact
+        env:
+          PUBKEY_B64: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyYv8cAdPHF7I2W+0uuXEIxd/NwsXvP2Odgk5V+9PK3erBf8uytrl3QOGnto31PCSzoLgdJcwevYriQVOPsRUsVVGyZ03UfawY0B0SwEmm0QRNOKmCd7Foq9CMnXRGqEtippetI0YjJYoaOoToh/un273RHqWkfBFSvsGLeJXWOlTm+OKJ1GwsybS0ccjRsgQPLd9IsaAzbXvxZ62QgA001l/3b4KkHQse3mRCgECMYsU7D0Irazbwr/OCmnBwmRyNIHSWwYAprwGdt1j9iMpdpTyrtzm9zBYVeXJ/Fg8jiruh+cHmDUZpS+Kay2IBGA+5MBC/tVeYbVZnhXcH/Gs+QIDAQAB"
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/dist-kernel"
+          STAGE="$RUNNER_TEMP/hes-4b012c0-stage"
+          rm -rf "$OUT" "$STAGE"
+          mkdir -p "$OUT" "$STAGE"
+          python3 - "$HES_KERNEL_PATH" "$STAGE" <<'PY'
+          import hashlib, json, lzma, os, struct, sys
+          from pathlib import Path
+          kpath, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
+          raw = kpath.read_bytes()
+          comp = bytearray(lzma.compress(raw, format=lzma.FORMAT_ALONE, preset=6))
+          comp[5:13] = struct.pack("<Q", len(raw))
+          (out_dir / "kernel.macho.lzma").write_bytes(bytes(comp))
+          manifest = {
+              "device": "hes-w00",
+              "base": "UniXNU-Honor-Win-Pad-4b012c0",
+              "os_profile": "macos-27.3-26C5035r",
+              "commit": os.environ.get("GITHUB_SHA", ""),
+              "dp_enabled": False,
+              "public_ci": True,
+              "kernel_raw_bytes": len(raw),
+              "kernel_raw_sha256": hashlib.sha256(raw).hexdigest(),
+              "kernel_lzma_bytes": len(comp),
+              "kernel_lzma_sha256": hashlib.sha256(comp).hexdigest(),
+          }
+          (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print(json.dumps(manifest, indent=2))
+          PY
+          OSSL="${HES_OPENSSL:?HES_OPENSSL not set}"
+          printf '%s' "$PUBKEY_B64" | base64 --decode > "$RUNNER_TEMP/pub.der"
+          "$OSSL" rand -hex 32 > "$RUNNER_TEMP/sym.key"
+          tar -C "$STAGE" -cf - . | "$OSSL" enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass file:"$RUNNER_TEMP/sym.key" -out "$OUT/hes-4b012c0-kernel.tar.enc"
+          "$OSSL" pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub.der" -keyform DER -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/sym.key" -out "$OUT/sym.key.enc"
+          cp "$STAGE/manifest.json" "$OUT/manifest.json"
+          rm -rf "$STAGE" "$RUNNER_TEMP/sym.key" "$RUNNER_TEMP/pub.der"
+
+      - name: upload 4b012c0 kernel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hes-w00-4b012c0-kernel
+          path: dist-kernel/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hes-w00-4b012c0-kernel-logs
+          retention-days: 3
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/build-4b012c0.log
+            private/hes-kernel.*/**/*.log

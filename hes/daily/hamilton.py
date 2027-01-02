@@ -47,6 +47,9 @@ def records():
 
 
 def tables():
+    import os
+    if os.getenv('HES_PUBLIC_CI')=='1':
+        return '#define HES_PUBLIC_CI_NO_BT_RF 1\nstatic constexpr hes::HamiltonRfByte hesRf117[1]={{0,0,0}};\n'
     nvm, rows = records()
     parts = ['static constexpr hes::HamiltonRfByte hesRf117[]={']
     for tag,off,value in rows:

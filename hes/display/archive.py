@@ -859,9 +859,10 @@ s+='''
     archive.unlink(missing_ok=True)
     files=[disp_late,gop_late,out/'HesBoardHooks.o',out/'IcelandLegacyDisplayProbe.o',out/'LegacyDisplaySupport27.o',out/'original-bindings.o',out/'original-addresses.o']
     if os.getenv('HES_DPU')=='1':
-        compile_cpp(pkg.parent.parent/'hes/display/HesDpu.cpp',out/'HesDpu.o', (('-DHES_DP=1',) if os.getenv('HES_DAILY')=='1' and os.getenv('HES_ROOT_STAGE')=='1' else ())+ (('-I',str(out)) if os.getenv('HES_HD224_120')=='1' else ())+tuple('-D'+k+'=1' for k in ('HES_PANEL','HES_CPU_SCANOUT','HES_HD224_120','HES_HD224_165','HES_HIDPI','HES_TABLET_UI','HES_PANEL_CADENCE','HES_FAST_PRESENT','HES_INTF_120','HES_EDGE_PRESENT','HES_GUARDED_SCANOUT','HES_GPU_PRESENT','HES_DAILY','HES_PANEL_WAKE','HES_IDLE_REFRESH','HES_BLANK_PACE','HES_DFPS') if os.getenv(k)=='1'))
+        dp_on=os.getenv('HES_DP_ENABLE','0' if os.getenv('HES_PUBLIC_CI')=='1' else '1')=='1'
+        compile_cpp(pkg.parent.parent/'hes/display/HesDpu.cpp',out/'HesDpu.o', (('-DHES_DP=1',) if os.getenv('HES_DAILY')=='1' and os.getenv('HES_ROOT_STAGE')=='1' and dp_on else ())+ (('-I',str(out)) if os.getenv('HES_HD224_120')=='1' else ())+tuple('-D'+k+'=1' for k in ('HES_PANEL','HES_CPU_SCANOUT','HES_HD224_120','HES_HD224_165','HES_HIDPI','HES_TABLET_UI','HES_PANEL_CADENCE','HES_FAST_PRESENT','HES_INTF_120','HES_EDGE_PRESENT','HES_GUARDED_SCANOUT','HES_GPU_PRESENT','HES_DAILY','HES_PANEL_WAKE','HES_IDLE_REFRESH','HES_BLANK_PACE','HES_DFPS') if os.getenv(k)=='1'))
         files.append(out/'HesDpu.o')
-        if os.getenv('HES_DAILY')=='1' and os.getenv('HES_ROOT_STAGE')=='1':
+        if os.getenv('HES_DAILY')=='1' and os.getenv('HES_ROOT_STAGE')=='1' and dp_on:
             import runpy
             files.append(runpy.run_path(str(pkg.parent.parent/'hes/dp/build.py'))['head'](dict(globals(),**locals())))
     if os.getenv('HES_REGION_SYNC')=='1':
@@ -939,8 +940,9 @@ if os.getenv('HES_DAILY')=='1':
     else:
         assert os.getenv('HES_INTF_120')==os.getenv('HES_GUARDED_SCANOUT')=='1'
     sources.extend(sorted(f for f in (root/'hes/daily').iterdir() if f.is_file()))
-    for filename in ('hmtnv20.b2e','hn_bt_rf_hes_an00'):
-        sources.append(root/'private/hes-android/stock-117/tree/vendor/bt_firmware/image'/filename)
+    if os.getenv('HES_PUBLIC_CI')!='1':
+        for filename in ('hmtnv20.b2e','hn_bt_rf_hes_an00'):
+            sources.append(root/'private/hes-android/stock-117/tree/vendor/bt_firmware/image'/filename)
     sources.extend([local/'HesDailyIO.inc',local/'HesDailyTimer.inc',root/'hes/package/HesDaily.h',root/'hes/package/HesBrightness.h',root/'hes/package/HesPon.h'])
 sources.extend([local/'legacy_queue.py',local/'HesFramebufferBase.h'])
 if os.getenv('HES_HD224_120')=='1':sources.extend([local/'hd224.h',local/'hd224.py',out/'HesRates.h'])

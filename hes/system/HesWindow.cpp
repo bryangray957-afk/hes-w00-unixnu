@@ -11,6 +11,18 @@
 #ifdef HES_DESKTOP
 #include <pexpert/pexpert.h>
 #endif
+static uint64_t hesUnixnuBase()
+{
+    uint64_t base = 57510400ULL;
+#ifdef HES_DESKTOP
+    uint64_t arg = 0;
+    if (PE_parse_boot_argn("hes-unixnu-lba", &arg, sizeof(arg)) &&
+        arg >= 1024ULL && arg <= 0x10000000ULL) {
+        base = arg;
+    }
+#endif
+    return base;
+}
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/IOBSD.h>
 #include <sys/param.h>
@@ -1113,7 +1125,12 @@ extern "C" unsigned hesPublish(IOService *provider){
     // Compressed system binaries need the decoder before root discovery starts.
     if(OSKextLoadKextWithIdentifier("com.apple.AppleFSCompression.AppleFSCompressionTypeZlib")!=kOSReturnSuccess)
         IOLog("HES: filesystem compression decoder unavailable\n");
-    const HesWindowSpec windows[]={{"OS",57510656,61049088,61774592},{"SystemOS",61049088,61761280,61802240},{"App",61761280,61774592,61807872}};
+    const uint64_t base = hesUnixnuBase();
+    const HesWindowSpec windows[]={
+        {"OS", static_cast<unsigned>(base + 256ULL), static_cast<unsigned>(base + 3538688ULL), static_cast<unsigned>(base + 4264192ULL)},
+        {"SystemOS", static_cast<unsigned>(base + 3538688ULL), static_cast<unsigned>(base + 4250880ULL), static_cast<unsigned>(base + 4291840ULL)},
+        {"App", static_cast<unsigned>(base + 4250880ULL), static_cast<unsigned>(base + 4264192ULL), static_cast<unsigned>(base + 4297472ULL)},
+    };
     unsigned mask=0x10;
 #ifdef HES_DATA_ROOT
     if(hesPublishData(provider))mask|=8;
@@ -1141,7 +1158,12 @@ static unsigned hesVolumesFor(bool check,dev_t dev){
             if(win){first=win->startLBA();break;}
         }
         if(!first)continue;
-        const unsigned starts[]={57510656,61049088,61761280};
+        const uint64_t base = hesUnixnuBase();
+        const unsigned starts[]={
+            static_cast<unsigned>(base + 256ULL),
+            static_cast<unsigned>(base + 3538688ULL),
+            static_cast<unsigned>(base + 4250880ULL),
+        };
         auto obj=entry->copyProperty("UUID");
         auto str=OSDynamicCast(OSString,obj);
         if(str)for(unsigned i=0;i<3;i++)if(first==starts[i] && str->isEqualTo(volumeIDs[i]))result|=1u<<i;

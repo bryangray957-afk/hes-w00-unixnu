@@ -43,6 +43,9 @@ template<class Bus> struct Pair {
         return true;
     }
     bool init(){
+#ifdef HES_PUBLIC_CI_NO_FS_TABLES
+        return abort();
+#endif
         if(!ready())return abort();
         for(uint8_t chip:chips){
             if(!bus.write(chip,0x10,3))return abort();

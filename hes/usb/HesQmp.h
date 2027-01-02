@@ -170,6 +170,7 @@ struct Qmp {
         if(!safe(b))return fail(Power);
         // A lane assigned to DP need not mirror USB TX/RX writes. In
         // particular i96QAL stopped at TXB + 0x3c before starting PCS.
+        if(!hes_usb_qmp_table[0][0] && !hes_usb_qmp_table[0][1])return fail(Power,0x7f1);
         for(const auto &v:hes_usb_qmp_table)write(v[0],v[1]);
         b.sync();
         if(!safe(b))return fail(Power);

@@ -62,6 +62,10 @@ def board():
     return check_ram(wave.read_bytes())
 
 def generate(dest):
+    import os
+    if os.getenv('HES_PUBLIC_CI')=='1':
+        (dest/'HesHapticWave.h').write_text('#pragma once\n#include <stdint.h>\n#define HES_PUBLIC_CI_NO_WAVE 1\nstatic constexpr uint8_t hesAwWave[1]={0};\n')
+        return
     data=board()
     (dest/'HesHapticWave.h').write_text('#pragma once\n#include <stdint.h>\n'
         'static constexpr uint8_t hesAwWave[]={'+','.join(map(str,data))+'};\n')

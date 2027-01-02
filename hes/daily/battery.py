@@ -1,5 +1,6 @@
 """Iceland SOCCP transport and the HES-W00 .117 gauge protocol."""
 import hashlib
+import os
 from pathlib import Path
 import re
 import struct
@@ -124,6 +125,8 @@ def compose(qbg=False,usb=False):
     init=init.replace('if (szDesc >= 16u && szTx >= 64u)', 'if (szDesc >= 16u && !(offDesc & 3u) && szTx >= 64u)')
     insert('connect',init)
     # Do not import voltage/current control, OTG commands or a synthetic AC fallback.
+    if os.getenv('HES_PUBLIC_CI')=='1':
+        qbg=False
     insert('packets',qbg_source() if qbg else '')
     if qbg:
         inc='#define HES_HONOR_QBG 1\n'+inc

@@ -39,8 +39,15 @@ def read(channel,b):
     return init,music
 
 def generate(dest):
+    import os
     with (dest/'HesFsTables.h').open('w') as f:
         f.write('#pragma once\nnamespace fs19 {\nstruct Reg {uint8_t id;uint16_t value,mask;};\n')
+        if os.getenv('HES_PUBLIC_CI')=='1':
+            f.write('#define HES_PUBLIC_CI_NO_FS_TABLES 1\n')
+            for n in (1,2):
+                f.write(f'constexpr Reg init{n}[1]={{{{0,0,0}}}};\nconstexpr Reg music{n}[1]={{{{0,0,0}}}};\n')
+            f.write('}\n')
+            return
         for n in (1,2):
             init,music=read(n,(stock/f'odm/firmware/fs19xx-{n}-CH{n}.bin').read_bytes())
             for name,ops in (('init',init),('music',music)):

@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include "wake_evidence.h"
+#include "../system/HesUnixnuBase.h"
 namespace hesufs {
 // Isolated D121 experiment, never called by the normal host or passive build.
 // No HCE, PHY, interrupt enable, task list, SMMU, or storage writes.
@@ -60,8 +61,14 @@ template<class IO> void batch(IO &io,volatile uint32_t *w,uint32_t base,
     if(!pages || pages>14 || (!requested && pages!=1))return stop(0x4b);
     if(requested){
         // Never merge across a volume or its hash table boundary.
-        constexpr unsigned spans[][2]={{57510656,61049088},{61049088,61761280},
-            {61761280,61774592},{61774592,61802236},{61802240,61807804},{61807872,61807976}};
+        constexpr unsigned spans[][2]={
+            {unsigned(heslba::os0),unsigned(heslba::os1)},
+            {unsigned(heslba::os1),unsigned(heslba::sys1)},
+            {unsigned(heslba::sys1),unsigned(heslba::app1)},
+            {unsigned(heslba::tab0a),unsigned(heslba::tab0b)},
+            {unsigned(heslba::tab1a),unsigned(heslba::tab1b)},
+            {unsigned(heslba::tab2a),unsigned(heslba::tab2b)}
+        };
         bool inside=false;
         for(auto &span:spans)
             if(requested>=span[0] && requested<=span[1]-pages)inside=true;

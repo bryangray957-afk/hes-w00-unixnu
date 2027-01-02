@@ -2,6 +2,7 @@
 // Late-registered IOBlockStorageDevice subclass serving verified read-only SHNGROOT windows
 #include <IOKit/IOLib.h>
 #include "HesTableIndex.h"
+#include "HesUnixnuBase.h"
 #ifdef HES_UFS_WIDE
 #include <kern/thread_call.h>
 #if defined(HES_STAGE_STREAM) && defined(HES_BALANCED_DVFS)
@@ -13,7 +14,7 @@
 #endif
 static uint64_t hesUnixnuBase()
 {
-    uint64_t base = 57510400ULL;
+    uint64_t base = heslba::base;
 #ifdef HES_DESKTOP
     uint64_t arg = 0;
     if (PE_parse_boot_argn("hes-unixnu-lba", &arg, sizeof(arg)) &&
@@ -78,7 +79,7 @@ extern "C" void hesRootRecover(hesufs::RootRead::Scratch *,unsigned);
 extern "C" bool hesReadPages(unsigned,unsigned char *,unsigned);
 #include <libkern/crypto/sha2.h>
 #include "PagePins.inc"
-static_assert(sizeof(pins)==(61774592-57510656)/512*32+1,"verification pages");
+static_assert(sizeof(pins)==(heslba::app1-heslba::os0)/512*32+1,"verification pages");
 static bool verifyPortable(const unsigned char *data,const unsigned char *want,unsigned bytes){
     SHA256_CTX ctx;
     unsigned char digest[32];
@@ -286,7 +287,7 @@ bool HesWindow::start(IOService *provider)
     OSSafeReleaseNULL(protocol);
     setProperty("HesWindowName", spec_.name);
 #ifdef HES_READ_METER
-    if(spec_.first==57510656){
+    if(spec_.first==hesUnixnuBase()+256ULL){
         OSSerializer *meter=OSSerializer::forTarget(nullptr,hesSerializeReadMeter);
         if(meter){
             setProperty("HESReadMeter",meter);
@@ -542,7 +543,7 @@ IOReturn HesWindow::runRead(IOMemoryDescriptor *buffer, UInt64 block, UInt64 nbl
             return slot;
         };
         unsigned slot=lookup(group);
-        unsigned pin=(spec_.first-57510656)/512+group;
+        unsigned pin=static_cast<unsigned>((spec_.first-(hesUnixnuBase()+256ULL))/512ULL+group);
         unsigned tableLba=spec_.table+4*group;
 #ifdef HES_UFS_WIDE
         // Submit first, without waiting. Data can use the other ring while

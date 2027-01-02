@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "../system/HesUnixnuBase.h"
 namespace hesufs {
 // Fixed 4 MiB read arena. Pages are never mapped from the client's
 // descriptor and are handed to the CPU only after a clean READ completion.
@@ -34,9 +35,9 @@ struct RootRead {
     // Data extents of the three verified system images only. The
     // digest tables, seed, writable tail and Android never qualify.
     static constexpr bool allowed(unsigned lba,unsigned n){
-        if(!n || n>maxPages || lba<57510656 || lba>=61774592 ||
-           n>512-(lba-57510656)%512)return false;
-        const unsigned end=lba<61049088?61049088:lba<61761280?61761280:61774592;
+        if(!n || n>maxPages || lba<heslba::os0 || lba>=heslba::app1 ||
+           n>512-(lba-heslba::os0)%512)return false;
+        const unsigned end=unsigned(lba<heslba::os1?heslba::os1:lba<heslba::sys1?heslba::sys1:heslba::app1);
         return n<=end-lba;
     }
     static unsigned choose(unsigned used,unsigned n){

@@ -513,6 +513,7 @@ jobs:
               "compass_hid": True,
               "fast_charge": True,
               "arm_amp_edge": False,
+              "unixnu_lba_base": 83216384,
               "public_ci": True,
               "kernel_raw_bytes": len(raw),
               "kernel_raw_sha256": hashlib.sha256(raw).hexdigest(),

@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <string.h>
+#include "HesUnixnuBase.h"
 namespace hesext {
 #ifdef HES_M6_WIFI
 // Defined only by the generated NativeRamBlock translation unit. The
@@ -16,7 +17,7 @@ extern "C" bool hes_read_saved_wifi(uint8_t *dst,unsigned n){
 }
 #endif
 constexpr uint64_t offset=20ULL<<30, limit=128ULL<<20;
-constexpr uint64_t start=57510400+offset/4096, stop=start+limit/4096;
+constexpr uint64_t start=heslba::base+offset/4096, stop=start+limit/4096;
 // One UCD page and one reserved exit page share this 64 KiB mapping.
 constexpr unsigned maxPages=14;
 static_assert((maxPages+2)*4096==65536,"HES retained slot");

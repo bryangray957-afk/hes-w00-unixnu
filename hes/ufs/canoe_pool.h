@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "../system/HesUnixnuBase.h"
 #ifdef HES_UFS_DATA
 #include "canoe_data.h"
 #elif defined(HES_ROOT_STAGE)
@@ -18,7 +19,7 @@ struct CanoePool {
     // All three data windows start 256 pages into an absolute 2 MiB
     // interval. Their digest tables are indexed from the window start.
     static constexpr bool sameGroup(unsigned lba,unsigned pages){
-        unsigned origin=lba>=57510656 && lba<61774592 ? 57510656 : 0;
+        unsigned origin=lba>=heslba::os0 && lba<heslba::app1 ? unsigned(heslba::os0) : 0;
         return pages && pages<=512-(lba-origin)%512;
     }
     static constexpr unsigned offset(unsigned id){

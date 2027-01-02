@@ -361,7 +361,7 @@ extern "C" bool hesStoreIssue(const hesstore::Command &cmd,uint32_t bytes,
 #endif
 unsigned hesReadLimit(){return readLimit;}
 bool hesReadPages(unsigned lba, unsigned char *dst, unsigned pages){
-    if(!pages || pages>readLimit || pages>14 || !diskLock || !dst || lba<57510656 || lba>=61807976)return false;
+    if(!pages || pages>readLimit || pages>14 || !diskLock || !dst || lba<heslba::os0 || lba>=heslba::tab2b)return false;
 #ifdef HES_QUIET_BOOT
     const uint64_t queued=hesDeviceClock();
 #endif
@@ -395,7 +395,7 @@ bool hesReadPages(unsigned lba, unsigned char *dst, unsigned pages){
         __atomic_add_fetch(&hesBusyTicks,elapsed,__ATOMIC_RELAXED);
         if(elapsed>__atomic_load_n(&hesWorstTicks,__ATOMIC_RELAXED))
             __atomic_store_n(&hesWorstTicks,elapsed>0xffffffffull?~0u:unsigned(elapsed),__ATOMIC_RELAXED);
-        if(lba>=61774592)__atomic_add_fetch(&hesTableReads,1u,__ATOMIC_RELAXED);
+        if(lba>=heslba::app1)__atomic_add_fetch(&hesTableReads,1u,__ATOMIC_RELAXED);
         __atomic_add_fetch(&hesReadOps,1u,__ATOMIC_RELAXED);
         __atomic_add_fetch(&hesShortPolls,diskIO.shorts,__ATOMIC_RELAXED);
         __atomic_add_fetch(&hesSleepPolls,diskIO.sleeps,__ATOMIC_RELAXED);

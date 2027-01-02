@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include "canoe_pool.h"
+#include "../system/HesUnixnuBase.h"
 namespace hesufs {
 // Two IRQ rings and up to eight polling rings. Each ring keeps one slot
 // empty. Exclusive transitions wait for both owners. Page 15 is never DMA.
@@ -63,8 +64,14 @@ struct CanoeMcq {
     }
     static constexpr unsigned event=1u<<20;
     static bool allowed(unsigned lba,unsigned pages,bool wide=false,bool merged=false){
-        constexpr unsigned spans[][2]={{57510656,61049088},{61049088,61761280},
-            {61761280,61774592},{61774592,61802236},{61802240,61807804},{61807872,61807976}};
+        constexpr unsigned spans[][2]={
+            {unsigned(heslba::os0),unsigned(heslba::os1)},
+            {unsigned(heslba::os1),unsigned(heslba::sys1)},
+            {unsigned(heslba::sys1),unsigned(heslba::app1)},
+            {unsigned(heslba::tab0a),unsigned(heslba::tab0b)},
+            {unsigned(heslba::tab1a),unsigned(heslba::tab1b)},
+            {unsigned(heslba::tab2a),unsigned(heslba::tab2b)}
+        };
         if(!pages || pages>(wide?CanoePool::width*(merged?2:1):14))return false;
         for(auto &s:spans)if(lba>=s[0] && lba<=s[1]-pages)return true;
         return false;

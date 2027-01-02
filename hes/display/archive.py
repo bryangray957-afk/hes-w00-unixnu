@@ -1127,7 +1127,7 @@ if os.getenv('HES_EXIT_RECORD')=='1':sources.append(local.parent/'ufs'/'exit_rec
 if os.getenv('HES_UFS_MCQ')=='1':sources.extend([local/'canoe_io.inc',local/'canoe_s1.inc',local.parent/'ufs/canoe_s1.h',local.parent/'ufs/canoe_iova.h',local.parent/'ufs/tables.h',local.parent/'ufs/context-io.h',local.parent/'ufs/tlb.h',local/'canoe_dispatch.inc',local/'canoe_client.inc',local/'canoe_perf.inc',local.parent/'ufs/canoe_perf.h',local/'canoe_parallel.inc',local/'canoe_esi.inc',local.parent/'ufs/canoe_its.h',local.parent/'ufs/canoe_icc.h',local.parent/'ufs/canoe_rsc.h',local.parent/'ufs/canoe_pool.h',local.parent/'ufs/canoe_mcq.h',local.parent/'ufs/canoe_routes.h',local.parent/'ufs/canoe_latency.h',local.parent/'ufs/canoe_idle.h'])
 if os.getenv('HES_EXTERNAL_SEED')=='1':sources.extend([local.parent/'system/external_seed.h',local.parent/'system/external_ram.inc'])
 if os.getenv('HES_STORE_PROBE')=='1':sources.append(local.parent/'system/store_probe.h')
-if os.getenv("HES_ACTIVE_BATCH")=="1":sources.append(local.parent/"system/data_layout.h")
+if os.getenv("HES_ACTIVE_BATCH")=="1":sources.extend([local.parent/"system/data_layout.h",local.parent/"system/HesUnixnuBase.h"])
 if os.getenv('HES_UFS_DATA')=='1' or os.getenv('HES_ROOT_STAGE')=='1':
     sources.append(local.parent/'ufs/canoe_fixed_map.h')
 if os.getenv('HES_ROOT_STAGE')=='1':

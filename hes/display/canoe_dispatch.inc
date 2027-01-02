@@ -145,7 +145,7 @@ struct CanoeDispatch {
         if(!pool.job[id].data)
 #endif
         {
-        if(pool.job[id].lba>=61774592)__atomic_add_fetch(&hesTableReads,1u+unsigned(second<pool.slots),__ATOMIC_RELAXED);
+        if(pool.job[id].lba>=heslba::app1)__atomic_add_fetch(&hesTableReads,1u+unsigned(second<pool.slots),__ATOMIC_RELAXED);
         __atomic_add_fetch(&storageReads,pool.job[id].pages+pool.job[id].extra,__ATOMIC_RELAXED);
         __atomic_store_n(&storageLast,pool.job[id].lba,__ATOMIC_RELAXED);
         }

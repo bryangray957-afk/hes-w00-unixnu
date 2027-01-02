@@ -554,3 +554,179 @@ jobs:
             ${{ runner.temp }}/build-4b012c0.log
             private/hes-kernel.*/**/*.log
             upstream/out/hes/*/*/logs/*.log
+
+  build-data-seed-16g:
+    if: ${{ contains(github.event.head_commit.message, '[build-16g-data-seed]') }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - name: checkout ported repo
+        uses: actions/checkout@v4
+
+      - name: checkout pinned UniXNU for seed tools
+        run: |
+          set -euo pipefail
+          rm -rf upstream
+          git clone --filter=blob:none --no-checkout https://github.com/UniXNU/UniXNU.git upstream
+          git -C upstream fetch --depth 1 origin 484b8a6c688ff05271750ee98a81ebfb4a422453 || git -C upstream fetch origin
+          git -C upstream checkout --detach 484b8a6c688ff05271750ee98a81ebfb4a422453
+          git -C upstream submodule update --init --depth 1 drivers/DarwinBoot
+          git -C upstream apply "$PWD/hes/patches/deps/unixnu.patch"
+
+      - name: install ipsw and resolve openssl and aea
+        run: |
+          set -euo pipefail
+          test -x /usr/bin/aea || { echo "ERROR: /usr/bin/aea missing" >&2; exit 1; }
+          if ! command -v ipsw >/dev/null 2>&1; then
+            brew install blacktop/tap/ipsw
+          fi
+          command -v ipsw
+          ipsw version
+          OSSL=""
+          for cand in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl "$(command -v openssl 2>/dev/null || true)"; do
+            if [ -n "$cand" ] && [ -x "$cand" ] && [[ "$("$cand" version 2>/dev/null || true)" =~ ^OpenSSL\ (1\.1\.1|[3-9]\.) ]]; then
+              OSSL="$cand"
+              break
+            fi
+          done
+          if [ -z "$OSSL" ]; then
+            brew install openssl@3
+            OSSL="$(brew --prefix openssl@3)/bin/openssl"
+          fi
+          echo "HES_OPENSSL=$OSSL" >> "$GITHUB_ENV"
+          "$OSSL" version
+
+      - name: validate artifact encryption policy early
+        env:
+          PUBKEY_B64: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyYv8cAdPHF7I2W+0uuXEIxd/NwsXvP2Odgk5V+9PK3erBf8uytrl3QOGnto31PCSzoLgdJcwevYriQVOPsRUsVVGyZ03UfawY0B0SwEmm0QRNOKmCd7Foq9CMnXRGqEtippetI0YjJYoaOoToh/un273RHqWkfBFSvsGLeJXWOlTm+OKJ1GwsybS0ccjRsgQPLd9IsaAzbXvxZ62QgA001l/3b4KkHQse3mRCgECMYsU7D0Irazbwr/OCmnBwmRyNIHSWwYAprwGdt1j9iMpdpTyrtzm9zBYVeXJ/Fg8jiruh+cHmDUZpS+Kay2IBGA+5MBC/tVeYbVZnhXcH/Gs+QIDAQAB"
+        run: |
+          set -euo pipefail
+          OSSL="${HES_OPENSSL:?HES_OPENSSL not set}"
+          printf '%s' "$PUBKEY_B64" | base64 --decode > /tmp/hes-pub-check.der
+          "$OSSL" pkey -pubin -inform DER -in /tmp/hes-pub-check.der -noout
+          rm -f /tmp/hes-pub-check.der
+          echo "Public-key SPKI validated."
+
+      - name: fetch 26C5035r OS DMG and build 16 GiB Data seed
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          python3 ./unixnu defconfig hes_macos_defconfig -D ../hes
+          rm -f /tmp/hes-os-dmg.path
+          python3 - <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from unixnu import cli as ux_cli, config as ux_config
+          from unixnu.ipsw import Ipsw
+          args = ux_cli.parser().parse_args([
+              "status", "-D", str(Path("../hes").resolve()),
+              "--out", str(Path("out/hes/macos-27.3-26C5035r/hes_macos").resolve()),
+              "--target", "RELEASE",
+          ])
+          ctx = ux_config.Context(args)
+          dmg = Ipsw(ctx).disk_image("OS")
+          Path("/tmp/hes-os-dmg.path").write_text(str(dmg) + "\n", encoding="utf-8")
+          PY
+          OS_DMG="$(cat /tmp/hes-os-dmg.path)"
+          rm -f /tmp/hes-os-dmg.path
+          test -f "$OS_DMG" || { echo "ERROR: OS_DMG missing: '$OS_DMG'" >&2; exit 1; }
+          rm -f "${OS_DMG}.aea"
+          df -h .
+          OSSL="${HES_OPENSSL:?HES_OPENSSL not set}"
+          STAGE="$RUNNER_TEMP/hes-4b012c0-data16g-stage"
+          OUT="$GITHUB_WORKSPACE/dist-data-16g"
+          rm -rf "$STAGE" "$OUT"
+          mkdir -m 700 -p "$STAGE"
+          mkdir -p "$OUT"
+          ADMIN_USER="yixin"
+          VOLUME_UUID="809AC3EC-0EB2-4F58-9734-2EF2161C0FF9"
+          PW="$("$OSSL" rand -hex 8)"
+          printf '{"name":"%s","password":"%s"}\n' "$ADMIN_USER" "$PW" | \
+            sudo -E python3 scripts/make-macos-data-seed.py \
+              "$OS_DMG" \
+              "$STAGE/data-16g.dbr" \
+              --gib 16 \
+              --skip-setup \
+              --auto-login \
+              --user-stdin \
+              --volume-uuid "$VOLUME_UUID"
+          sudo chown "$(id -u):$(id -g)" "$STAGE/data-16g.dbr"
+          HES_PW="$PW" HES_ADMIN="$ADMIN_USER" HES_UUID="$VOLUME_UUID" python3 - "$STAGE" "$OUT" <<'PY'
+          import hashlib, json, os, struct, sys
+          from pathlib import Path
+
+          stage, out = Path(sys.argv[1]), Path(sys.argv[2])
+          dbr = stage / "data-16g.dbr"
+          with dbr.open("rb") as f:
+              hdr = f.read(64)
+          if hdr[:8] != b"DBRDISK1":
+              raise SystemExit(f"bad DBR magic: {hdr[:8]!r}")
+          logical = struct.unpack_from("<Q", hdr, 16)[0]
+          expected_logical = 1 << 34
+          if logical != expected_logical:
+              raise SystemExit(f"bad logical size: {logical:#x} != {expected_logical:#x}")
+
+          h = hashlib.sha256()
+          with dbr.open("rb") as f:
+              for chunk in iter(lambda: f.read(1 << 20), b""):
+                  h.update(chunk)
+          digest = h.hexdigest()
+          size_bytes = dbr.stat().st_size
+
+          seed_info = {
+              "admin_user": os.environ["HES_ADMIN"],
+              "password": os.environ["HES_PW"],
+              "auto_login": True,
+              "skip_setup": True,
+              "volume_uuid": os.environ["HES_UUID"],
+              "logical_bytes": logical,
+              "size_bytes": size_bytes,
+              "sha256": digest,
+          }
+          (stage / "seed-info.json").write_text(json.dumps(seed_info, indent=2) + "\n", encoding="utf-8")
+
+          manifest = {
+              "device": "hes-w00",
+              "base": "UniXNU-Honor-Win-Pad-4b012c0",
+              "os_profile": "macos-27.3-26C5035r",
+              "commit": os.environ.get("GITHUB_SHA", ""),
+              "volume_uuid": os.environ["HES_UUID"],
+              "logical_bytes": logical,
+              "size_bytes": size_bytes,
+              "sha256": digest,
+              "admin_user": os.environ["HES_ADMIN"],
+              "auto_login": True,
+              "skip_setup": True,
+          }
+          (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print(json.dumps(manifest, indent=2))
+          PY
+          unset PW
+
+      - name: encrypt 16 GiB Data seed artifact
+        env:
+          PUBKEY_B64: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyYv8cAdPHF7I2W+0uuXEIxd/NwsXvP2Odgk5V+9PK3erBf8uytrl3QOGnto31PCSzoLgdJcwevYriQVOPsRUsVVGyZ03UfawY0B0SwEmm0QRNOKmCd7Foq9CMnXRGqEtippetI0YjJYoaOoToh/un273RHqWkfBFSvsGLeJXWOlTm+OKJ1GwsybS0ccjRsgQPLd9IsaAzbXvxZ62QgA001l/3b4KkHQse3mRCgECMYsU7D0Irazbwr/OCmnBwmRyNIHSWwYAprwGdt1j9iMpdpTyrtzm9zBYVeXJ/Fg8jiruh+cHmDUZpS+Kay2IBGA+5MBC/tVeYbVZnhXcH/Gs+QIDAQAB"
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/hes-4b012c0-data16g-stage"
+          OUT="$GITHUB_WORKSPACE/dist-data-16g"
+          OSSL="${HES_OPENSSL:?HES_OPENSSL not set}"
+          printf '%s' "$PUBKEY_B64" | base64 --decode > "$RUNNER_TEMP/pub.der"
+          "$OSSL" rand -hex 32 > "$RUNNER_TEMP/sym.key"
+          tar -C "$STAGE" -cf - . | "$OSSL" enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass file:"$RUNNER_TEMP/sym.key" -out "$OUT/hes-4b012c0-data-16g.tar.enc"
+          "$OSSL" pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub.der" -keyform DER -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/sym.key" -out "$OUT/sym.key.enc"
+          rm -rf "$STAGE" "$RUNNER_TEMP/sym.key" "$RUNNER_TEMP/pub.der"
+          ls -lh "$OUT"
+
+      - name: upload 16 GiB Data seed artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hes-w00-4b012c0-data-16g
+          path: dist-data-16g/
+          retention-days: 7
+          if-no-files-found: error

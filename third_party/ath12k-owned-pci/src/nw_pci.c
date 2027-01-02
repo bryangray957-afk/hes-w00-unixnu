@@ -34,6 +34,111 @@ static bool bar_span(const void *address, size_t bytes) {
       bytes <= nw_board->bar_len && at - base <= nw_board->bar_len - bytes;
 }
 
+int nw_io_error(void) { return g_pci_fault; }
+int nw_io_fail(int error) {
+  pci_fault(error < 0 ? error : -EIO);
+  return g_pci_fault;
+}
+int nw_mmio_check(const volatile void *address, size_t bytes) {
+  if (g_pci_fault) return g_pci_fault;
+  if (!nw_board || !nw_board->io_fault || ((uintptr_t)nw_board->bar & 3) || ((uintptr_t)address & 3) ||
+      (bytes & 3) || !bar_span((const void *)address, bytes)) return nw_io_fail(-EFAULT);
+  return 0;
+}
+static u32 mmio_load_word(const volatile void *address) {
+  u32 value;
+#if defined(__aarch64__)
+  __asm__ volatile("ldr %w0, [%1]\n\tdsb ld" : "=r"(value) : "r"(address) : "memory");
+#else
+  value = *(const volatile u32 *)address;
+  __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
+  return value;
+}
+static void mmio_store_word(volatile void *address, u32 value) {
+#if defined(__aarch64__)
+  __asm__ volatile("dsb sy\n\tstr %w0, [%1]" : : "r"(value), "r"(address) : "memory");
+#else
+  __atomic_thread_fence(__ATOMIC_RELEASE);
+  *(volatile u32 *)address = value;
+#endif
+}
+int nw_mmio_read32(const volatile void *address, u32 *value) {
+  if (!value) return nw_io_fail(-EINVAL);
+  *value = 0;
+  int rc = nw_mmio_check(address, sizeof(u32));
+  if (rc) return rc;
+  *value = mmio_load_word(address);
+  return 0;
+}
+int nw_mmio_write32(volatile void *address, u32 value) {
+  int rc = nw_mmio_check(address, sizeof(u32));
+  if (rc) return rc;
+  mmio_store_word(address, value);
+  return 0;
+}
+static bool normal_span(const void *address, size_t bytes) {
+  uintptr_t at = (uintptr_t)address;
+  if (!address || !bytes || at > UINTPTR_MAX - (bytes - 1)) return false;
+  uintptr_t base = (uintptr_t)nw_board->bar;
+  return at + bytes - 1 < base || at > base + nw_board->bar_len - 1;
+}
+int nw_mmio_copy_from(void *destination, const volatile void *address, size_t bytes) {
+  if (!bytes) return g_pci_fault;
+  int rc = nw_mmio_check(address, bytes);
+  if (rc) return rc;
+  if (!normal_span(destination, bytes)) return nw_io_fail(-EINVAL);
+  for (size_t off = 0; off < bytes; off += 4) {
+    u32 value = mmio_load_word((const volatile void *)((uintptr_t)address + off));
+    memcpy((u8 *)destination + off, &value, sizeof value);
+  }
+  return 0;
+}
+int nw_mmio_copy_to(volatile void *address, const void *source, size_t bytes) {
+  if (!bytes) return g_pci_fault;
+  int rc = nw_mmio_check(address, bytes);
+  if (rc) return rc;
+  if (!normal_span(source, bytes)) return nw_io_fail(-EINVAL);
+  for (size_t off = 0; off < bytes; off += 4) {
+    u32 value;
+    memcpy(&value, (const u8 *)source + off, sizeof value);
+    mmio_store_word((volatile void *)((uintptr_t)address + off), value);
+  }
+  return 0;
+}
+int nw_mmio_fill(volatile void *address, int byte, size_t bytes) {
+  if (!bytes) return g_pci_fault;
+  int rc = nw_mmio_check(address, bytes);
+  if (rc) return rc;
+  const u32 value = (u8)byte * 0x01010101u;
+  for (size_t off = 0; off < bytes; off += 4)
+    mmio_store_word((volatile void *)((uintptr_t)address + off), value);
+  return 0;
+}
+int nw_mmio_bhi_snapshot(struct nw_bhi_snapshot *snapshot) {
+  if (!snapshot) return nw_io_fail(-EINVAL);
+  memset(snapshot, 0, sizeof *snapshot);
+  if (!nw_board || nw_mmio_check(nw_board->bar, 0x4c)) return nw_io_fail(-EFAULT);
+  uintptr_t base = (uintptr_t)nw_board->bar;
+  u32 bhi = 0;
+  int rc = nw_mmio_read32((const volatile void *)(base + 0x28), &bhi);
+  if (rc) return rc;
+  // Validate the complete endpoint-supplied BHI footprint before following it.
+  if ((bhi & 3) || bhi < 0x4c || bhi > nw_board->bar_len ||
+      nw_board->bar_len - bhi < 0x40) return nw_io_fail(-EFAULT);
+  struct nw_bhi_snapshot result = {0};
+  u32 *fields[] = {&result.mhistatus, &result.mhictrl, &result.ee, &result.status,
+                  &result.error, &result.debug[0], &result.debug[1], &result.debug[2]};
+  const size_t offsets[] = {0x48, 0x38, (size_t)bhi+0x28u, (size_t)bhi+0x2cu, (size_t)bhi+0x30u,
+                            (size_t)bhi+0x34u, (size_t)bhi+0x38u, (size_t)bhi+0x3cu};
+  for (unsigned i = 0; i < sizeof offsets / sizeof offsets[0]; ++i) {
+    rc = nw_mmio_read32((const volatile void *)(base + offsets[i]), fields[i]);
+    if (rc) return rc;
+  }
+  *snapshot = result;
+  return 0;
+}
+
 int lx_pci_read_config(struct pci_dev *d, int off, int size, u32 *v) {
   (void)d;
   if (!v) return -EINVAL;

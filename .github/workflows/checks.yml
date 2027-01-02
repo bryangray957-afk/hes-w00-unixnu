@@ -34,9 +34,9 @@ jobs:
       - name: install dtc
         run: sudo apt-get update && sudo apt-get install -y device-tree-compiler
 
-      - name: test isolated Ath12k PCI ownership and mapping boundary
+      - name: test isolated Ath12k PCI, MMIO, MHI and BHI boundary
         working-directory: device
-        run: python3 -m unittest discover -s tests -p 'test_hes_ath12k_pci.py' -v
+        run: python3 -m unittest discover -s tests -p 'test_hes_ath12k_*.py' -v
 
       - name: validate DTS, INF lists, porting record, Python, TOML, and YAML
         run: |

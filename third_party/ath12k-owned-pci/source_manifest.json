@@ -2,18 +2,42 @@
   "repository": "UniXNU/Ath12kWifi",
   "commit": "247804bdb864f8ac7c7f3f105ed00954ebaae171",
   "files": {
-    "src/nw_pci.c": {
-      "source_sha256": "a50f9148788fcf34f369813b89bcfe3ebb40e30193d274c26a14a259f2e9c5df",
-      "source_checkout_sha256": "12183534e5c57b680847d9325c053525bf52332715f941393f80e7bf275af133",
-      "modified_sha256": "94b84f250f91372aef013d769f2614e8ebadcc98da2c57194b5a0a8799798f5e"
-    },
     "include/nw_abi.h": {
       "source_sha256": "04cd128cfc04a79fabe43b4f28adc58ec5a9de254f3294428d52cb61932f9d7c",
       "source_checkout_sha256": "325a141d234fa5a669407eb918eed1e1833a6db032cbbce0a370c5d9a9d1cb6c",
-      "modified_sha256": "94eca8d0958c6a3f1ea95ea1d9d867f237b66efb8e68b7064a9692679c3f2e71"
+      "modified_sha256": "e2074c7b8628bb565408522afde6680bc4ded5648944fce70237b4f3abb354b2"
+    },
+    "shim/include/lx.h": {
+      "source_sha256": "2be384588646fba608f92a3c18cb894f1c612bfa56d1eb07092d90896b19f7e8",
+      "source_checkout_sha256": "f0a8baaef26531d53245523183466cb19c8d1613033f95d6cba9c15e3b1f8f23",
+      "modified_sha256": "c73f4be73b253be10e351730dc3b46119ac9d5f5ca5ec69f0ec17b7f6f17145d"
+    },
+    "shim/include/lx_os.h": {
+      "source_sha256": "641bcb7cea04c3947559aaed506505a8fd40b9ef385701362e793acaed9ba2d1",
+      "source_checkout_sha256": "4ed97bc90a4c23efae09fa8502a908e943cfad16e3bcd0f4ca2cc0febadcc5dd",
+      "modified_sha256": "e263b1c78a2677cc626cad625c71749eb09ef7c3f6a1fde70d39a950d2e541c1"
+    },
+    "src/nw_pci.c": {
+      "source_sha256": "a50f9148788fcf34f369813b89bcfe3ebb40e30193d274c26a14a259f2e9c5df",
+      "source_checkout_sha256": "12183534e5c57b680847d9325c053525bf52332715f941393f80e7bf275af133",
+      "modified_sha256": "e99923704bebfdaadae722f0085d50916cd48cd3737079725844ee1c3a3fcf20"
+    },
+    "src/nw_mhi.c": {
+      "source_sha256": "dc26c79b4468789ce90dafa3698e1085271e7667f5abffde3136546864b2ced4",
+      "source_checkout_sha256": "a8ac5f895d19952f6ea86d350b69dbc1d13885a232856df3c94a7e8faac68941",
+      "modified_sha256": "9c6aba8738c76a4f020716ad1b53aeb79296986345197af91e35afa8bbe4aade"
+    },
+    "src/nw_wifi.c": {
+      "source_sha256": "c3e2e2a954e7754d74d6d9216feffd7db2eca964c886dc4876d5e159f71a363b",
+      "source_checkout_sha256": "11f1387a9712114f5c0f80fda6a123f7cfb6dbb44ee8fa3364c75348002feb56",
+      "modified_sha256": "2381c86f43439d5814df254c37808b3c73a700e3b0c50530ccd4e28be82b835c"
     }
   },
-  "scope": "Isolated PCI source overlay; not in device kernel, no hardware action.",
+  "shadow_include_dirs": [
+    "include",
+    "shim/include"
+  ],
+  "scope": "Isolated PCI, checked MMIO, MHI and BHI diagnostic source overlay; not in device kernel, no hardware action.",
   "source_hash_normalization": "CRLF to LF only",
   "requires_full_component_and_board_rebuild": true,
   "wired_to_production": false,

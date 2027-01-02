@@ -9,8 +9,9 @@
 #include <errno.h>
 #include "nw_abi.h"
 typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32;
+typedef uint64_t u64;
 typedef uint64_t phys_addr_t;
-struct device { const char *name; uint64_t dma_mask; };
+struct device { const char *name; uint64_t dma_mask; void *drvdata; };
 struct pci_bus { int number; };
 struct pci_dev {
   u16 subsystem_vendor, subsystem_device; struct device dev;

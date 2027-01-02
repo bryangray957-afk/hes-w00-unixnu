@@ -51,6 +51,21 @@ struct nw_board {
   void (*io_fault)(int error);                       /* latch/quarantine; never tear down retained DMA/MSI */
 };
 int nw_pci_resources_retained(void);                 /* board must retain transport/owner while nonzero */
+/* Checked word-only BAR access. Errors latch for this component instance;
+ * no later device access is issued. These helpers do not catch a CPU bus abort
+ * or establish a mapping/IRQ/DMA owner: the platform retains those resources. */
+int nw_io_error(void);
+int nw_io_fail(int error);
+int nw_mmio_check(const volatile void *address, size_t bytes);
+int nw_mmio_read32(const volatile void *address, uint32_t *value);
+int nw_mmio_write32(volatile void *address, uint32_t value);
+int nw_mmio_copy_from(void *destination, const volatile void *address, size_t bytes);
+int nw_mmio_copy_to(volatile void *address, const void *source, size_t bytes);
+int nw_mmio_fill(volatile void *address, int byte, size_t bytes);
+struct nw_bhi_snapshot {
+  uint32_t mhistatus, mhictrl, ee, status, error, debug[3];
+};
+int nw_mmio_bhi_snapshot(struct nw_bhi_snapshot *snapshot);
 struct nw_wifi_stats { uint32_t stage, scans, frames, beacons, bss_seen; int last_err; };
 /* Cumulative buffer counters; snapshots do not reset live ownership counts. */
 struct nw_buffer_stats {

@@ -19,6 +19,24 @@ static id property(io_service_t device,CFStringRef name) {
     return CFBridgingRelease(IORegistryEntryCreateCFProperty(device,name,kCFAllocatorDefault,0));
 }
 
+// This is only a timing hint for a scan bluetoothd already requested.
+// No privileges, radio access or devices are granted by this property.
+#ifdef HES_BT_MODEL_TEST
+static unsigned modelStarts,modelStops;
+static int modelPreference=-1;
+#endif
+static void hintDiscovery(BOOL start) {
+#ifdef HES_BT_MODEL_TEST
+    if(start)++modelStarts;else ++modelStops;
+#else
+    io_service_t panel=IOServiceGetMatchingService(kIOMainPortDefault,IOServiceMatching("HesBacklight"));
+    if (!panel) return;
+    IORegistryEntrySetCFProperty(panel,CFSTR("HESBluetoothDiscovery"),
+                                 start?kCFBooleanTrue:kCFBooleanFalse);
+    IOObjectRelease(panel);
+#endif
+}
+
 // The HID stack may consume or relocate digitizer properties. In that
 // case also accept live, successful input from our own built-in panel.
 static BOOL touchReports(id stage,id frames,id downs,id paired,id ups) {
@@ -63,14 +81,17 @@ static PowerRequest powerRequest(void) {
     return (PowerRequest)dlsym(RTLD_DEFAULT,"IOBluetoothPreferenceSetControllerPowerState");
 }
 static int controllerPower(void) {
+#ifdef HES_BT_MODEL_TEST
+    return modelPreference;
+#else
     typedef int (*PowerRead)(void);
     PowerRead readState=(PowerRead)dlsym(RTLD_DEFAULT,"IOBluetoothPreferenceGetControllerPowerState");
     int value=readState?readState():-1;
     return (value==0 || value==1)?value:-1;
+#endif
 }
 static int effectivePower(int pref,CBManagerState state) {
-    if (state==CBManagerStateUnsupported || state==CBManagerStateUnauthorized ||
-        state==CBManagerStateResetting || state==CBManagerStateUnknown) return -1;
+    if (state==CBManagerStateUnsupported || state==CBManagerStateUnauthorized) return -1;
     if (pref==0 || pref==1) return pref;
     return state==CBManagerStatePoweredOn?1:state==CBManagerStatePoweredOff?0:-1;
 }
@@ -110,11 +131,15 @@ static HESClassic readClassic(id raw){
     return (HESClassic){v[0],v[1],v[2],v[3],YES};
 }
 static HESClassic controllerClassic(void) {
+#ifdef HES_BT_MODEL_TEST
+    return (HESClassic){0};
+#else
     io_service_t service=IOServiceGetMatchingService(kIOMainPortDefault,IOServiceMatching("IOPlatformExpert"));
     if (!service) return (HESClassic){0};
     HESClassic result=readClassic(property(service,CFSTR("HESBtClassic")));
     IOObjectRelease(service);
     return result;
+#endif
 }
 static BOOL consistent(HESClassic a,HESClassic b){
     return a.ok && b.ok && b.query>=a.query && b.done>=a.done &&
@@ -148,39 +173,102 @@ static NSString *inquirySummary(HESClassic a,HESClassic b,BOOL started,BOOL time
 }
 
 static NSString *displayName(NSString *input) {
+    if (![input isKindOfClass:NSString.class]) return @"未命名设备";
     NSString *s=[[input componentsSeparatedByCharactersInSet:NSCharacterSet.controlCharacterSet]
                     componentsJoinedByString:@" "];
     s=[s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     return s.length?s:@"未命名设备";
 }
 
+// Only the system APIs supply device identities and names. HID over GATT
+// can be declared in the UUID list or in service data. Do not guess from a
+// name, signal strength, or the presence of an unrelated connectable ad.
+static BOOL advertisesInput(NSDictionary *advert) {
+    static CBUUID *hid;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{hid=[CBUUID UUIDWithString:@"1812"];});
+    for (NSString *key in @[CBAdvertisementDataServiceUUIDsKey,CBAdvertisementDataOverflowServiceUUIDsKey]) {
+        id list=advert[key];
+        if ([list isKindOfClass:NSArray.class] && [list containsObject:hid]) return YES;
+    }
+    id data=advert[CBAdvertisementDataServiceDataKey];
+    return [data isKindOfClass:NSDictionary.class] && [data[hid] isKindOfClass:NSData.class];
+}
+static NSString *peripheralKind(unsigned major,unsigned minor) {
+    if (major!=5 || minor>=64) return nil;
+    switch (minor&48) {
+        case 48:return @"键盘和指针设备";
+        case 32:return @"鼠标或指针设备";
+        case 16:return @"键盘";
+    }
+    switch (minor&15) {
+        case 1:return @"游戏摇杆";
+        case 2:return @"游戏手柄";
+        case 3:return @"遥控器";
+        case 5:return @"数字板";
+        default:return @"外设";
+    }
+}
+static BOOL genericLabel(NSString *s) {
+    return [s isEqual:@"未命名设备"] || [s isEqual:@"蓝牙设备"] || [s isEqual:@"Bluetooth Device"];
+}
+
 @interface Nearby : NSObject
 @property(nonatomic,strong) NSMutableArray<NSArray<NSString *> *> *rows;
 @property(nonatomic,strong) NSMutableDictionary<NSString *,NSNumber *> *indexes;
-@property(nonatomic) unsigned le, classic;
+@property(nonatomic,strong) NSMutableArray<NSNumber *> *priorities;
+@property(nonatomic) unsigned le, classic, inputs;
 @end
 @implementation Nearby
 - (instancetype)init {
     if ((self=[super init])) {
         self.rows=[NSMutableArray array];
         self.indexes=[NSMutableDictionary dictionary];
+        self.priorities=[NSMutableArray array];
     }
     return self;
 }
-- (void)add:(NSString *)identity name:(NSString *)name classic:(BOOL)br details:(NSString *)details {
-    if (!identity.length) return;
+- (BOOL)add:(NSString *)identity name:(NSString *)name classic:(BOOL)br details:(NSString *)details
+      input:(BOOL)input connectable:(BOOL)connectable {
+    if (!identity.length) return NO;
     NSString *key=[(br?@"b":@"l") stringByAppendingString:identity];
     NSNumber *existing=self.indexes[key];
-    if (!existing && self.rows.count>=256) return;
     NSUInteger idx=existing?existing.unsignedIntegerValue:self.rows.count;
+    NSString *label=displayName(name);
+    if (existing && genericLabel(label)) label=self.rows[idx][0];
+    // Merge the first advertisement and its scan response in either order.
+    // A name-only update must not lose an input device's place in the list.
+    unsigned old=existing?self.priorities[idx].unsignedIntValue:0;
+    unsigned rank=old|(input?4u:0u)|(connectable?2u:0u)|(genericLabel(label)?0u:1u);
+    if (!existing && idx>=256) {
+        NSNumber *lowest=[self.priorities valueForKeyPath:@"@min.self"];
+        if (rank<=lowest.unsignedIntValue) return NO;
+        idx=[self.priorities indexOfObject:lowest];
+        NSString *discard=[self.indexes allKeysForObject:@(idx)].firstObject;
+        if (!discard) return NO;
+        [self.indexes removeObjectForKey:discard];
+        if ([discard hasPrefix:@"b"]) self.classic--;else self.le--;
+        if (lowest.unsignedIntValue&4) self.inputs--;
+    }
     if (!existing) {
         self.indexes[key]=@(idx);
         if (br) self.classic++; else self.le++;
     }
-    NSString *label=displayName(name);
-    if (existing && ([label isEqual:@"未命名设备"] || [label isEqual:@"蓝牙设备"] ||
-                     [label isEqual:@"Bluetooth Device"])) label=self.rows[idx][0];
-    self.rows[idx]=@[label,br?@"经典蓝牙":@"低功耗",details];
+    if ((rank&4) && !(old&4)) self.inputs++;
+    if (!br && (rank&4)) details=(rank&2)?@"输入设备 · 可连接":@"输入设备";
+    if (br && (old&4) && !input) details=self.rows[idx][2];
+    NSArray *entry=@[label,br?@"系统查询":@"低功耗",details];
+    if (existing && old==rank && [self.rows[idx] isEqual:entry]) return NO;
+    self.rows[idx]=entry;
+    self.priorities[idx]=@(rank);
+    return YES;
+}
+- (NSArray *)orderedRows {
+    NSMutableArray *result=[NSMutableArray arrayWithCapacity:self.rows.count];
+    for (int rank=7;rank>=0;rank--)
+        for (NSUInteger i=0;i<self.rows.count;++i)
+            if (self.priorities[i].intValue==rank) [result addObject:self.rows[i]];
+    return result;
 }
 @end
 
@@ -193,8 +281,9 @@ static NSString *displayName(NSString *input) {
 @property(nonatomic,strong) CBCentralManager *central;
 @property(nonatomic,strong) IOBluetoothDeviceInquiry *inquiry;
 @property(nonatomic,strong) NSMapTable<IOBluetoothDevice *,NSString *> *classicIDs;
-@property(nonatomic,strong) NSTimer *finish,*transition;
+@property(nonatomic,strong) NSTimer *finish,*transition,*leEnd,*redraw;
 @property(nonatomic,strong) Nearby *nearby;
+@property(nonatomic,copy) NSArray<NSArray<NSString *> *> *visibleRows;
 @property(nonatomic) BOOL first,discovering,requestedOn,classicStarted,waiting;
 @property(nonatomic) unsigned classicTries;
 @property(nonatomic) HESClassic beforeInquiry;
@@ -257,7 +346,7 @@ static NSString *displayName(NSString *input) {
     self.central=[[CBCentralManager alloc] initWithDelegate:self queue:nil
         options:@{CBCentralManagerOptionShowPowerAlertKey:@NO}];
 }
-- (NSInteger)numberOfRowsInTableView:(NSTableView *)view {return (NSInteger)self.nearby.rows.count;}
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)view {return (NSInteger)self.visibleRows.count;}
 - (NSView *)tableView:(NSTableView *)view viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     NSTextField *field=[view makeViewWithIdentifier:column.identifier owner:self];
     if (!field) {
@@ -265,19 +354,30 @@ static NSString *displayName(NSString *input) {
         field.identifier=column.identifier;
         field.lineBreakMode=NSLineBreakByTruncatingTail;
     }
-    field.stringValue=self.nearby.rows[(NSUInteger)row][[view.tableColumns indexOfObject:column]];
+    field.stringValue=self.visibleRows[(NSUInteger)row][[view.tableColumns indexOfObject:column]];
     return field;
 }
 - (void)refresh {
+    [self.redraw invalidate];self.redraw=nil;
+    self.visibleRows=[self.nearby orderedRows];
     [self.table reloadData];
-    self.countLabel.stringValue=[NSString stringWithFormat:@"%@    经典蓝牙 %u    低功耗 %u%@",
-        self.discovering?(self.waiting?@"等待系统…":self.inquiry?@"搜索配件…":@"搜索低功耗…"):@"本次搜索",
-        self.nearby.classic,self.nearby.le,self.classicStatus?:@""];
+    self.countLabel.stringValue=[NSString stringWithFormat:@"%@   输入 %u   系统 %u   低功耗 %u%@",
+        self.discovering?(self.leEnd?@"搜索配件…":self.waiting?@"等待系统…":@"系统查询…"):@"本次搜索",
+        self.nearby.inputs,self.nearby.classic,self.nearby.le,self.classicStatus?:@""];
+}
+- (void)queueRefresh {
+    if (self.redraw) return;
+    __weak BluetoothPanel *weakSelf=self;
+    self.redraw=[NSTimer scheduledTimerWithTimeInterval:0.35 repeats:NO block:^(NSTimer *t){
+        if (t==weakSelf.redraw && weakSelf.discovering) [weakSelf refresh];
+    }];
 }
 - (void)stop {
     self.discovering=NO;
     self.waiting=NO;
     [self.finish invalidate];self.finish=nil;
+    if(self.leEnd) hintDiscovery(NO);
+    [self.leEnd invalidate];self.leEnd=nil;
     if (self.central.isScanning) [self.central stopScan];
     if (self.inquiry) {
         self.inquiry.delegate=nil;
@@ -294,8 +394,9 @@ static NSString *displayName(NSString *input) {
     BOOL on=power==1 && state==CBManagerStatePoweredOn;
     self.scan.enabled=on && !self.transition;
     self.pair.enabled=self.scan.enabled;
-    self.power.enabled=power>=0 && powerRequest()!=NULL && !self.transition;
-    self.power.title=power==1?@"关闭蓝牙":@"打开蓝牙";
+    self.power.enabled=power>=0 && powerRequest()!=NULL && !self.transition &&
+        state!=CBManagerStateUnknown && state!=CBManagerStateResetting;
+    self.power.title=power<0?@"蓝牙开关":power==1?@"关闭蓝牙":@"打开蓝牙";
     switch (state) {
         case CBManagerStatePoweredOn:self.stateLabel.stringValue=@"蓝牙已开启";break;
         case CBManagerStatePoweredOff:self.stateLabel.stringValue=@"蓝牙已关闭";break;
@@ -304,9 +405,10 @@ static NSString *displayName(NSString *input) {
         case CBManagerStateResetting:self.stateLabel.stringValue=@"控制器正在重新连接…";break;
         default:self.stateLabel.stringValue=@"正在等待系统蓝牙服务…";break;
     }
-    if (power==0 && state==CBManagerStatePoweredOn)
-        self.stateLabel.stringValue=@"系统开关已关，低功耗仍可用";
-    if (power==1 && state==CBManagerStatePoweredOff)
+    if (power==0 && state!=CBManagerStatePoweredOff)
+        self.stateLabel.stringValue=state==CBManagerStatePoweredOn?
+            @"系统开关已关，低功耗仍可用":@"系统开关已关，服务切换中";
+    if (power==1 && state!=CBManagerStatePoweredOn)
         self.stateLabel.stringValue=@"系统开关已开，等待蓝牙服务";
     if (state==CBManagerStateUnauthorized)
         self.note.stringValue=@"请在“隐私与安全性 → 蓝牙”允许此次访问，再重新打开窗口。";
@@ -315,11 +417,13 @@ static NSString *displayName(NSString *input) {
     int power=effectivePower(controllerPower(),self.central.state);
     BOOL on=power==1 && self.central.state==CBManagerStatePoweredOn;
     if (self.transition) {
-        BOOL changed=power==(int)self.requestedOn &&
-            (!self.requestedOn || self.central.state==CBManagerStatePoweredOn);
+        // The preference and LE readiness can change at different times.
+        // A committed preference remains valid during the service restart.
+        BOOL changed=power==(int)self.requestedOn;
         if (changed || NSProcessInfo.processInfo.systemUptime>=self.changeUntil) {
             [self.transition invalidate];self.transition=nil;
-            self.note.stringValue=changed?@"系统已确认新的开关状态。":@"系统未切换蓝牙开关，当前状态已保留。";
+            if(!changed)self.first=NO;
+            self.note.stringValue=changed?@"系统已确认新的开关状态。":@"系统未确认切换。若提示需要鼠标，请接上可用的 USB 鼠标。";
         }
     }
     if (!on) {self.nearby=nil;self.classicStatus=nil;[self stop];}
@@ -336,17 +440,27 @@ static NSString *displayName(NSString *input) {
     if (!self.discovering || self.transition || self.central.state!=CBManagerStatePoweredOn) {
         [self stop];return;
     }
-    [self.finish invalidate];
-    [self.central scanForPeripheralsWithServices:nil options:@{CBCentralManagerScanOptionAllowDuplicatesKey:@NO}];
-    [self refresh];
+    // Give short HID pairing windows an immediate LE scan. A queued inquiry
+    // can take 48 s to start. Bound duplicate delivery to this one foreground
+    // scan so a late name or HID UUID can supplement the first advertisement.
     __weak BluetoothPanel *weakSelf=self;
-    self.finish=[NSTimer scheduledTimerWithTimeInterval:6 repeats:NO block:^(NSTimer *t){
-        if (t==weakSelf.finish) [weakSelf stop];
+    self.leEnd=[NSTimer scheduledTimerWithTimeInterval:14 repeats:NO block:^(NSTimer *t){
+        BluetoothPanel *p=weakSelf;
+        if (t!=p.leEnd || !p.discovering) return;
+        p.leEnd=nil;
+        hintDiscovery(NO);
+        if (p.central.isScanning) [p.central stopScan];
+        if (p.waiting || p.inquiry) [p refresh];else [p stop];
     }];
+    hintDiscovery(YES);
+    [self.central scanForPeripheralsWithServices:nil options:@{CBCentralManagerScanOptionAllowDuplicatesKey:@YES}];
+    [self refresh];
 }
 - (void)rememberClassic:(IOBluetoothDevice *)device {
     if(!device)return;
-    NSString *detail=device.isPaired?@"已配对":device.deviceClassMajor==4?@"音频或视频配件":@"已发现";
+    NSString *kind=peripheralKind(device.deviceClassMajor,device.deviceClassMinor);
+    NSString *detail=kind?:device.deviceClassMajor==4?@"音频或视频配件":@"已发现";
+    if (device.isPaired) detail=kind?[kind stringByAppendingString:@" · 已配对"]:@"已配对";
     // An object can arrive before its display address or name. Keep a
     // session-local identity so a later name update replaces the same row.
     NSString *key=[self.classicIDs objectForKey:device];
@@ -355,7 +469,7 @@ static NSString *displayName(NSString *input) {
         if(!key.length)key=NSUUID.UUID.UUIDString;
         if(self.classicIDs.count<256)[self.classicIDs setObject:key forKey:device];
     }
-    [self.nearby add:key name:device.name classic:YES details:detail];
+    [self.nearby add:key name:device.name classic:YES details:detail input:kind!=nil connectable:YES];
 }
 - (void)collectClassic {
     for (IOBluetoothDevice *device in [self.inquiry foundDevices]) [self rememberClassic:device];
@@ -367,9 +481,16 @@ static NSString *displayName(NSString *input) {
     self.classicIDs=[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsStrongMemory |
                       NSPointerFunctionsObjectPointerPersonality valueOptions:NSPointerFunctionsStrongMemory];
     self.beforeInquiry=controllerClassic();
-    self.note.stringValue=@"配件需进入配对模式。低功耗广播不一定支持系统配对。";
+    self.note.stringValue=@"请让配件进入配对模式。输入设备优先显示，配对请用系统配对助理。";
     self.scan.title=@"停止搜索";
-    [self searchClassic];
+    self.waiting=YES;
+    [self startPeripheralScan];
+    if (!self.discovering) return;
+    __weak BluetoothPanel *weakSelf=self;
+    self.finish=[NSTimer scheduledTimerWithTimeInterval:5 repeats:NO block:^(NSTimer *t){
+        BluetoothPanel *p=weakSelf;
+        if (t==p.finish && p.waiting && p.discovering) [p searchClassic];
+    }];
 }
 - (void)finishClassic:(IOReturn)error aborted:(BOOL)aborted callback:(BOOL)fromDelegate {
     [self.finish invalidate];self.finish=nil;
@@ -394,7 +515,7 @@ static NSString *displayName(NSString *input) {
         self.classicStatus=[NSString stringWithFormat:@"    查询错误 %08X",(unsigned)error];
     else if (aborted) self.classicStatus=@"    系统中止查询";
     else self.classicStatus=inquirySummary(self.beforeInquiry,after,self.classicStarted,NO);
-    [self startPeripheralScan];
+    if (self.leEnd) [self refresh];else [self stop];
 }
 - (void)armInquiryTimeout:(NSTimeInterval)seconds {
     [self.finish invalidate];
@@ -419,10 +540,12 @@ static NSString *displayName(NSString *input) {
         [self stop];return;
     }
     ++self.classicTries;
-    // Give classic inquiry a complete window before this process adds
-    // its own LE scan. Only bluetoothd controls other clients' activity.
+    // Request OS-managed LE input devices as well as BR/EDR. Some HID
+    // peripherals do not have a CoreBluetooth application-facing row.
+    // Count by API, not by guessed radio. Keep the classic-only fallback.
     self.inquiry=[IOBluetoothDeviceInquiry inquiryWithDelegate:self];
-    self.inquiry.searchType=kIOBluetoothDeviceSearchClassic;
+    self.inquiry.searchType=self.classicTries==1?
+        kIOBluetoothDeviceSearchClassic|kIOBluetoothDeviceSearchLE:kIOBluetoothDeviceSearchClassic;
     self.inquiry.inquiryLength=10;
     // Let IOBluetooth request remote names *after* inquiry. Do not issue
     // a remote name request from a delegate callback or take over the UART.
@@ -433,6 +556,9 @@ static NSString *displayName(NSString *input) {
     if(pending!=self.inquiry || !self.discovering)return;
     if(result!=kIOReturnSuccess) {
         self.inquiry.delegate=nil;self.inquiry=nil;
+        if(self.classicTries==1 && (result==kIOReturnUnsupported || result==kIOReturnBadArgument)){
+            [self searchClassic];return;
+        }
         [self finishClassic:result aborted:NO callback:NO];return;
     }
     // IOBluetooth can defer the start behind other clients. Do not tear
@@ -441,18 +567,18 @@ static NSString *displayName(NSString *input) {
 }
 - (void)centralManager:(CBCentralManager *)central didDiscoverPeripheral:(CBPeripheral *)p
      advertisementData:(NSDictionary *)data RSSI:(NSNumber *)rssi {
-    if (!self.discovering || central!=self.central || !central.isScanning) return;
-    NSString *detail=[data[CBAdvertisementDataIsConnectable] boolValue]?@"可连接":@"广播";
-    if (rssi.integerValue<0 && rssi.integerValue>=-127)
-        detail=[detail stringByAppendingFormat:@"  %@ dBm",rssi];
-    [self.nearby add:p.identifier.UUIDString name:data[CBAdvertisementDataLocalNameKey]?:p.name
-             classic:NO details:detail];
-    [self refresh];
+    if (!self.discovering || !self.leEnd || central!=self.central || !central.isScanning) return;
+    BOOL connectable=[data[CBAdvertisementDataIsConnectable] boolValue];
+    NSString *detail=connectable?@"可连接":@"广播";
+    NSString *name=data[CBAdvertisementDataLocalNameKey];
+    if (genericLabel(displayName(name))) name=p.name;
+    if ([self.nearby add:p.identifier.UUIDString name:name classic:NO details:detail
+                   input:advertisesInput(data) connectable:connectable]) [self queueRefresh];
 }
 - (void)deviceInquiryDeviceFound:(IOBluetoothDeviceInquiry *)sender device:(IOBluetoothDevice *)d {
     if (sender!=self.inquiry || !self.discovering) return;
     [self rememberClassic:d];
-    [self refresh];
+    [self queueRefresh];
 }
 - (void)deviceInquiryDeviceNameUpdated:(IOBluetoothDeviceInquiry *)sender
                                device:(IOBluetoothDevice *)device devicesRemaining:(uint32_t)left {
@@ -476,7 +602,11 @@ static NSString *displayName(NSString *input) {
     if (!self.pair.enabled) return;
     [self stop];
     IOBluetoothPairingController *pair=[IOBluetoothPairingController pairingController];
-    if (pair) [pair runModal];else [self settings:nil];
+    if (pair) {
+        hintDiscovery(YES);
+        [pair runModal];
+        hintDiscovery(NO);
+    }else [self settings:nil];
 }
 - (void)changePower:(id)sender {
     if (!self.power.enabled || !powerRequest() || !onTablet()) return;
@@ -489,7 +619,7 @@ static NSString *displayName(NSString *input) {
             return;
         }
         NSAlert *warning=[NSAlert new];
-        warning.messageText=@"关闭蓝牙？";
+        warning.messageText=@"用平板触屏操作并关闭蓝牙？";
         warning.informativeText=@"已连接的蓝牙键盘、鼠标和耳机会断开。请确认可以用平板触屏继续操作。";
         [warning addButtonWithTitle:@"取消"];
         [warning addButtonWithTitle:@"关闭蓝牙"];

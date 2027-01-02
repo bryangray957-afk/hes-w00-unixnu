@@ -6,8 +6,8 @@
 | --- | ---: | ---: | ---: | ---: |
 | P0 | 10 | 0 | 3 | 13 |
 | P1 | 38 | 0 | 0 | 38 |
-| P2 | 15 | 0 | 0 | 15 |
-| 合计 | 63 | 0 | 3 | 66 |
+| P2 | 13 | 0 | 0 | 13 |
+| 合计 | 61 | 0 | 3 | 64 |
 
 “已改”只描述源码中列出的缺陷，依据是编译、回放、故障注入或真机记录。不能据此认定外设已全部可用。H1yw8V 时有 25 项已改、3 项与证据不符、36 项尚在查。P1-22 已改为逐个 IODMACommand 映射，实机仍需接 OTG 外设验证。没有按报告中三处与平台实现矛盾的建议改动硬件。
 
@@ -91,8 +91,6 @@
 | P2-11 | 已改 | [ArmCpu](patches/deps/armcpu.patch) 使用设备树 GIC 地址，SPI 仅接受 32 至 1019，移除日用测试符号。模拟遍历 1,024 个 ID。 |
 | P2-12 | 已改 | [客端安装](scripts/hes-checked-install.h) 先在私有目录取得对象再验身份和摘要，精简子进程环境。[重启请求](patches/xnu/hes-desktop-fastboot.patch) 由受信工具提交限时单次票据。[USB 文件工具](scripts/hes-usb.c) 检查测试描述符，HSB2 用双向随机数和 HMAC 认证。传输内容仍是明文，主客端需配套。 |
 | P2-13 | 已改 | [日用导出](scripts/hes_sources.py) 使用源码清单和独立归档，[XNU](patches/xnu/PATCHES.md) 从 123 份合并为 24 份，[独立回放](tests/xnu-series.py)所得树一致。合并后另加时限保护、本机信息、早期编号发布和外设记录分流四份补丁。[UEFI](scripts/prepare-uefi.py) 分离板级模块和模板，24 种配置逐文件对照。保留完整开发目录中的历史版本。 |
-| P2-14 | 已改 | [面板 DFPS](display/hd224.py) 按本机设备树校验 60/90/120/165/185/240 Hz 六档原厂 LP DCS 切换命令并生成 [命令表](display/hd224.h)，[运行时控制器](display/HesDfps.h) 在显示工作循环复用静置判据、以连续 TE 周期确认档位，失败自动恢复并退避。[回放](display/test-dfps.cpp)与 [GUNeI2 实机](../reports/) 记录了确认切换与回退。 |
-| P2-15 | 已改 | [服务启动](daily/HesServices.cpp) 不再把灯效供电（PMIC GPIO11）与 ADSP/IPCRTR 启动挂在音频链路成功之后；`HES_IMU` 构建无条件启动 ADSP 探测，音频客户端仍先复核音频图再播放。候选 `M0JBft` 已包含，待实机复验。 |
 
 ## 如何复核
 

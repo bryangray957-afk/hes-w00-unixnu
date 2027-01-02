@@ -14,16 +14,61 @@ struct RoleCore {
     // a return to the Mac-facing SSP device controller.
     static constexpr unsigned hostMask=0x00030500u,ipg=7u<<21;
     static constexpr unsigned guctlSprs=1u<<17,gen1=1u<<10;
-    uint32_t saved[9]{};
-    unsigned g1Mask=0;
+    static constexpr unsigned retryDisable=1u<<16,linkFields=0xff00ffu;
+    uint32_t saved[11]{};
+    unsigned g1Mask=0,g3Mask=0,linkMask=0;
     bool changed=false,hostMode=false,resetHost=false,hostAdmitted=false;
     unsigned failure=0;
-    bool fail(unsigned n){if(!failure)failure=n;return false;}
+    // Read-only register values captured at the first host-mode failure.
+    // Reported by the role worker after the controller is left; never
+    // used for any decision here.
+    uint32_t diagIso=0,diagGctl=0,diagSel=0,diagBranch=0,diagCmd=0,diagSts=0,
+             diagGcc10=0,diagGcc11=0,diagGcc27=0,diagRef=0;
     enum HostFault : unsigned {
         HostStartBusy=0x101,HostStartDirty,HostStartError,
         HostResetCommand=0x111,HostResetReady,HostResetHalted,HostResetOwner,
         HostResetError
     };
+    // resetStep is latched on exit. A failed ownership check must not
+    // itself read a gated window or an xHCI register in peripheral mode.
+    unsigned resetStep=0;
+    bool lostSnapshot=false;
+    bool retiredClean=false;
+    void capture(){
+        diagIso=unsigned(hostMode)|(b.d?2u:0u)|(b.q?4u:0u)|(b.ss?4096u:0u)|
+            (b.phySuspended?8192u:0u)|(b.comboOwned?16384u:0u)|(op?32768u:0u);
+        if(!b.d || !b.q || !link.gcc || !b.ref || b.lane.guard())return;
+        diagIso|=8u;
+        diagGcc10=link.gcc[10];diagGcc11=link.gcc[11];
+        diagGcc27=link.gcc[27];diagBranch=link.gcc[28];
+        diagRef=b.ref[0x4c/4];
+        if(b.refsOn())diagIso|=16u;
+        if((diagGcc10&0x80000001u)==1)diagIso|=32u;
+        if((diagGcc11&0x80000001u)==1)diagIso|=64u;
+        if(b.pipeReady(diagBranch))diagIso|=128u;
+        if((diagIso&255u)!=255u)return;
+        diagSel=b.q[Qmp::select];
+        if((diagSel&0x109u)!=(b.ss?0u:9u))return;
+        diagIso|=256u;
+        if(b.d[72]!=0x33313130u)return;
+        diagIso|=512u;
+        if(b.d[80]!=0x4020400au)return;
+        diagIso|=1024u;
+        diagGctl=b.d[68];
+        if((diagGctl&0x3800u)!=0x1000u)return;
+        diagIso|=2048u;
+        if(!op || !isHost())return;
+        diagCmd=op[0];diagSts=op[1];
+        if(!(diagCmd&3u) && (diagSts&0x801u)==1)diagIso|=65536u;
+    }
+    bool fail(unsigned n){
+        if(!failure){
+            failure=n;
+            if(hostMode && !lostSnapshot)capture();
+        }
+        return false;
+    }
+    bool failOwner(){return fail(HostResetOwner);}
     bool coreReady() const {
         return b.d && b.q && !b.lane.guard() && b.refsOn() &&
             (link.gcc[10]&0x80000001)==1 && (link.gcc[11]&0x80000001)==1 &&
@@ -31,7 +76,7 @@ struct RoleCore {
             (b.q[Qmp::select]&0x109)==(b.ss?0u:9u) &&
             b.d[72]==0x33313130 && b.d[80]==0x4020400a;
     }
-    bool isHost() const {return hostMode && coreReady() && (b.d[68]&0x3000)==0x1000;}
+    bool isHost() const {return hostMode && coreReady() && (b.d[68]&0x3800)==0x1000;}
     bool halted() const {
         if(!hostMode)return coreReady() && (b.d[68]&0x3000)==0x2000 &&
             !(b.d[449]&0xc0000000) && (b.d[451]&(1u<<22)) &&
@@ -114,38 +159,144 @@ struct RoleCore {
         }
         // PRTCAPDIR alone is not ownership. A rejected initial snapshot
         // must not stop or reset a foreign schedule during unwinding.
+        diagIso=diagGctl=diagSel=diagBranch=diagCmd=diagSts=0;
+        diagGcc10=diagGcc11=diagGcc27=diagRef=0;
+        resetStep=blankReads=0;
+        lostSnapshot=false;
+        retiredClean=false;
         hostAdmitted=true;
         return true;
     }
     // A reset can already be in progress after synchronous termination.
     // Wait for that command without modifying USBCMD during HCRST/CNR.
     // The millisecond delays here sleep in the USB role worker.
+    // aj79f8: after HCRST, all clocks and UTMI/PIPE checks passed but
+    // GSNPSID was unreadable (step 3, check 9). Test the wrapper before
+    // every probe. Never touch xHCI or a later core register until the
+    // identity, hardware parameters and direction have all returned.
+    enum ResetView { Accessible, PipeGap, BlankId, Lost };
+    ResetView resetView() const {
+        if(!hostMode || !hostAdmitted || !op || !b.d || !b.q || !link.gcc ||
+           !b.ref || b.lane.guard() || !b.refsOn() ||
+           (link.gcc[10]&0x80000001u)!=1 || (link.gcc[11]&0x80000001u)!=1)
+            return Lost;
+        const unsigned branch=link.gcc[28];
+        if(!b.pipeReady(branch)){
+            if(branch!=~0u && (branch&1u)==unsigned(!b.phySuspended))return PipeGap;
+            return Lost;
+        }
+        if((b.q[Qmp::select]&0x109u)!=(b.ss?0u:9u))return Lost;
+        const unsigned id=b.d[72];
+        // Only the two bus idle values, and only while waiting for an
+        // already issued HCRST. A different responding IP is never ours.
+        if((!id || id==~0u) && resetStep==3)return BlankId;
+        if(id!=0x33313130u || b.d[80]!=0x4020400au ||
+           (b.d[68]&0x3800u)!=0x1000u)return Lost;
+        return Accessible;
+    }
+    unsigned blankReads=0;
+    bool waitReset(Page reg,unsigned mask,unsigned want,unsigned ms,unsigned why){
+        unsigned gaps=0;
+        for(unsigned i=0;i<=ms;i++){
+            b.sync();
+            const auto view=resetView();
+            if(view!=Accessible && !lostSnapshot){
+                capture();
+                lostSnapshot=true;
+            }
+            if(view==Lost)return failOwner();
+            if(view==BlankId){
+                // Keep the CB3 mapping and the original reset deadline.
+                // No command reissue, no power cycle and no busy-wait.
+                ++blankReads;
+                if(i==ms)return failOwner();
+            }else if(view==PipeGap){
+                if(++gaps>20 || i==ms)return failOwner();
+            }else{
+                if(blankReads || gaps){
+                    b.sync();
+                    if(!isHost())return failOwner();
+                }
+                uint32_t v=*reg;
+                if(v==~0u)return fail(why);
+                if((v&mask)==want){
+                    lostSnapshot=false;
+                    return true;
+                }
+            }
+            if(i!=ms)b.waitUs(1000);
+        }
+        return fail(why);
+    }
     bool finishHostReset(){
         b.waitUs(1000);
-        if(!isHost())return fail(HostResetOwner);
-        if(!wait(op,2,0,500))return fail(isHost()?HostResetCommand:HostResetOwner);
-        if(!wait(op+1,0x800u,0,500))return fail(isHost()?HostResetReady:HostResetOwner);
-        if(!wait(op+1,1,1,100) || !halted())return fail(isHost()?HostResetHalted:HostResetOwner);
+        resetStep=3;
+        if(!waitReset(op,2,0,500,HostResetCommand))return false;
+        resetStep=4;
+        if(!waitReset(op+1,0x800u,0,500,HostResetReady))return false;
+        resetStep=5;
+        if(!waitReset(op+1,1,1,100,HostResetHalted))return false;
+        if(!isHost())return failOwner();
+        if(!halted())return fail(HostResetHalted);
         if(op[1]&0x1004u)return fail(HostResetError);
         resetHost=true;
         return true;
     }
-    bool halt(){
+    // AppleUSBXHCI may already have reset the controller in stop(). Only
+    // accept reset-equivalent state after the service, interrupts and every
+    // DMA lease have drained. Otherwise retain the normal HCRST protocol.
+    // Require two full snapshots including the event ring registers; a
+    // halted flag alone is not proof. DWC3 role reset in leave() stays.
+    bool resetState() const {
+        if(!host || !op || !hostAdmitted || !isHost())return false;
+        constexpr unsigned size=0x8000;
+        const unsigned runtime=host[6],intrs=(host[1]>>8)&2047u;
+        if(!intrs || intrs>32 || (runtime&31u) || runtime<0x400u ||
+           runtime>size-32u*(1u+intrs))return false;
+        for(unsigned pass=0;pass<2;pass++){
+            b.sync();
+            if(!isHost() || op[0] || (op[1]&0x1f05u)!=1u ||
+               (op[6]&~1u) || op[7] || op[12] || op[13] || op[14])return false;
+            for(unsigned i=0;i<intrs;i++){
+                const auto p=host+runtime/4+8*(i+1);
+                if((p[0]&3u) || p[2] || p[4] || p[5] || p[6] || p[7])return false;
+            }
+        }
+        return isHost() && !op[0] && (op[1]&0x1f05u)==1u;
+    }
+    bool halt(bool drained=false){
         if(!hostMode)return halted();
         if(!hostAdmitted || !op || !isHost())return fail(9);
         if(resetHost && halted())return true;
+        resetStep=1;
         uint32_t cmd=op[0];
         if(cmd==~0u)return fail(10);
         if(cmd&2)return finishHostReset();
         if(op[1]&0x800u){
-            // CNR alone is not proof of an HCRST by the previous owner.
-            if(!wait(op+1,0x800u,0,500))return fail(isHost()?HostResetReady:HostResetOwner);
+            if(!waitReset(op+1,0x800u,0,500,HostResetReady))return false;
+            if(!isHost())return failOwner();
             cmd=op[0];
-            if(cmd==~0u || !isHost())return fail(HostResetOwner);
+            if(cmd==~0u)return fail(10);
             if(cmd&2)return finishHostReset();
         }
+        if(!cmd && drained && resetState()){
+            resetStep=6;
+            resetHost=retiredClean=true;
+            return true;
+        }
+        resetStep=2;
+        if(!isHost())return failOwner();
+        // A power callback may have started a reset while the last
+        // interrupter snapshot was being read. Never write the old command
+        // over it, nor take over a schedule that has just started running.
+        const unsigned now=op[0];
+        if(now==~0u)return fail(10);
+        if(now&2)return finishHostReset();
+        if((now&1) && !(cmd&1))return fail(HostStartBusy);
+        if((op[1]&0x800u) || now!=cmd)return fail(HostResetReady);
         if(cmd&1){op[0]=cmd&~1u;b.sync();}
         if(!wait(op+1,1,1,100) || !halted())return fail(11);
+        if(!isHost() || (op[0]&3) || (op[1]&0x801u)!=1u)return failOwner();
         // Do not replay stale save/restore or interrupt-enable bits.
         op[0]=2u;b.sync();
         return finishHostReset();
@@ -183,8 +334,15 @@ struct RoleCore {
         saved[6]=d[0x12c/4];saved[7]=b.ss ? b.link[0x24/4] : 0;
         saved[8]=q[Qmp::select];
         const unsigned rev=d[0x1a0/4];
-        // DWC_usb31 1.70a+ EL_23. Do not assume a revision from the SoC.
-        g1Mask=hostMask|((rev>=0x3137302a && rev!=~0u)?ipg:0u);
+        // .117 dwc3_otg_start_host 89ec..8a5c applies the GUCTL1 and
+        // GUCTL3 settings together. Only 1.70a uses the two D010 fields
+        // (8b84..8bf0). Never touch that SS window on a four-lane DP link.
+        const bool el23=rev>=0x3137302a && rev!=~0u;
+        g1Mask=hostMask|(el23?ipg:0u);
+        g3Mask=el23?retryDisable:0u;
+        linkMask=b.ss && rev==0x3137302a?linkFields:0u;
+        saved[9]=g3Mask?d[0x60c/4]:0;
+        saved[10]=linkMask?b.link[4]:0;
         for(unsigned v:saved)if(v==~0u)return fail(4);
         changed=true;
         // Only the DWC3 VBUS indication overrides. Actual source and
@@ -196,6 +354,7 @@ struct RoleCore {
            !resetRole() ||
            !link.set(b,d+128,0x140,0) || !link.set(b,d+176,0x08020000,0) ||
            !link.set(b,d+71,g1Mask,hostMask|((1u<<21)&g1Mask)) ||
+           (g3Mask && !link.set(b,d+0x60c/4,g3Mask,g3Mask)) ||
            !link.set(b,d+0x12c/4,guctlSprs,guctlSprs) ||
            (b.ss && !link.set(b,b.link+0x24/4,gen1,0)))return fail(5);
         link.trained=false;
@@ -208,6 +367,8 @@ struct RoleCore {
         if(cap==~0u || length<32 || (length&3) || (cap>>16)<0x100)return fail(7);
         op=host+length/4;
         if(!initialHost())return false;
+        if(linkMask && (!link.set(b,b.link+4,0xff0000u,0x60000u) ||
+                        !link.set(b,b.link+4,0xffu,5u)))return fail(5);
         // Confirm this is the expected 64-bit HES controller. The IOMapper
         // supplies a separate sub-2 GiB IOVA aperture, never a host PA.
         if(!(host[4]&1) || host[4]==~0u || !(host[1]>>24) || host[1]==~0u ||
@@ -223,6 +384,8 @@ struct RoleCore {
         if(!link.set(b,d+68,0x3001,saved[0]&0x3001))return fail(14);
         hostMode=false;hostAdmitted=false;
         if(!link.set(b,d+71,g1Mask,saved[1]&g1Mask) ||
+           (g3Mask && !link.set(b,d+0x60c/4,g3Mask,saved[9]&g3Mask)) ||
+           (linkMask && !link.set(b,b.link+4,linkMask,saved[10]&linkMask)) ||
            !link.set(b,d+0x12c/4,guctlSprs,saved[6]&guctlSprs) ||
            (b.ss && !link.set(b,b.link+0x24/4,gen1,saved[7]&gen1)) ||
            !link.set(b,d+128,0x140,saved[2]&0x140) ||

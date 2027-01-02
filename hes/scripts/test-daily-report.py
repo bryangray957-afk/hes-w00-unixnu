@@ -342,6 +342,15 @@ resume_text='\n'.join(resume.report())
 for text in ('bytes_changed=243 NVM_sent=1','state=online attempts=3','TE_confirmed=60Hz',
              'decoded=3 returned=2','stage=4/-33','pauses=1','candidates=2 probing=2'):
     assert text in resume_text,text
+hid=parse([marker(7,'DAILY BTHID 2 7 3 11 17 1 2 64 40 0'),
+           marker(7,'DAILY BTHID 99 7 9 11 17 1 2 64 40 0'),
+           marker(7,'DAILY BTHID 99 7 3 11 17 1 2 32 40 0'),
+           marker(7,'DAILY BTHID 99 7 3 11 17 1 0 64 40 0'),
+           marker(7,'DAILY BTHID 99 7 3 11 17 1 2 64 40 4')])['7']
+assert any('HID reports=2/7' in s and 'scan=active-1M window/interval=40/64' in s for s in hid.report())
+focus=parse([marker(7,'DAILY BTFOCUS 5 4 3 1 2 8'),marker(7,'DAILY BTFOCUS 5 6 3 1 2 8'),
+             marker(7,'DAILY BTFOCUS 6 4 5 1 2 8'),marker(7,'DAILY BTFOCUS 7 4 3 -1 2 8')])['7']
+assert any('hints=5 matched=4 accepted=3 ACL_link_events_BR_LE=1/2 directed_reports=8' in s for s in focus.report())
 classic=parse([marker(7,'DAILY BTCLASSIC 30 24 6 0 1 8 3 15 1 0 0 0 1'),
                marker(7,'DAILY BTCLASSIC 99 24 6 0 1 8 3 16 1 0 0 0 1'),
                marker(7,'DAILY BTCLASSIC 99 24 6 0 1 8 3 10 5 0 0 0 1')])['7']

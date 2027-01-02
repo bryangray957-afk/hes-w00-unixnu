@@ -19,6 +19,13 @@ with tempfile.TemporaryDirectory() as name:
         src[src.index('extern "C" int hes_bt_private_ack('):])
     subprocess.run([sys.executable,'-B','hes/tests/bt-bridge.py',work],check=True)
     exe=work/'bt-health'
+    services=Path('hes/daily/HesServices.cpp').read_text()
+    start=services.index('void btSnapshot(unsigned sec){')
+    (work/'bt-snapshot.inc').write_text(services[start:services.index('// Re-emit snapshots',start)])
+    subprocess.run(['xcrun','clang++','-std=c++17','-O1','-Wall','-Wextra','-Werror',
+        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(work),
+        'hes/tests/bt-snapshot.cpp','-o',exe],check=True)
+    subprocess.run([exe],check=True)
     subprocess.run(['xcrun','clang++','-std=c++17','-O1','-Wall','-Wextra','-Werror',
         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-Ihes/daily',
         'hes/tests/bt-recovery.cpp','-o',exe],check=True)

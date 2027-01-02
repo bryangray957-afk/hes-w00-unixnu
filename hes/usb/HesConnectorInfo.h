@@ -15,7 +15,14 @@ typedef struct {
     uint32_t flags,displayStep;
 } HesConnectorInfo;
 #define HES_CONNECTOR_PROPERTY "HESConnectorInfo"
+// Independent of the v3 live view. One terminal snapshot is immutable
+// across cable changes. No register addresses or accessory identity.
+typedef struct {
+    uint32_t result,cause,start,display,reset,checks,previous,next;
+} HesUsbStop;
+#define HES_USB_STOP_PROPERTY "HESUSBStop"
 #ifdef __cplusplus
+static_assert(sizeof(HesUsbStop)==32,"HES stop ABI");
 static_assert(sizeof(HesConnectorInfo)==68,"HES connector ABI");
 namespace hesusb {
 // A first enumeration can finish before UCSI has identified the cable.

@@ -942,7 +942,7 @@ daily2 drivers/usb/dwc3/ep0.c 第 1131–1136 行明确允许 EP0 OUT 资源号 
 
 private/hes-d243/hes-w00-d243-debug-v4.img，40902656 字节，SHA-256 887b2b55a9d7eb209a7ff0496fe3f9496fcf6e8c1494e594616ee04c9d5ea7ce。E5 回退件 private/d243-work/E5-7b01fbc7.img。
 
-配置后最多再轮询 80000 次，空闲每次 50 微秒。Mac 在重启前启动 python3 -B hes/scripts/watch190.py --serial AKDPBB6B17000023 --e6 --seconds 110，限定同端口 1209:0001、接口 0 FF/00/00。临时编译 IOKit 只读程序，间隔 100 ms 读取五份 96 字节快照，检查 HES243 前缀、E6000243 标记、CRC32、序号和轮询计数。包括启动帧状态、交接阶段、驱动加载位、CB3、DSTS、传输命令、设备地址与配置。没有开放任意内存读取或系统控制。这是限时状态快照，不含完整控制台日志。B 左为已完成回传次数，E60651 表示至少完成一次，E60650 仅配置成功。镜像校验和五次模拟控制传输通过，实际 Mac 读取待测。
+配置后最多再轮询 80000 次，空闲每次 50 微秒。Mac 在重启前启动 python3 -B hes/scripts/watch190.py --serial ${ANDROID_SERIAL} --e6 --seconds 110，限定同端口 1209:0001、接口 0 FF/00/00。临时编译 IOKit 只读程序，间隔 100 ms 读取五份 96 字节快照，检查 HES243 前缀、E6000243 标记、CRC32、序号和轮询计数。包括启动帧状态、交接阶段、驱动加载位、CB3、DSTS、传输命令、设备地址与配置。没有开放任意内存读取或系统控制。这是限时状态快照，不含完整控制台日志。B 左为已完成回传次数，E60651 表示至少完成一次，E60650 仅配置成功。镜像校验和五次模拟控制传输通过，实际 Mac 读取待测。
 
 ### E6 实机连续回传成功
 
@@ -952,7 +952,7 @@ private/hes-d243/hes-w00-d243-debug-v4.img，40902656 字节，SHA-256 887b2b55a
 
 已核实 D8 候选 private/ufs-active.leGfqd/D8.img 的 SHA-256 为 c3d72a6472f4301500c6a82f91373cc6d1651399573b0fd26d1451779d28330b。尚未刷入。D8 的 hes/display/batch.inc 第 79–92 行要求槽 3 为 0x40/0x20003、USB 匹配数为零且仅有两个有效流。E6 运行时使用 0x80000040/3，会触发读盘保护，hesReadPages 将错误锁存到 storageFail。因此本轮保持 D8 原有路由，禁止直接并行启动 E6。如需回传，应在读盘前完成 USB 撤销，或设计双方共同持有的映射并在整个读盘期间核对。D8 的 P 为含预读的累计页数与最近 LBA，E 为 PID 1 调用数、fcntl 子命令和空闲秒数。达到 1900 次后面板停止更新，不代表桌面已启动。
 
-D8 实机已刷入 c3d72a64，目标 AKDPBB6B17000023 当前槽 a。fetch super 不支持，boot_a 发送、写入、重启均 OKAY。Mac 第 0.66 秒观察到端口断开。未启用 E6，需以实拍判断 launchd、登录界面和桌面状态。
+D8 实机已刷入 c3d72a64，目标 ${ANDROID_SERIAL} 当前槽 a。fetch super 不支持，boot_a 发送、写入、重启均 OKAY。Mac 第 0.66 秒观察到端口断开。未启用 E6，需以实拍判断 launchd、登录界面和桌面状态。
 
 D8 首张照片 B=1/1、C=6/0，P=000043FD/03A671BE，E=00000036/00610000。根卷与缓存检查通过，第 54 次系统调用正在处理 F_ADDFILESIGS_RETURN，空闲 0 秒。180 秒端口观察未回 Fastboot。尚无桌面证据。
 
@@ -982,7 +982,7 @@ DC 在首条 panic 后追加第一次子进程 abort_with_payload 或 SIGABRT �
 
 参考 sqlsec/Snapdragon-Hackintosh b7eb8dd 的 0018、0019 补丁诊断思路。HES 保留签名校验和 UFS 只读限制，使用 256 条、每条 96 字节的内存队列。早期 PID 小于 128 的 exec、退出、挂载和 spawn，以及 mount/apfs 失败路径、部分中止调用栈、异常信号退出。队列竞争或覆盖会增加 dropped。DD 每条四段，DE 回报挂载与丢失计数，DA 回报进度，DB 优先回传 panic。非完整控制台日志。USB 实机高频读取稳定性待测。
 
-private/ufs-active.qVz1W0/hes-d121/hes-w00-d121-debug-v4.img SHA256 b9b0dd8d06ab99df31d9a8fbe5f14ed384e1f0e399f29c3b25b04f2e7673a9c5，已校验，未刷入。先在 Fastboot 核对序列号和槽位，启动 bash hes/scripts/record-boot.sh AKDPBB6B17000023 1800。仅记录原端口，无刷写或重启。输出 private/boot-log.*/raw.jsonl、live.txt、events.txt、error.log。可随时 python3 -B hes/scripts/boot-events.py < raw.jsonl 恢复摘要。USB 断开期间无数据。离线测试 python3 -B hes/scripts/test-boot-events.py。
+private/ufs-active.qVz1W0/hes-d121/hes-w00-d121-debug-v4.img SHA256 b9b0dd8d06ab99df31d9a8fbe5f14ed384e1f0e399f29c3b25b04f2e7673a9c5，已校验，未刷入。先在 Fastboot 核对序列号和槽位，启动 bash hes/scripts/record-boot.sh ${ANDROID_SERIAL} 1800。仅记录原端口，无刷写或重启。输出 private/boot-log.*/raw.jsonl、live.txt、events.txt、error.log。可随时 python3 -B hes/scripts/boot-events.py < raw.jsonl 恢复摘要。USB 断开期间无数据。离线测试 python3 -B hes/scripts/test-boot-events.py。
 
 ### DE、DF
 

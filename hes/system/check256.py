@@ -3,6 +3,7 @@
 Run with Android booted. Output is an observation, never a write authorization.
 Do not save raw decrypted filesystem blocks or device-mapper encryption keys.
 """
+import os
 import json
 import re
 import subprocess
@@ -12,7 +13,7 @@ from zlib import crc32
 
 import plan256 as plan
 
-ADB = ['adb', '-s', 'AKDPBB6B17000023', 'exec-out']
+ADB = ['adb', '-s', os.environ['ANDROID_SERIAL'], 'exec-out']
 B = plan.B
 MAGIC = 0xf2f52010
 

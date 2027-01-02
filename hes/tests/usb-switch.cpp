@@ -8,22 +8,51 @@
 using namespace hesusb;
 extern "C" const uint8_t hes_usb_repeater_host[10];
 struct Serial {
-    uint8_t r[256]{};
-    unsigned count=0,failure=0,writes=0;
-    bool reached=false;
-    Serial(){r[0]=2;r[3]=0x61;r[4]=0xd7;r[0x15]=0x53;}
+    uint8_t page=2,r[0x500]{};
+    unsigned count=0,failure=0,writes=0,delays=0;
+    bool reached=false,waking=false,trace=false;
+    Serial(){
+        r[0x403]=0xe0;r[0x404]=0xd7;r[0x415]=0x53;r[0x419]=0x15;
+        r[2]=r[0x2c]=0x22;r[0x1f]=r[0x22]=0x80;
+    }
+    void pause(unsigned us){
+        assert(us==10000);
+        if(trace)printf("sleep %u\n",us);
+        ++delays;waking=false;
+    }
+    static unsigned mask(unsigned reg){
+        switch(reg){
+            case 0x002:case 0x02c:return 0x20;
+            case 0x01f:case 0x022:return 1;
+            case 0x419:return 0x10;
+            case 0x403:return 0x18;
+            case 0x415:return 0x80;
+            default:return 0;
+        }
+    }
     bool get(uint8_t off,uint8_t &v){
-        assert(!off || (r[0]==4 && (off==3 || off==4 || off==0x15)));
+        assert(!waking);
+        unsigned reg=page*256+off;
+        assert(!off || mask(reg) || reg==0x404);
         if(++count==failure)return false;
-        v=r[off];return true;
+        v=off?r[reg]:page;return true;
     }
     bool put(uint8_t off,uint8_t v){
-        assert(!off || (r[0]==4 && (off==3 || off==0x15)));
-        if(!off)assert(v<=4);
-        else assert(!((v^r[off])&~(off==3?0x18:0x80)));
+        assert(!waking);
         ++writes;
         bool success=++count!=failure;
-        if(reached || success)r[off]=v;
+        if(!off){
+            assert(v<=4);
+            if(reached || success)page=v;
+        }else{
+            unsigned reg=page*256+off,bits=mask(reg);
+            assert(bits && !((v^r[reg])&~bits));
+            if(trace)printf("set %u %u %u\n",reg,bits,v&bits);
+            if(reached || success){
+                r[reg]=v;
+                if(reg==0x419 && !(v&0x10))waking=true;
+            }
+        }
         return success;
     }
 };
@@ -49,25 +78,45 @@ struct Eusb {
         return ok;
     }
 };
-int main(){
+int main(int argc,char **argv){
+    if(argc==2 && !strcmp(argv[1],"--stock")){
+        for(bool asleep:{false,true}){
+            Serial bus;WcdSwitch w;bus.trace=true;
+            if(!asleep)bus.r[0x419]&=~0x10;
+            assert(w.apply(bus,true) && bus.delays==asleep);
+        }
+        return 0;
+    }
+    assert(argc==1);
     const auto &profile=hes_usb_repeater_host;
     unsigned n=0,m=0;
     for(unsigned page=0;page<=4;page++){
-        WcdSwitch w;Serial bus;bus.r[0]=page;
+        WcdSwitch w;Serial bus;bus.page=page;
         const auto before=bus;
-        assert(w.apply(bus,true) && w.modified==3 && !w.pageDirty);
-        assert(bus.r[0]==page && bus.r[3]==0x79 && bus.r[0x15]==0xd3);
+        assert(w.apply(bus,true) && w.count==7 && !w.restorePage && bus.delays==1);
+        assert(bus.page==page && bus.r[0x403]==0xf8 && bus.r[0x415]==0xd3);
         assert(!w.apply(bus,true) && w.apply(bus,false));
-        assert(!w.pending() && !memcmp(before.r,bus.r,sizeof bus.r));
+        assert(!w.pending() && before.page==bus.page && !memcmp(before.r,bus.r,sizeof bus.r));
         if(!page)n=bus.count;
     }
-    {WcdSwitch w;Serial bus;bus.r[4]=0x28;
-     assert(!w.apply(bus,true) && !w.pending() && w.otherMux && bus.r[0]==2 && bus.writes==2);}
-    {WcdSwitch w;Serial bus;bus.r[0]=8;assert(!w.apply(bus,true) && !bus.writes);}
-    {WcdSwitch w;Serial bus;bus.r[0]=4;bus.r[3]|=0x18;bus.r[0x15]|=0x80;
-     assert(w.apply(bus,true) && w.apply(bus,false) && !bus.writes);}
-    {WcdSwitch w;Serial bus;assert(w.apply(bus,true));bus.r[3]^=0x20;bus.r[0x15]^=0x10;
-     assert(w.apply(bus,false) && bus.r[3]==0x41 && bus.r[0x15]==0x43);}
+    for(unsigned i=0;i<6;i++){
+        WcdSwitch w;Serial bus;
+        if(!i)bus.r[0x404]=0x28; // charger
+        else if(i<4)bus.r[0x403]|=1u<<(i-1); // audio
+        else if(i==4)bus.r[0x403]&=~0x80; // disabled
+        else bus.r[0x415]=0x7f;
+        const auto before=bus;
+        assert(!w.apply(bus,true) && !w.pending() && w.otherMux==(i!=5));
+        assert(bus.page==2 && bus.writes==2 && !memcmp(before.r,bus.r,sizeof bus.r));
+    }
+    {WcdSwitch w;Serial bus;bus.page=8;assert(!w.apply(bus,true) && !bus.writes);}
+    {WcdSwitch w;Serial bus;bus.page=4;bus.r[0x403]|=0x18;bus.r[0x415]|=0x80;
+     bus.r[0x419]&=~0x10;bus.r[2]=bus.r[0x2c]=0;bus.r[0x1f]=bus.r[0x22]=1;
+     const auto before=bus;
+     assert(w.apply(bus,true) && !w.pending() && w.apply(bus,false) && !bus.delays);
+     assert(bus.page==4 && !memcmp(before.r,bus.r,sizeof bus.r));}
+    {WcdSwitch w;Serial bus;assert(w.apply(bus,true));bus.r[0x403]^=0x20;bus.r[0x415]^=0x10;
+     assert(w.apply(bus,false) && bus.r[0x403]==0xc0 && bus.r[0x415]==0x43);}
     {Repeater rep;Eusb bus;const auto before=bus;
      assert(rep.enter(bus,profile) && !memcmp(bus.r+0x50,profile,10));
      assert((bus.r[0xe8]&bus.r[0xed]&64) && !rep.enter(bus,profile));
@@ -79,7 +128,7 @@ int main(){
         for(unsigned i=1;i<=n;i++){
             WcdSwitch w;Serial bus;const auto before=bus;bus.failure=i;bus.reached=reached;
             bool up=w.apply(bus,true),down=w.apply(bus,false);assert(!up || !down);
-            assert(w.apply(bus,false) && !w.pending() && !memcmp(before.r,bus.r,sizeof bus.r));
+            assert(w.apply(bus,false) && !w.pending() && before.page==bus.page && !memcmp(before.r,bus.r,sizeof bus.r));
         }
         for(unsigned i=1;i<=m;i++){
             Repeater rep;Eusb bus;const auto before=bus;bus.failure=i;bus.reached=reached;

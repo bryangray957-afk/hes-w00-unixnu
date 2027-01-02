@@ -206,10 +206,11 @@ def verify_tools(folder,hashes):
             assert all(k in raw for k in (b'NSBluetoothAlwaysUsageDescription',b'org.unixnu.hes-bluetooth',
                 b'IOBluetoothPreferenceSetControllerPowerState',b'IOBluetoothPreferenceGetControllerPowerState',
                 b'IOBluetoothDeviceInquiry',b'deviceInquiryDeviceNameUpdated:device:devicesRemaining:',
-                b'CBCentralManager',b'IOBluetoothPairingController',b'HONOR WIN Pad Touch'))
+                b'CBCentralManager',b'IOBluetoothPairingController',b'HONOR WIN Pad Touch',b'HESBluetoothDiscovery'))
             assert b'/dev/cu.BLTH' not in raw and b'/dev/tty.BLTH' not in raw
             assert io=={'_IOObjectRelease','_IORegistryEntryCreateCFProperty','_IOServiceGetMatchingService',
-                        '_IOServiceGetMatchingServices','_IOIteratorNext','_IOServiceMatching','_kIOMainPortDefault'},io
+                        '_IOServiceGetMatchingServices','_IOIteratorNext','_IOServiceMatching','_kIOMainPortDefault',
+                        '_IORegistryEntrySetCFProperty'},io
         else:
             assert b'HesHapticHID\0' in raw
             assert io=={'_IOHIDDeviceClose','_IOHIDDeviceCreate','_IOHIDDeviceOpen','_IOHIDDeviceSetReport',

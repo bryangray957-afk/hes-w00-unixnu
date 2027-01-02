@@ -12,7 +12,7 @@ def check_audit(root):
     """Keep each numbered finding and its board-local evidence in the export."""
     report = (root / 'AUDIT-61b17e2.md').read_text()
     rows = re.findall(r'^\| (P\d+-\d+) \| ([^|]+?) \| (.+?) \|$', report, re.M)
-    expected = [f'P{level}-{n}' for level, count in enumerate((13, 38, 15))
+    expected = [f'P{level}-{n}' for level, count in enumerate((13, 38, 13))
                 for n in range(1, count + 1)]
     assert [key for key, _, _ in rows] == expected
     counts = collections.Counter(status for _, status, _ in rows)

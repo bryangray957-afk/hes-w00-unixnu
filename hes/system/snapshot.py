@@ -3,11 +3,11 @@ import os,subprocess as sp,struct,zlib,hashlib,tempfile,json
 from pathlib import Path
 os.umask(0o077)
 root=Path(__file__).resolve().parents[2]
-old=Path.home()/'Downloads/hnubl 2/ublbackup_20261210_221538'
+old=Path(os.environ['HES_GPT_BACKUP'])
 out=Path(tempfile.mkdtemp(prefix='android-',dir=root/'private/d105-work'))
 print(out,flush=True)
 def read(cmd):
- return sp.check_output(['adb','-s','AKDPBB6B17000023','exec-out',cmd],timeout=90)
+ return sp.check_output(['adb','-s',os.environ['ANDROID_SERIAL'],'exec-out',cmd],timeout=90)
 def info(cmd):return read(cmd).decode().strip()
 assert info('getprop ro.product.model')=='HES-W00'
 def u(data,i,n=4):return int.from_bytes(data[i:i+n],'little')
@@ -59,7 +59,7 @@ for name in ['abl_a','abl_b','init_boot_a','init_boot_b','efisp','boot_a','boot_
  size=int(info('blockdev --getsize64 '+path))
  assert 0<size<=128*1024**2
  f=out/(name+'.img')
- with f.open('xb') as fd:sp.run(['adb','-s','AKDPBB6B17000023','exec-out','cat '+path],stdout=fd,check=True,timeout=100)
+ with f.open('xb') as fd:sp.run(['adb','-s',os.environ['ANDROID_SERIAL'],'exec-out','cat '+path],stdout=fd,check=True,timeout=100)
  assert f.stat().st_size==size and hashlib.sha256(f.read_bytes()).hexdigest()==info('sha256sum '+path).split()[0]
  print(name,'OK',flush=True)
 (out/'SHA256SUMS').write_text(''.join(hashlib.sha256(f.read_bytes()).hexdigest()+'  '+f.name+'\n' for f in sorted(out.iterdir())))

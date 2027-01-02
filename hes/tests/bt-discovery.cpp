@@ -85,7 +85,56 @@ static void begin(uint8_t own,bool ex=false,bool supplied=false){
     assert(rx(params)==params && observedBt.address.own==own);
     wire.clear();
 }
+static void foreground(){
+    const Bytes active={1,11,32,7,1,224,1,48,0,1,0};
+    Bytes fast=active;fast[5]=96;fast[6]=0;
+    const Bytes ok={4,14,4,1,11,32,0};
+    for(chunk=1;chunk<=24;++chunk){
+        begin(1,false,true);
+        assert(!observedBt.requests());
+        tx(active);assert(wire==active && rx(ok)==ok);
+        hes_bt_foreground(true);
+        // A scan request cannot retime an ACL payload or another preset.
+        Bytes acl={2,1,0,11,0};
+        acl.insert(acl.end(),active.begin(),active.end());
+        wire.clear();tx(acl);assert(wire==acl);
+        for(unsigned i:{4u,5u,6u,7u,8u,10u}){
+            Bytes other=active;other[i]^=1;
+            wire.clear();tx(other);assert(wire==other && rx(ok)==ok);
+        }
+        wire.clear();tx(active);assert(wire==fast);
+        assert(observedBt.requests()==1 && observedBt.focused==1 && !observedBt.focusAccepted);
+        assert(rx(ok)==ok && observedBt.focusAccepted==1);
+        assert(observedBt.scan.kind==2 && observedBt.scan.interval==96 && observedBt.scan.window==48);
+        wire.clear();tx(active);assert(wire==active && rx(ok)==ok && observedBt.scan.interval==480);
+        for(unsigned why=0;why<4;++why){
+            hes_bt_foreground(true);
+            if(why==0)hes_bt_foreground(false);
+            if(why==1)uptime+=14000;
+            if(why==2)observedBt.close();
+            if(why==3)observedBt.controllerDown();
+            wire.clear();tx(active);assert(wire==active && rx(ok)==ok);
+        }
+        hes_bt_foreground(true);
+        Bytes bad=ok;bad.back()=18;
+        wire.clear();tx(active);assert(wire==fast && rx(bad)==bad);
+        assert(observedBt.focused==2 && observedBt.focusAccepted==1 && observedBt.scan.interval==480);
+        Bytes br(14),le(22),enhanced(34),v2(37);
+        br[0]=4;br[1]=3;br[2]=11;br[12]=1;
+        for(Bytes *p:{&le,&enhanced,&v2}){
+            (*p)[0]=4;(*p)[1]=62;(*p)[2]=uint8_t(p->size()-3);
+            (*p)[3]=p==&le?1:p==&enhanced?10:41;
+            (*p)[4]=1;assert(rx(*p)==*p);
+            (*p)[4]=0;assert(rx(*p)==*p);
+        }
+        assert(rx(br)==br && observedBt.brLinks==1 && observedBt.leLinks==3);
+        Bytes directed={4,62,12,2,1,1,0,42,42,42,42,42,42,0,199};
+        assert(rx(directed)==directed && observedBt.directed==1);
+    }
+    puts("Hamilton foreground timing, expiry, rejection, session shutdown and real ACL event shapes OK");
+}
 int main(){
+    foreground();
     const Bytes legacy={1,12,32,2,1,1},ext={1,66,32,6,1,0,0,0,0,0};
     for(chunk=1;chunk<=24;chunk++)for(bool ex:{false,true}){
         const Bytes &cmd=ex?ext:legacy;

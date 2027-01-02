@@ -316,7 +316,7 @@ done
 
 [启动记录](../private/boot-log.rZXkL3)显示 37.39 秒出现系统 USB，150 秒采集结束时仍返回数据，最后一条为 THP EDGE LATCH，MOUNT dropped=12071。照片显示 N=2、P=1、U=77、R=0，拍摄时是否有手指接触未知。用户反馈曾可操作，滑动断续，随后卡住。[后续观察](../private/boot-log.AseBbT)看到端口断开和 Fastboot 重新枚举。用户确认卡住后手动返回 Fastboot，本轮无自动重启证据，卡住原因未明。
 
-下次从 Fastboot 开始采集 1800 秒。已进入桌面且 USB 端口未变时，可执行 `bash hes/scripts/record-boot.sh AKDPBB6B17000023 1800 private/boot-log.rZXkL3/raw.jsonl`。第三个参数只恢复端口，不能校验桌面设备序列号或找回已丢弃的记录。检查新目录 live.txt 与 raw.jsonl 中的实例号和 tick 是否推进。
+下次从 Fastboot 开始采集 1800 秒。已进入桌面且 USB 端口未变时，可执行 `bash hes/scripts/record-boot.sh ${ANDROID_SERIAL} 1800 private/boot-log.rZXkL3/raw.jsonl`。第三个参数只恢复端口，不能校验桌面设备序列号或找回已丢弃的记录。检查新目录 live.txt 与 raw.jsonl 中的实例号和 tick 是否推进。
 
 GT81u3 实验版仅在上一帧为单指、同一强信号位置仍有至少 75% 阈值且相邻同极性信号存在时保留一帧位置。连续弱帧或空白立即释放。两类矩阵、正负信号模拟均通过。没有卡住时的矩阵，尚不能确认实机原因。
 

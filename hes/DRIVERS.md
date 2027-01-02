@@ -1,20 +1,62 @@
 # HES-W00 显示、电源和日用外设
 
+**2027-01-02 更新**　实机已确认最高 240 Hz 刷新率、蓝牙键盘连接与输入、Iris 视频硬解可用。下文按构建保留历史测试结果。
+
+## krTnEO 实机记录 · 2027-01-02
+
+首次启动（本地记录）和同一启动的续采（本地记录）中，Mac 初次识别 5 Gb/s。用户确认自己的蓝牙键盘可连接、可输入。控制器记录 `BTFOCUS 1 1 1 0 1 0`，前台扫描参数匹配、接受各一次，LE 成功连接一次。经典查询有 3 条结果。续采最后一组 HCI 应答为 504/504。上述计数不包含配件身份或输入内容。用户仍看到需要 USB 输入设备的提示，开关和重启后重连需要分开验证。
+
+首次启动后约 4 分钟，换帧确认停在 3979，客户端提交停在 5366。触摸和屏幕同步计数继续增加，WindowServer 没有退出，已进入的提交和等待均已返回。熄屏再亮后仍未恢复。随后记录到新图形客户端打开失败，不能从后续错误推断首次停帧的原因。Mac 到此时一直在线，这一段没有切换到 OTG。
+
+经用户确认，电脑进入 Fastboot，核实当前 A 槽可启动、剩余 6 次，仅重启同一版本。第二次启动（本地记录）已重新连接 5 Gb/s，Dock 和 Finder 启动并恢复换帧。
+
+## aj79f8 实机记录 · 2027-01-02
+
+Mac 首连 5 Gb/s。主机服务启动后，鼠标没有实际输入。拔线时报 `E60A0114`。用户读到「连接状态改变 / 芯片标识，主机 7，外屏 0，复位 3，4 → 4」。本次没有外屏出图证据，之前声称出图的反馈已经由用户更正。
+
+蓝牙控制器应答 140/140，原厂射频表 243 字节差异已下发。末次 `BTSCAN` 记录中，经典查询 4 次、LE 扫描 33 次，37 次都获接受。经典结果 0 条，LE 广播 179 条。较早一条 `BTHID` 记录有 32 条扫描响应、17 条含名称的广播，没有 HID 服务或外观标志。两个入口均未确认出现用户的键盘。系统提示需要 USB 输入设备，尚无关闭成功的证据。
+
+### 后续改动与验证边界
+
+- [桌面工具](daily/HesBluetoothPanel.m)先通过 CoreBluetooth 搜索，5 秒后请求 IOBluetooth 同时查找经典和低功耗设备。系统查询不支持组合时退回经典查询。两份列表可能包含同一个设备，按接口标注。蓝牙开关只读回系统偏好和服务状态，用户确认后由系统执行切换。保留内置触屏和 macOS 原有输入保护。
+- [前台扫描](daily/HesBtHealth.h)仅在桌面主动搜索或打开配对助理后 14 秒内匹配一次系统主动扫描参数。间隔从 480 调整为 96 个 0.625 ms 单位，窗口保持 48。被动、定向过滤和其他预设不调整。不会额外发送扫描命令，已提交的参数由系统下次配置更新。新增 `BTFOCUS` 分列请求、匹配、接受、经典 ACL 连接、LE 连接及定向广播计数。连接事件不能证明配对或实际键入。无设备地址、名称或键值。
+- [主机与 DP](usb/README.md#aj79f8-之后的主机唤醒和退出)保留真实平台电源管理和隔离映射。实机验收须分别记录键盘输入、开关、USB 鼠标移动点击、拔插后 Mac 再次配置、外屏稳定出图和外屏回接。
+
+## 蓝牙输入设备和 USB 角色切换 · 2027-01-02
+
+以下为 URDGes 到 aj79f8 的源码和离线验证。配件是否可见、外屏是否持续出图、OTG 能否实际输入，分别以用户确认和对应实机记录为准。
+
+- [桌面蓝牙窗口](daily/HesBluetoothPanel.m)打开后立即发起 14 秒前台 LE 搜索。两秒后发起经典查询，系统延迟经典查询不会占去 LE 配对窗口。两路单独收尾。停止、权限失效和关机操作都会取消定时器。一个搜索会话内按各自的标识合并后到的名称、HID 服务和可连接状态，输入设备排在普通广播前。窗口只展示本机系统 API 返回的条目，配对由用户在系统配对助理中完成。
+- [H4 观察器](daily/HesBtHealth.h)参照 Baldur 的完整事件处理及 Sheng 的扫描参数布局。保留系统原来的命令、地址和过滤策略。新增 `BTHID` 依次统计经典外设报告、LE 输入报告、其中含 HID 外观的报告、扫描应答、带名称的 LE 报告、格式异常的广播数据，最后四项为控制器已接受的扫描方式、间隔、窗口和过滤策略。方式 0 未知，1 至 4 依次为 1M 被动、1M 主动、Coded 被动、Coded 主动。间隔和窗口均以 0.625 ms 为单位。报告可以重复，绝不等同于设备数。日志没有名称、地址或广播内容。
+- [测试](tests/bt-panel.m)覆盖两路查询完成顺序、晚到名称、取消、授权变化及 256 行满载。[生成的 H4 测试](tests/bt-health.cpp)覆盖 260 种分段长度、经典和 LE 输入报告、扫描响应、残缺报文和参数拒绝。原厂 `.117` 的 AIDL 服务会装载高通的 1.0 实现库，[射频回放](tests/bt-rf.py)逐字节对照了该库的 252 个覆盖位置，共有 243 个字节变化。
+- [USB 和外屏](usb/README.md#urdges-之后的角色切换)按本机 UCSI 实测顺序、原厂主机指令以及 Baldur、Sheng 的退出流程调整。原厂寄存器回放覆盖五种版号，离线还验证了 16 种线缆、供电和外屏通知顺序。定位继续关闭。
+
+## URDGes 实机记录 · 2027-01-02
+
+09:52（UTC+8）从配对的 HES-W00 原厂 .117 进入 Fastboot，只写入 `boot_a`。确认 A 槽启动次数从 6 恢复至 7 后重启。原厂备份、外置包与 pFsyM0 逐字节相同。Fastboot 报告无法预读 `super` 的首个 MiB，`boot_a` 发送与写入均成功，未写 `super`。见成品回读（本地记录）及启动记录（本地记录）。
+
+- 重启约 39.2 秒后，Mac 识别到平板的 USB 设备接口，约 39.5 秒后接口完成配置。Mac 报 5,000,000,000 bit/s，平板报 `USBSPEED 5 4`。Dock、Finder 均已启动。首连期间控制端点 EP0 可读，这些观测没有测量文件吞吐率，也没有验证 10 Gb/s。
+- `UNIT 1 1 1`，设备编号校验通过，未记录编号原文。面板记录包含 `DFPSOK a5 3c` 与 `DFPSOK 3c a5`。定位保留关闭。初始运动计数 `MOTION 7 0 0 0 0 4`，本轮没有手动激活传感器测试。
+- **外屏和回接均未通过。** 用户确认插入显示线立即报 `E60A0114`，显示器始终无画面。换回 Mac 后 USB 控制器仍停止。重启后约 230.3 秒，Mac 记录断开。前 97 批 EP0 各收到 32 个响应，最后一批收到 19 个后中止（`kIOReturnAborted`）。共 3,123 个有效响应，校验失败为 0。随后在同一扩展坞的 USB 2 和 USB 3 端口观察超过 3 分钟，未见重新枚举。未收到本次主机模式的 `USBCORE` 或显示链路记录。两个采集进程均正常退出。
+- [主机故障记录](usb/README.md#pfsym0-的主机退出记录-e60a0114)已编入内核。独立回放（本地记录）保持显示线接入，分别模拟主机服务接管失败和首次显示回调失败，再于复位命令或等待就绪期间注入角色变化。四种引脚分配、两个方向、两个等待点、两种起因共 32 例均产生 `E60A0114`。每例一条 `USBCORE`，均能被解析。复位命令阶段的 8 对不同起因，记录逐字节相同。这些注入只说明错误码与末次快照不能区分首个故障，未证明真机先失去了哪项条件。
+
 ## pFsyM0 实机记录 · 2027-01-02
 
-01:54（UTC+8）从已确认的原厂 .117 进 Fastboot，只写入 `boot_a`。启动次数从 6 恢复到 7，仍在 A 槽。[回读](../private/ufs-active.pFsyM0/linked.txt)和[启动日志](../private/boot-log.rt362o4o/boot/live.txt)。Mac 首次识别用时约 39 秒，平板 `USBSPEED 5 4`，两端均为 5 Gb/s。Dock 和 Finder 已启动。
+01:54（UTC+8）从已确认的原厂 .117 进 Fastboot，只写入 `boot_a`。启动次数从 6 恢复到 7，仍在 A 槽。回读（本地记录）和启动日志（本地记录）。Mac 首次识别用时约 39 秒，平板 `USBSPEED 5 4`，两端均为 5 Gb/s。Dock 和 Finder 已启动。
 
 - 编号已恢复。内核 `UNIT 1 1 1` 表示本机记录存在、系统属性已发布、两者相等。用户确认「本机与定位」与系统「关于本机」都能显示。原始编号不进入日志或文档。定位保持关闭。
 - Android 传感器列表确认 BMI3x0、加速度计与陀螺仪。平板 macOS 收到两个设备标识，但用户手动检测两路均无新样本。首组 `MOTION 7 0 0 0 0 4`，`IMUEVENT 40 6 12 0 0 0 0 0`。当时有配置和其他事件，未计到三轴样本、解析失败或 HID 发布失败。`SENSOPEN 2 0 0 0 1 0 0 0` 记录一次动态库查找失败，未确定与采样问题有关。
 - 初始背灯读回 1,800 mV，灯具查询仍有空回复。风扇目标 7,000 rpm 时有 6,996、7,151 rpm 反馈。面板 `DFPSOK a5 3c` 与 `DFPSOK 3c a5` 已同时出现。此镜像早于同毫秒轮询预算修正。
+- 用户确认外屏无画面，回接异常，界面报 `E60A0114`（显示线还接着时也报）。该码为 [主机退出](usb/README.md#pfsym0-的主机退出记录-e60a0114) 的 `HostResetOwner`：`halt()` 进入时所有权检查通过，等待 `HCRST`/`CNR` 时 `isHost()` 变为假，早于映射回收与 `leave()`。本次启动日志止于设备会话，未覆盖主机段。后续源码在首个主机模式失败点保留只读寄存器现场（`USBCORE`），并在主机/显示退出前补发 `DPTRACE`、`WCDPATH`。这部分改动已随 URDGes 上机。
+- 蓝牙记录覆盖控制器收发、LE 扫描 72 份报告与一次地址应答；经典查询在日志末尾才发起，完成与结果均未覆盖。未确认发现或配对用户配件，需在配件进入配对模式时另采。
 
 ## YGn1MX 实机记录 · 2027-01-02
 
-00:20（UTC+8）只写入 A 槽启动镜像。启动次数从 6 恢复为 7，槽位没变。保持 16 KiB 逻辑页、临时 Data、硬解和动态刷新率。见[成品回读](../private/ufs-active.YGn1MX/release/preflight.txt)和[本次启动](../private/boot-log.7crq03uo/boot/live.txt)。
+00:20（UTC+8）只写入 A 槽启动镜像。启动次数从 6 恢复为 7，槽位没变。保持 16 KiB 逻辑页、临时 Data、硬解和动态刷新率。见成品回读（本地记录）和本次启动（本地记录）。
 
 - Finder 和 Dock 已启动。USB 首连和稍后的重连都协商到 5 Gb/s。仅据此不能验收 10 Gb/s、OTG 主机或显示器出图。
-- 用户确认播放了视频。[播放后采样](../private/boot-log.7crq03uo/follow14/boot/live.txt)中 Iris 收到 456 帧输入，硬件返回 456 帧。VideoToolbox 输入、交回各 455 帧，解码丢帧、主机错误及固件错误均为零。统计覆盖本次开机的所有播放器，不能推算特定网页的显示帧率。
-- 桌面「蓝牙设备」有条目。用户随后更正，可能看错了，系统设置和独立窗口均未确认发现自己的配件。[追加记录](../private/boot-log.7crq03uo/bt14/boot/live.txt)中一条完整 BTCLASSIC 为 24 次发起、22 次完成、1 次取消、0 个经典查询结果。后续 BTSCAN 记到 25 次发起，低功耗报告 2866 个。界面按框架来源分类，两组计数不能互相替代。还没有配对和音频验收。
+- 用户确认播放了视频。播放后采样（本地记录）中 Iris 收到 456 帧输入，硬件返回 456 帧。VideoToolbox 输入、交回各 455 帧，解码丢帧、主机错误及固件错误均为零。统计覆盖本次开机的所有播放器，不能推算特定网页的显示帧率。
+- 桌面「蓝牙设备」有条目。用户随后更正，可能看错了，系统设置和独立窗口均未确认发现自己的配件。追加记录（本地记录）中一条完整 BTCLASSIC 为 24 次发起、22 次完成、1 次取消、0 个经典查询结果。后续 BTSCAN 记到 25 次发起，低功耗报告 2866 个。界面按框架来源分类，两组计数不能互相替代。还没有配对和音频验收。
 - 加速度和陀螺仪已发现标识。MOTION 两路交付数均为零，IMUEVENT 记到 208 条配置和 72 次拒收，尚不清楚拒收类型。传感器不是定位服务。用户选择保持定位关闭，不调整临时普通账户和系统授权。
 - 用户照片显示「本机与定位」型号 HES-W00 和芯片 Qualcomm Snapdragon 8 Elite Gen 5。接显示器期间已报 E60A000C，提示检测到外屏但未确认扫描时序，外屏无信号。[角色和复位回放](usb/README.md)记录了旧版可复现路径。
 - 两处界面都看不到编号。镜像里已有配对设备编号，系统早期生成 UUID 可阻止稍后发布编号。保留平台兼容标识，诊断只记存在和匹配状态。配对编号未与包装序列号比对。
@@ -22,27 +64,27 @@
 
 ## Qs8sRT、qWxOkF 和 F5YoQz 的交叉验证
 
-- [Qs8sRT](../private/boot-log.1kr63hwh/boot/live.txt) 补回 s8D7On 漏掉的两个 APFS 卷标记后进入桌面。用户确认左右有振动，背灯未亮。硬解曾输出帧，随后出现固件错误。
-- [qWxOkF](../private/boot-log.2x9dufoy/) 进入桌面后显示 D9010502，随后黑屏重启。无法据此确定重启原因。
-- [F5YoQz](../private/boot-log.i8bd3oin/boot/live.txt) 冷启动 5 Gb/s，风扇实测有效，面板 60 和 165 Hz 双向切换。USB 离线片收到校验回执。外屏检测到 HPD，DPTRACE 停在 WCD 开关选路，尚未读到接收端 AUX 响应。后续版本调整选路，待复验。
+- Qs8sRT（本地记录） 补回 s8D7On 漏掉的两个 APFS 卷标记后进入桌面。用户确认左右有振动，背灯未亮。硬解曾输出帧，随后出现固件错误。
+- qWxOkF（本地记录） 进入桌面后显示 D9010502，随后黑屏重启。无法据此确定重启原因。
+- F5YoQz（本地记录） 冷启动 5 Gb/s，风扇实测有效，面板 60 和 165 Hz 双向切换。USB 离线片收到校验回执。外屏检测到 HPD，DPTRACE 停在 WCD 开关选路，尚未读到接收端 AUX 响应。后续版本调整选路，待复验。
 
 ## H1yw8V 实机记录 · 2027-01-01
 
-17:37（UTC+8）从原厂 .117 只写入 boot_a，未改槽位。[主机记录](../private/boot-log.iyimu20s/link.txt)中 Fastboot 为 5 Gb/s，重启后尚未枚举。平板进入桌面，文件传输工具显示 `E6080117`，停在新训练的 PIPE 执行全局复位后的 DEVCTRLHLT 或通道确认。与前版接管前的 `C0108000` 不同。
+17:37（UTC+8）从原厂 .117 只写入 boot_a，未改槽位。主机记录（本地记录）中 Fastboot 为 5 Gb/s，重启后尚未枚举。平板进入桌面，文件传输工具显示 `E6080117`，停在新训练的 PIPE 执行全局复位后的 DEVCTRLHLT 或通道确认。与前版接管前的 `C0108000` 不同。
 
 桌面「蓝牙设备」可以关、开。系统设置仍不能关，看不到用户的配对配件。截图中 10 条低功耗设备、经典 0，界面显示“系统未开始查询”，仅凭此不能认定控制器没有执行查询。离线已从成品核对 .117 板级射频表，运行时应答、经典蓝牙发现和 LTPS 切换尚无本版主机日志。[完整审计跟踪](AUDIT-61b17e2.md)。
 
 ## HES-W00 原厂 .117 与日用驱动
 
-2026-12-31，按[原机绑定](../private/hes-android/stock-117/bindings.txt)与[模块索引](../private/hes-android/stock-117/active.tsv)定位硬件。645 个 Android 模块包括 Linux 核心设施、内存管理和调试模块。同一块硬件往往绑定多个驱动。下文以 macOS 可用功能为验收单位。
+2026-12-31，按原机绑定（本地记录）与模块索引（本地记录）定位硬件。645 个 Android 模块包括 Linux 核心设施、内存管理和调试模块。同一块硬件往往绑定多个驱动。下文以 macOS 可用功能为验收单位。
 
 | 功能 | 直接依据 | 当前边界 |
 | --- | --- | --- |
-| 启动、UFS、A840 | [qPMvlc 故障分析](BALDUR.md#16-kib-实机故障和修复)，[I4W1fB 回放](../private/boot-log.j0mt3_m3/I4W1fB-final.log) | 4 KiB 映射和 16 KiB 逻辑页分开计算。8eERIU 已由用户确认进桌面，越过 qPMvlc 的启动崩溃点。保持 unixnu 分区原样 |
+| 启动、UFS、A840 | [qPMvlc 故障分析](BALDUR.md#16-kib-实机故障和修复)，I4W1fB 回放（本地记录） | 4 KiB 映射和 16 KiB 逻辑页分开计算。8eERIU 已由用户确认进桌面，越过 qPMvlc 的启动崩溃点。保持 unixnu 分区原样 |
 | 关机、普通重启 | [最终回调](daily/HesSystemPower.inc)、[固件能力探测](daily/HesSystemPower.h)、[ARM64 回放](scripts/test-system-power-linked.py) | 8eERIU 拔线关机后再次进入桌面。后续版将关机与重启分别交给 PSCI，待实机断电验证 |
 | 实时时钟 | [.117 只读 RTC](daily/HesRtc.cpp)、[启动日历](daily/HesCoreTime.c) | 仅首次初始化日历时读共享内存和硬件计数。失败仍用打包时间作为初始值，后续系统校时优先。无 RTC 或 SDAM 写入 |
 | 电量 | [.117 电量计参数提取](daily/battery.py)、[驱动](daily/HesBattery.inc)、[原厂函数回放](tests/battery-stock.py) | 主表 80 字节的基础注册应答不能证明 SOC 有效。收到固定占位后进行基础注册，有可用 RTC 时同步时间，再发 48 字节型号。只有 0x104 主表通知才可发 8020 字节 QBG 配置。8eERIU 照片中「电量与功率」连续显示 98%，9328 至 9335 mAh。菜单栏显示、放电跟踪仍待确认。无充电控制或校准写入 |
-| 蓝牙 | [原系统组件](daily/bluetooth.py)、[M6 选择](patches/xnu/hes-stock-bluetooth.patch) | [CEytWe](#ceytwe-蓝牙开关和发现) 曾在系统页看到设备。YGn1MX 两个入口仍未确认找到配件。开关、配对、重连和音频需分别验收 |
+| 蓝牙 | [原系统组件](daily/bluetooth.py)、[M6 选择](patches/xnu/hes-stock-bluetooth.patch) | [krTnEO](#krtneo-实机记录--2027-01-02) 已确认用户的键盘连接和输入。开关、重连和音频需分别验收 |
 | 无线局域网 | [连接状态](daily/HesWifiCurrent.inc)、[扫描结果](daily/HesWifiScan.inc) | 用户确认 Wi-Fi 已可用。扫描按进程和查询类型分开，更新后保留原自动连接。16 KiB 版待复验 |
 | 触控、按键和显示 | [触控过滤](package/HesTouchFilter.h)、[亮度](daily/HesBacklight.cpp) | 旧版实测横屏、滑停、按键亮屏和手动亮度可用。16 KiB 版待复验 |
 | USB 3 设备 | [双向文件传输及边界](usb/README.md)、[端点](usb/HesBulk.h) | F5YoQz 和 YGn1MX 实测 5 Gb/s，启用 32 KiB 文件传输块。F5YoQz 接收视频有校验回执。10 Gb/s 待实测，详见[端口切换](usb/README.md#显示器拔插与-gen-2) |
@@ -57,7 +99,7 @@
 | 机身灯效 | [.117 登记](daily/rgb.py)、[指令](daily/HesRgbWire.h)、[控制面板](daily/HesLighting.m) | YGn1MX 供电有读回，三个 QRTR 端口注册完成，灯具 ID 返回空列表，尚未点亮 |
 | 涡轮风扇 | [板级连线](daily/chassis.py)、[控制](daily/HesFan.h)、[SPMI](daily/HesChassis.inc) | F5YoQz 用户确认工作。YGn1MX 仍有真实转速反馈，保留温度、停机和过速保护 |
 
-[8eERIU 成品](../private/ufs-active.8eERIU/release)已通过[镜像回读](../private/ufs-active.8eERIU/release/preflight.txt)和[链接后二进制回放](../private/ufs-active.8eERIU/linked.txt)。[只写 boot_a](../private/boot-log.SzXhmNQn/flash.log)，未改槽位、M6 或持久分区。摄像头、手写笔、磁吸键盘和自动亮度不纳入本轮。启动后[电脑枚举](../private/boot-log.SzXhmNQn/host-detail.log)记下 480 Mbps，Mac 首次未放行配件。旧版已验证的触控、UFS、Wi-Fi 和 USB 2 数据通路还需在新页大小下复验。
+8eERIU 成品（本地记录）已通过镜像回读（本地记录）和链接后二进制回放（本地记录）。只写 boot_a（本地记录），未改槽位、M6 或持久分区。摄像头、手写笔、磁吸键盘和自动亮度不纳入本轮。启动后电脑枚举（本地记录）记下 480 Mbps，Mac 首次未放行配件。旧版已验证的触控、UFS、Wi-Fi 和 USB 2 数据通路还需在新页大小下复验。
 
 ### tjMR35 之后的恢复与验证
 
@@ -78,7 +120,7 @@
 
 ### M0JBft 到 tjMR35 的实机核对
 
-M0JBft [首次启动](../private/boot-log.DmgEFMc1/boot/live.txt)和[再次采集](../private/boot-log.DmgEFMc1/rejoin2/live.txt)都能读到 USB 事件。用户确认触摸可用，短按后画面会停顿，耳机配对时蓝牙列表空白，背灯和左右振动都没有实际效果。tjMR35 在原有 16 KiB、视频硬解和 DFPS 上增加以下区分。成品检查只能验证代码在镜像中。
+M0JBft 首次启动（本地记录）和再次采集（本地记录）都能读到 USB 事件。用户确认触摸可用，短按后画面会停顿，耳机配对时蓝牙列表空白，背灯和左右振动都没有实际效果。tjMR35 在原有 16 KiB、视频硬解和 DFPS 上增加以下区分。成品检查只能验证代码在镜像中。
 
 | 项目 | 记录的含义 | 实机验收 |
 | --- | --- | --- |
@@ -90,7 +132,7 @@ M0JBft [首次启动](../private/boot-log.DmgEFMc1/boot/live.txt)和[再次采�
 
 ### Hamilton 与原系统蓝牙
 
-[i96QAL 实机](../private/boot-log.XmSgatxA/boot/live.txt) 的 `BTHCI 7 7 3 64633 64633 1 0 0` 说明已收发 7 对命令和应答，最后的 `0xfc79` 被控制器拒绝。26C5035r 系统服务在默认无外接控制器的路径中选择了 Broadcom 芯片。只在平板 M6 模式的 [系统蓝牙服务配置](patches/xnu/hes-hamilton-uart.patch)中指定 `BT_HCI_TRANSPORT=H4BC:POSIX`，保留原有串口与退出回调。普通 `H4` 在这一版系统中缺少退出回调。若服务已有传输配置或启动参数已有明确的进程环境规则，保留原设置。系统文件和配对存储均不做修改。
+i96QAL 实机（本地记录） 的 `BTHCI 7 7 3 64633 64633 1 0 0` 说明已收发 7 对命令和应答，最后的 `0xfc79` 被控制器拒绝。26C5035r 系统服务在默认无外接控制器的路径中选择了 Broadcom 芯片。只在平板 M6 模式的 [系统蓝牙服务配置](patches/xnu/hes-hamilton-uart.patch)中指定 `BT_HCI_TRANSPORT=H4BC:POSIX`，保留原有串口与退出回调。普通 `H4` 在这一版系统中缺少退出回调。若服务已有传输配置或启动参数已有明确的进程环境规则，保留原设置。系统文件和配对存储均不做修改。
 
 [原程序回放](tests/bt-stock-transport.py) 使用只读系统镜像中的 arm64e 切片。另用构造的地址记录执行本机命令组装分支，核对 0x200b 的地址类型、0x200c 与 0x2042 的重复过滤参数、0x2005 的地址指针。各分支在调用发送函数前停止，不把模拟顺序当作实机顺序。默认和显式两次选择得到相同的串口及协议表，显式路径在复位后避开厂商版本查询分支。[进程作用域测试](tests/bt-profile.py)覆盖重名程序、BlueTool、已有环境、非 M6 和参数空间不足。与 `HES_BT_STOCK_REPLAY=1` 一起构建可复现实验。实机须核实 `BTHCI` 的实际应答、`BTSCAN` 的扫描成功及设备报告，并验证系统开关、发现与配对。
 
@@ -108,11 +150,11 @@ M0JBft [首次启动](../private/boot-log.DmgEFMc1/boot/live.txt)和[再次采�
 
 ### CEytWe 蓝牙开关和发现
 
-2027-01-01 01:20（UTC+8），用户确认系统设置能开启蓝牙并显示附近设备。[启动记录](../private/boot-log.0qaxjeub/boot/live.txt)中 `BTRX 78 15 0 0 0 0` 包含 15 个 LE 广播事件，不能按 15 台设备解读。`BTHCI 102 102 2 8204 64828 1 0 0` 的最近一次失败为厂商指令 `0xfd3c/0x01`。此时开关及发现可用，保留真实返回值。配对、重连与音频需要分别确认。
+2027-01-01 01:20（UTC+8），用户确认系统设置能开启蓝牙并显示附近设备。启动记录（本地记录）中 `BTRX 78 15 0 0 0 0` 包含 15 个 LE 广播事件，不能按 15 台设备解读。`BTHCI 102 102 2 8204 64828 1 0 0` 的最近一次失败为厂商指令 `0xfd3c/0x01`。此时开关及发现可用，保留真实返回值。配对、重连与音频需要分别确认。
 
 ### JKT5Ej 蓝牙扫描失败
 
-[实机记录](../private/boot-log.Pbv4qOiS/boot/live.txt)显示 `BTHCI 1533 1533 33 8204 8204 18 0 0`、`BTSCAN 2 24 0 2 24 8204 18 0 0`。系统可以反复打开串口，最后一次拒绝为 `0x200c / 0x12`，对应 LE 开始扫描时的参数错误。没有发现报告，用户确认开关仍不可用。[再次连到平板时](../private/boot-log.Pbv4qOiS/resume/live.txt)，`BTSCAN 0 54 0 0 54 8204 18 0 0` 表明这一轮 54 次 LE 扫描均被拒绝。旧记录没有扫描参数，无法认定每次都由缺少随机地址引起。
+实机记录（本地记录）显示 `BTHCI 1533 1533 33 8204 8204 18 0 0`、`BTSCAN 2 24 0 2 24 8204 18 0 0`。系统可以反复打开串口，最后一次拒绝为 `0x200c / 0x12`，对应 LE 开始扫描时的参数错误。没有发现报告，用户确认开关仍不可用。再次连到平板时（本地记录），`BTSCAN 0 54 0 0 54 8204 18 0 0` 表明这一轮 54 次 LE 扫描均被拒绝。旧记录没有扫描参数，无法认定每次都由缺少随机地址引起。
 
 [系统服务对照](../sheng/drivers/QcaBluetooth/tools/native_macos27.py)和 [Core 5.4，卷 4 E 7.8.11](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html)表明，应先检查随机地址顺序。[H4 调度](daily/HesBtLive.inc)只在确认过复位、参数成功、地址类型为 1 或 3、系统没有先设地址且控制器可收命令时，暂存一次扫描请求并发出真实的 `0x2005`。等控制器确认和命令额度返回后发出原请求。若地址命令明确失败，仍交还真实扫描结果。若应答丢失则停止重放。系统自己设置的地址优先，不记录地址和设备名称。
 
@@ -133,7 +175,7 @@ M0JBft [首次启动](../private/boot-log.DmgEFMc1/boot/live.txt)和[再次采�
 
 ### xJwuO0 实机与修正
 
-[启动记录](../private/boot-log.P7iODpHF/boot/live.txt)及[第二段](../private/boot-log.P7iODpHF/peripheral/live.txt)按同一轮启动合并。蓝牙和背灯均由用户确认仍不可用。本节的修正指随后修改的源码，离线回放只验证对应路径。
+启动记录（本地记录）及第二段（本地记录）按同一轮启动合并。蓝牙和背灯均由用户确认仍不可用。本节的修正指随后修改的源码，离线回放只验证对应路径。
 
 | 功能 | xJwuO0 实机记录 | 修改及下一次判断依据 |
 | --- | --- | --- |
@@ -191,37 +233,37 @@ xJwuO0 双击「蓝牙状态」提示没有访问权限。[桌面安装器](scri
 
 ## 日用外设集成
 
-当时已刷 [qUmCwZ 均衡版](../HANDOFF.md#qumcwz-均衡版已刷入)。保留 [sdYszu v13](../HANDOFF.md#sdyszu-v13-已刷入) 的双网络自动连接、Wi-Fi 刷新、蓝牙提前登记和 HES .117 电量计基础注册。沿用 M6 外置包。下方各表按原构建记录保留。
+当时已刷 qUmCwZ 均衡版（本地记录）。保留 sdYszu v13（本地记录） 的双网络自动连接、Wi-Fi 刷新、蓝牙提前登记和 HES .117 电量计基础注册。沿用 M6 外置包。下方各表按原构建记录保留。
 
 ### qUmCwZ
 
 * [熄屏触摸](package/HesDaily.h)不再请求唤醒。手指一直按住时，亮屏后也要先完全抬起才能重新送出触摸。保留物理键路径。开机换帧不能代替熄屏后的实际使用验证。
 * [菜单栏初始偏好](scripts/hes-menu-defaults.h)在登录前仅替换临时 Data 上与 M6 原始字节、所有者及权限一致的文件。包含控制中心的 Wi-Fi、电池显示和电量百分比选项。电池图标仍需要有效的系统电源服务。
-* [电量计注册](daily/HesBattery.inc)只对 GLINK 未能入队的请求重试，最多 500 ms。成功入队后不重复发送。[实机回包](../private/boot-log.txDkO5/desktop/live.txt)已有 `QBG 1 1 80`，表示基础注册收到成功应答。随后仍出现 5000、2000、4000 组合和 4,000,000 µV 固定值。独立电压通道为 4,429,000 µV。继续拒绝占位电量，未按电压换算百分比。
+* [电量计注册](daily/HesBattery.inc)只对 GLINK 未能入队的请求重试，最多 500 ms。成功入队后不重复发送。实机回包（本地记录）已有 `QBG 1 1 80`，表示基础注册收到成功应答。随后仍出现 5000、2000、4000 组合和 4,000,000 µV 固定值。独立电压通道为 4,429,000 µV。继续拒绝占位电量，未按电压换算百分比。
 
 ### MqCR5H 运行与外设修正
 
-下列基线取自 [MqCR5H](../private/boot-log.pgedo8ht/live.txt) 和两段续采。xJ1Zsu 使用同一份 M6sKO1 外置数据，只更换 boot_a。
+下列基线取自 MqCR5H（本地记录） 和两段续采。xJ1Zsu 使用同一份 M6sKO1 外置数据，只更换 boot_a。
 
 | 项目 | MqCR5H 证据 | xJ1Zsu 改动和验收 |
 | --- | --- | --- |
-| 亮屏触控 | [连续区间](../HANDOFF.md#mqcr5h-触控停止上报)内传感器在更新，HID 没有新报告。无 SPI 错误和队列丢弃 | [背光](display/HesDailyIO.inc)区分请求、发出 0x51 和确认。480 ms 后仍未触发零亮度时撤销触摸拦截。已触发但未确认时等非零亮度完成。[首个唤醒手势](package/HesInput.cpp)只请求一次唤醒，整次抑制，抬手后接受新点按。原有触点仍会抬起 |
+| 亮屏触控 | 连续区间（本地记录）内传感器在更新，HID 没有新报告。无 SPI 错误和队列丢弃 | [背光](display/HesDailyIO.inc)区分请求、发出 0x51 和确认。480 ms 后仍未触发零亮度时撤销触摸拦截。已触发但未确认时等非零亮度完成。[首个唤醒手势](package/HesInput.cpp)只请求一次唤醒，整次抑制，抬手后接受新点按。原有触点仍会抬起 |
 | 亮度 | QxiaAZ 移除自动亮度，用户确认手动亮度稳定。旧包有四次 DBVWAIT | [系统亮度接口](daily/HesSystemLight.inc)只接收手动位置与过渡。用 SYSTEMLIGHT、FADE、DBV 对照请求与实际完成，失败命令不能重放。 |
-| Wi-Fi | [首连成功](../private/boot-log.pgedo8ht/live.txt#L1328)，[收发峰值](../private/boot-log.pgedo8ht/live.txt#L3105)为 41,215 / 3,733 kb/s。约 909 秒后[收到有电状态的断开请求](../private/boot-log.pgedo8ht/live.txt#L10383)，未确认发起者 | [BootLink](daily/HesJoin.h)仅对预置首连过滤首次 500 ms 内成组的断开请求，不再限定开机 45 秒内。主动断开若被过滤，半秒后可再断开。切换网络和关 Wi-Fi 仍立即执行，关后重开可恢复托管配置。JOIN 7 为过滤，8 为受理，9 为重新关联 |
-| 蓝牙 | [BTID 3 5 9](../private/boot-log.pgedo8ht/live.txt#L1250)。补丁和配置分别传输 1,154 和 42 段，复位完成，随后无有效版本或地址 | 本机 .117 的 PatchDLManager 使用新版 NVM。按 [Hamilton](daily/HesHamilton.h) 校验标签并改 RAM 副本。3.2 Mbaud 下只清标签 27 数据第二字节的最低位，保留第一字节。只有发布控制器后才报就绪。发现和配对单独验收 |
-| 扬声器 | [SOUND -16 20739 65536](../private/boot-log.pgedo8ht/live.txt#L977)为读取首颗 FS192x 地址 0x51 的寄存器 3 失败。音量键可调不表示 PCM 已播放 | 按 .117 qup_i2c4 的 GPIO72、73 配置 [I²C 上拉](daily/HesFs.h)，校验属主和回读，禁止重复写。AMPBUS 记录错误、IRQ 和 SDA、SCL、SDZ 电平位。保留两颗功放、时钟和保护检查。不自动播放测试声 |
-| 电量 | [48 字节主表](../private/boot-log.pgedo8ht/live.txt#L1092)仍报 50% 和 4,000 mAh，计数大于满充。备用表同为 4,000 mAh | 原厂启用的 BXCZGA 设计为 10,000 mAh，不能代替实际电量。继续[拒绝占位表](daily/HesBattery.h)，不改充电与校准参数 |
-| 开机 | [外置包读取 17,273 ms](../private/boot-log.pgedo8ht/live.txt#L168)，IOMedia 18,918 ms | [外置只读区域](system/external_ram.inc)按缓冲余量合并，单次最多 14 页。保留边界、完整性和所有权检查。普通读取上限不变。[实机](../private/boot-log.sq1om6rq/live.txt#L121)为 1,094 次、读取 3,195 ms、摘要 48 ms、IOMedia 4,835 ms |
+| Wi-Fi | 首连成功（本地记录），收发峰值（本地记录）为 41,215 / 3,733 kb/s。约 909 秒后收到有电状态的断开请求（本地记录），未确认发起者 | [BootLink](daily/HesJoin.h)仅对预置首连过滤首次 500 ms 内成组的断开请求，不再限定开机 45 秒内。主动断开若被过滤，半秒后可再断开。切换网络和关 Wi-Fi 仍立即执行，关后重开可恢复托管配置。JOIN 7 为过滤，8 为受理，9 为重新关联 |
+| 蓝牙 | BTID 3 5 9（本地记录）。补丁和配置分别传输 1,154 和 42 段，复位完成，随后无有效版本或地址 | 本机 .117 的 PatchDLManager 使用新版 NVM。按 [Hamilton](daily/HesHamilton.h) 校验标签并改 RAM 副本。3.2 Mbaud 下只清标签 27 数据第二字节的最低位，保留第一字节。只有发布控制器后才报就绪。发现和配对单独验收 |
+| 扬声器 | SOUND -16 20739 65536（本地记录）为读取首颗 FS192x 地址 0x51 的寄存器 3 失败。音量键可调不表示 PCM 已播放 | 按 .117 qup_i2c4 的 GPIO72、73 配置 [I²C 上拉](daily/HesFs.h)，校验属主和回读，禁止重复写。AMPBUS 记录错误、IRQ 和 SDA、SCL、SDZ 电平位。保留两颗功放、时钟和保护检查。不自动播放测试声 |
+| 电量 | 48 字节主表（本地记录）仍报 50% 和 4,000 mAh，计数大于满充。备用表同为 4,000 mAh | 原厂启用的 BXCZGA 设计为 10,000 mAh，不能代替实际电量。继续[拒绝占位表](daily/HesBattery.h)，不改充电与校准参数 |
+| 开机 | 外置包读取 17,273 ms（本地记录），IOMedia 18,918 ms | [外置只读区域](system/external_ram.inc)按缓冲余量合并，单次最多 14 页。保留边界、完整性和所有权检查。普通读取上限不变。实机（本地记录）为 1,094 次、读取 3,195 ms、摘要 48 ms、IOMedia 4,835 ms |
 
 [TOUCHGATE](display/HesDailyIO.inc) 三个十六进制数依次为是否拦截、原因、上次确认的 DBV。原因 1 请求熄屏，2 取消尚未送出的熄屏，3 非零亮度确认，4 未发出熄屏时超时撤销。THP WAKE 只记录唤醒手势开始。旧包没有这两项，主机复现不能单独证明实机触发了同一路径。[回放](tests/daily-io.cpp)覆盖总线持续占用、仅发选页、零亮度已发未确认、按住唤醒和真实熄屏。结合[实际 HID 生产代码测试](tests/touch_delivery.py)与[按 USB 实例统计](scripts/daily-report.py)复查。
 
 ### 两次喂狗中断与外设验证
 
-**重启。** [两轮记录与时间线](../HANDOFF.md#2nn5mn-意外重启调查)指向 PMIC 看门狗服务中止，复位源尚未确认。[Linux SPMI 驱动](https://github.com/torvalds/linux/blob/master/drivers/spmi/spmi-pmic-arb.c#L489-L504)会保护访问序列。HES 采用[非阻塞互斥](patches/xnu/hes-pmic-observer.patch)，避免按键观察器和喂狗并行访问总线。只在已有成功记录且读出 0x46 或 0x47 寄存器异常时，才对这两类异常完整复查。总线忙和原有的读丢弃也可复查。上限两次，间隔 250 ms。保留映射、属主、寄存器整组比对以及硬件超时与复位策略。不会重放写入或重试拒绝、超时。运行 `python3.14 -B hes/scripts/test-pmic-d99.py` 可复现瞬态、持续异常和并发用例。
+**重启。** 两轮记录与时间线（本地记录）指向 PMIC 看门狗服务中止，复位源尚未确认。[Linux SPMI 驱动](https://github.com/torvalds/linux/blob/master/drivers/spmi/spmi-pmic-arb.c#L489-L504)会保护访问序列。HES 采用[非阻塞互斥](patches/xnu/hes-pmic-observer.patch)，避免按键观察器和喂狗并行访问总线。只在已有成功记录且读出 0x46 或 0x47 寄存器异常时，才对这两类异常完整复查。总线忙和原有的读丢弃也可复查。上限两次，间隔 250 ms。保留映射、属主、寄存器整组比对以及硬件超时与复位策略。不会重放写入或重试拒绝、超时。运行 `python3.14 -B hes/scripts/test-pmic-d99.py` 可复现瞬态、持续异常和并发用例。
 
-**亮度。** 2nn5mn 的 [SYSTEMLIGHT -2](../private/boot-log.0joj3kw8/live.txt#L1028) 表明系统写请求未获驱动接受。核对本地 26C5035r 系统服务已有权限后，[系统控制](daily/HesSystemLight.inc)只接收已支持的显示命令。LIGHTOWNER 记录调用方权限类别，1 为本地或管理员，2 为系统亮度权限，3 为显示参数权限。QSH 样本有效后再发布 [Sheng 光感 HID](../sheng/package/ShengAlsHidService.cpp)。[自动亮度](package/HesBrightness.h)保留 16.16 精度，提亮和调暗曲线基准 540、840 ms。限制每次成功写入的变化量，忙时实际时间可以更长。只有显示总线忙时才将重试缩到 4 ms。DBV 和 FADE 的原始数字为十六进制，分别报告亮度、档位、尝试计数和过渡步数、最大差值、忙次数。
+**亮度。** 2nn5mn 的 SYSTEMLIGHT -2（本地记录） 表明系统写请求未获驱动接受。核对本地 26C5035r 系统服务已有权限后，[系统控制](daily/HesSystemLight.inc)只接收已支持的显示命令。LIGHTOWNER 记录调用方权限类别，1 为本地或管理员，2 为系统亮度权限，3 为显示参数权限。QSH 样本有效后再发布 [Sheng 光感 HID](../sheng/package/ShengAlsHidService.cpp)。[自动亮度](package/HesBrightness.h)保留 16.16 精度，提亮和调暗曲线基准 540、840 ms。限制每次成功写入的变化量，忙时实际时间可以更长。只有显示总线忙时才将重试缩到 4 ms。DBV 和 FADE 的原始数字为十六进制，分别报告亮度、档位、尝试计数和过渡步数、最大差值、忙次数。
 
-**网络。** [2nn5mn 首轮自动连接](../private/boot-log.0joj3kw8/live.txt#L1109)后记录到[断开请求](../private/boot-log.0joj3kw8/live.txt#L1383)，[第二轮](../private/boot-log.0joj3kw8/live.txt#L9101)同样如此。参考 [Sheng](../sheng/package/WifiNet.cpp#L240)，[启动保护](daily/HesJoin.h)仅在首次自动连接的前 45 秒合并一次 500 ms 内的解关联与取消认证请求。关网、换网直接执行。若启动期间手动断开恰好是第一组请求，也可能需要再断开一次。日志不记录网络名称或口令。
+**网络。** 2nn5mn 首轮自动连接（本地记录）后记录到断开请求（本地记录），第二轮（本地记录）同样如此。参考 [Sheng](../sheng/package/WifiNet.cpp#L240)，[启动保护](daily/HesJoin.h)仅在首次自动连接的前 45 秒合并一次 500 ms 内的解关联与取消认证请求。关网、换网直接执行。若启动期间手动断开恰好是第一组请求，也可能需要再断开一次。日志不记录网络名称或口令。
 
 **电池和蓝牙。** 2nn5mn 成功收到 532 字节主表响应，有效载荷 48 字节，SOC 5000。旧解析把偏移 40 的 425496 误当作剩余容量。备用表也给出 50% 和 4000 mAh。两者均拒绝发布。GAUGERAW0/1 各保留六个有符号字段，不记录填充区，不写充电参数。蓝牙补丁及 NVM 已传输，复位成功后阶段 9 失败。[新版解析](daily/HesHamilton.h)按 H4 长度组帧，检查完成事件操作码与状态。BTID 报告版本和地址读取结果以及所处阶段，不打印地址。只在本机固件、复位与版本都确认且未报控制器错误时允许回退到已加载的本机 NVM 地址。配对和扬声器播放须另验。
 
@@ -229,7 +271,7 @@ xJwuO0 双击「蓝牙状态」提示没有访问权限。[桌面安装器](scri
 
 ### 系统控制与断线恢复
 
-**上版实测。** [7JWsck 的两次启动](../private/boot-log.b3jhtlv9/live.txt)都在 5 GHz 上完成过关联。第一次在开机约 129 秒接通，约 172 秒回到空闲。第二次约 131 秒接通，约 139 秒回到空闲。第一次只有两个有效的流量采样，最高接收 18,288 kb/s，不能当成跑分。两次都出现了电量备用表 50%、蓝牙阶段 8 失败、音频 -16。环境光已有 2,697 和 5,049 次采样。复查命令只显示数值，时间取相邻的 VM 采样。
+**上版实测。** 7JWsck 的两次启动（本地记录）都在 5 GHz 上完成过关联。第一次在开机约 129 秒接通，约 172 秒回到空闲。第二次约 131 秒接通，约 139 秒回到空闲。第一次只有两个有效的流量采样，最高接收 18,288 kb/s，不能当成跑分。两次都出现了电量备用表 50%、蓝牙阶段 8 失败、音频 -16。环境光已有 2,697 和 5,049 次采样。复查命令只显示数值，时间取相邻的 VM 采样。
 
 ```sh
 python3.14 -B hes/scripts/daily-report.py private/boot-log.b3jhtlv9/{,daily/}live.txt
@@ -267,7 +309,7 @@ HES 没有覆盖 createOutputQueue。[主机回放](tests/net-port.py)复现旧�
 
 **显示与外设。** [SkyLight 布局](scripts/hes_screen.py)借用 OPPO 的圆角判断，短边除以 15，原生 96 点，720 档 48 点，左右 31 点。保留实体摄像头位置、手动缩放和原有触点映射。100 组[指令回放](scripts/test-menu-height.py)只验证布局计算。对照实体圆角仍需看实机。光感按 .117 的 dsp-iova-format=1 和 OPD2515 将 DSP 会话编号放在位 56，保留现有地址区，回包按请求上下文匹配。音频在启动 DSP 之前注册 adsp_apps，首轮轮询之前注册 IPCRTR 与 FastRPC。放音仍等 DSP 和扬声器检查通过。
 
-**卡住。** [旧版首发 SIGBUS](../private/boot-log.j2p776p0/daily/live.txt#L2500)对应 KERN_MEMORY_ERROR。后续[重复退出栈](../private/boot-log.j2p776p0/stall/live.txt#L115)用同版 26C5035r 的 dyld 缓存核对，slide 为 0x142c0000。去除偏移后 0x1828dff34 位于 WSSystemCanCompositeWithMetal，0x1828382fc 进入 activate_compositor_default，0x182a8fcac 在 WSInitialize。首次故障的内存对象和重新初始化失败的原因仍要分开核实。新内核只保存最近 128 个 VM 事件的数值标记，在 WindowServer 异常时输出同线程最近三项，最新在前，0 表示无可用记录。对照 XNU bsd/sys/kdebug_triage.h 的 vm_subsys_error_codes，结合 MARK WS METAL、OPEN、CLOSE 和 WS PATH 确定中断阶段。原始异常和设备保护保持不变。
+**卡住。** 旧版首发 SIGBUS（本地记录）对应 KERN_MEMORY_ERROR。后续重复退出栈（本地记录）用同版 26C5035r 的 dyld 缓存核对，slide 为 0x142c0000。去除偏移后 0x1828dff34 位于 WSSystemCanCompositeWithMetal，0x1828382fc 进入 activate_compositor_default，0x182a8fcac 在 WSInitialize。首次故障的内存对象和重新初始化失败的原因仍要分开核实。新内核只保存最近 128 个 VM 事件的数值标记，在 WindowServer 异常时输出同线程最近三项，最新在前，0 表示无可用记录。对照 XNU bsd/sys/kdebug_triage.h 的 vm_subsys_error_codes，结合 MARK WS METAL、OPEN、CLOSE 和 WS PATH 确定中断阶段。原始异常和设备保护保持不变。
 
 ### 内置触控、音量键与菜单栏
 
@@ -285,13 +327,13 @@ Goodix 驱动留在内核。触控和 USB 共用固件交接的资源状态，AR
 
 M6sKO1 已部署[外置临时 Data 初始镜像](#albajf-外置-data-初始镜像)。内核从 unixnu 读取并验证初始镜像，各外设只读来宾文件。个人配置也在该镜像内，禁止公开。使用相同外置内容开发驱动时，本机运行 `bash hes/build-daily.sh --reuse-m6`，保持 boot 长度 40,902,656 字节。
 
-默认直接启动构建以用户复测能进桌面的 [aLbAJf](../private/ufs-active.aLbAJf/release/SHA256SUMS) 为基线。运行 `bash hes/build-daily.sh` 构建通用版，`bash hes/build-daily.sh --reuse-xfk3xm` 从本机已校验的私人包沿用预存网络和蓝牙身份。私人版不要分享。`--yk` 保留旧对照路径，`--boot-menu` 单独构建菜单版。以上命令均不刷机。
+默认直接启动构建以用户复测能进桌面的 aLbAJf（本地记录） 为基线。运行 `bash hes/build-daily.sh` 构建通用版，`bash hes/build-daily.sh --reuse-xfk3xm` 从本机已校验的私人包沿用预存网络和蓝牙身份。私人版不要分享。`--yk` 保留旧对照路径，`--boot-menu` 单独构建菜单版。以上命令均不刷机。
 
 使用当前外设驱动重新链接内核，按 [原包对照检查](scripts/test-yk-daily.py) 校验启动入口、内核参数和设备树。保留固定刷新、三缓冲请求、异步 GPU 提交及受保护直出，继续停用提前唤醒、实验中断与分段计时。原版 38 MiB 的载荷区扩展至 56 MiB，新增外设 DMA 保留区。原版实机结果不能替代新版启动验收。
 
-[01AUJA](../HANDOFF.md#01auja-同尺寸实测) 仅供对照启动体积。其「平板控制」保留界面，未打包无线、蓝牙、音频和自动亮度所需的固件与服务。以下外设验收使用完整日用版。
+01AUJA（本地记录） 仅供对照启动体积。其「平板控制」保留界面，未打包无线、蓝牙、音频和自动亮度所需的固件与服务。以下外设验收使用完整日用版。
 
-[KWrlIi 签名版](../HANDOFF.md#kwrlii-签名版)以 HES-W00 的 .117 固件和 26C5035r 系统为目标。0S1IAQ 和 OR40nZ 均在 BL2 解析 AVB 时返回 fastboot。KWrlIi 和不含新增外设的 6fCxsS 均出现循环重启，[已恢复原厂并核对日志](../HANDOFF.md#恢复与对照)。[In8xg3](../HANDOFF.md#in8xg3-入口诊断)仅供入口诊断，不包含本节的外设。下面列出日用镜像已集成的功能和实测方法，[待确认项](../TODO.md#当前问题与验收顺序)仍需在设备上逐项核对。以下入口均不依赖登录时自动切换分辨率。
+KWrlIi 签名版（本地记录）以 HES-W00 的 .117 固件和 26C5035r 系统为目标。0S1IAQ 和 OR40nZ 均在 BL2 解析 AVB 时返回 fastboot。KWrlIi 和不含新增外设的 6fCxsS 均出现循环重启，已恢复原厂并核对日志（本地记录）。In8xg3（本地记录）仅供入口诊断，不包含本节的外设。下面列出日用镜像已集成的功能和实测方法，[待确认项](../TODO.md#当前问题与验收顺序)仍需在设备上逐项核对。以下入口均不依赖登录时自动切换分辨率。
 
 ### 桌面「平板控制」
 
@@ -327,15 +369,15 @@ M6sKO1 已部署[外置临时 Data 初始镜像](#albajf-外置-data-初始镜�
 
 ### 启动分区核对
 
-[build-daily.sh](build-daily.sh) 加 `--boot-menu` 可启用 [xfK3XM](../HANDOFF.md#xfk3xm-日用引导菜单) 的启动提示。默认构建保留静默启动。菜单版显示早期绿白标记和固件输出，倒计时 3 秒后自动启动 macOS。显示和 UFS 仍使用原日用配置。可与原有个人配置选项配合使用。
+[build-daily.sh](build-daily.sh) 加 `--boot-menu` 可启用 xfK3XM（本地记录） 的启动提示。默认构建保留静默启动。菜单版显示早期绿白标记和固件输出，倒计时 3 秒后自动启动 macOS。显示和 UFS 仍使用原日用配置。可与原有个人配置选项配合使用。
 
-[原始载荷检查](scripts/preflight-e9.py)只覆盖构建输入。旧目录的 `verified` 或 `SHA256SUMS` 不能证明写入后 96 MiB 全部一致。[Dk0upx 回退](../HANDOFF.md#dk0upx-回退核对)已实测短镜像留下前一版的 AVB 信息。
+[原始载荷检查](scripts/preflight-e9.py)只覆盖构建输入。旧目录的 `verified` 或 `SHA256SUMS` 不能证明写入后 96 MiB 全部一致。Dk0upx 回退（本地记录）已实测短镜像留下前一版的 AVB 信息。
 
 用 [hes_avb.py](scripts/hes_avb.py) 的 `--verify` 复核项目开发版完整文件。若已获授权并独立读得设备上全部 100,663,296 字节的 SHA-256，追加 `--readback-sha256 "$BOOT_A_SHA256"` 做对比。工具全程离线，不接触设备。缺少读回时只记录本地核验通过。摘要不一致时停止启动测试，保留证据。原厂恢复包另按原厂备份摘要核对。
 
 ### KBL 错误计数和 A 槽重试
 
-HES-W00 上的两种计数可以分别核对。[xfK3XM 同槽复测](../private/boot-log.8I0Ue9/retry.log)时，KBL 的 `help` 将 `clear errorcount` 标为清除 KBL 自有计数。首次已返回 `KBL-owned errorcount cleared and verified`，无需再发一次。随即读回 `slot-retry-count:a` 仍为 0。只有重新激活当前 A 槽后才读到 7，符合 [AOSP 的槽位说明](https://source.android.com/docs/core/architecture/bootloader/updating)。本次未用旧脚本的 B → A 流程。
+HES-W00 上的两种计数可以分别核对。xfK3XM 同槽复测（本地记录）时，KBL 的 `help` 将 `clear errorcount` 标为清除 KBL 自有计数。首次已返回 `KBL-owned errorcount cleared and verified`，无需再发一次。随即读回 `slot-retry-count:a` 仍为 0。只有重新激活当前 A 槽后才读到 7，符合 [AOSP 的槽位说明](https://source.android.com/docs/core/architecture/bootloader/updating)。本次未用旧脚本的 B → A 流程。
 
 主机通过 `adb shell -T` 分别执行 KBL 命令，连接结束后仍能用 fastboot 查询。该次启动由主机明确发出一次 `fastboot reboot`，未测试交互式 `exit` 会不会重启。切换到 KBL 的 USB 枚举是 `18d1:d0d1`，计算开机时间从实际重启后断开开始。
 
@@ -369,7 +411,7 @@ hes_ucsi_monitor_enable 仅供独占 UCSI 的平台在固件已初始化时选�
 
 Android 设备链为 spi2.0 → thp.ko → aptouch_daemon → input_mt_wrapper。设备树 Goodix 节点与触控工程号 THESCI1500 对应，双芯片、SPI 模式 0、CS0、最高 10 MHz、IRQ GPIO158。通过模块的 Goodix 读取路径确定候选帧头为 0xF1、四字节高位在前的地址和三个占位字节。尚未在硬件发起事务。
 
-本机 [HAL](../private/hes-android/stock-117/tree/vendor/lib64/libafehalTHESCI1500.so) 的 vendor_get_framedata_head 读取 0x1058c，g_frame_len 初值 4500。vendor_parse_ioctrl_frame 使用 16 字节头，偏移 3 和 5 的小端长度分别表示本帧和下帧，偏移 10 为块数。头部按字节累加，全帧按小端 16 位字累加。类型 10 和 11 的矩阵从块偏移 12 开始。8192 只是传输上限。原厂 thp.ko 的类型 6 存在固件变体，仍需核实实际地址、初次读取长度和下帧长度规则。
+本机 HAL（本地记录） 的 vendor_get_framedata_head 读取 0x1058c，g_frame_len 初值 4500。vendor_parse_ioctrl_frame 使用 16 字节头，偏移 3 和 5 的小端长度分别表示本帧和下帧，偏移 10 为块数。头部按字节累加，全帧按小端 16 位字累加。类型 10 和 11 的矩阵从块偏移 12 开始。8192 只是传输上限。原厂 thp.ko 的类型 6 存在固件变体，仍需核实实际地址、初次读取长度和下帧长度规则。
 
 [解析和追踪](package/HesGoodix.cpp) 使用 THESCI1500_caplimit_default.csv 的 44 行 × 28 列。前八个矩阵建立静止基线，整数加权重心和近邻匹配输出最多十个触点，调用 hes_touch_frame。阈值、转置、方向、掌触过滤均为待测参数。Android MT Type A 回放单独保留。笔输入尚未接入。
 
@@ -384,7 +426,7 @@ Android 设备链为 spi2.0 → thp.ko → aptouch_daemon → input_mt_wrapper�
 - 日志按阶段查 MARK THP 后面的 FAMILY、HID、MAP、SE2、RAIL、IRQ 或 POLL、FRAME、CONTACT、PAIRED、CALIBRATED 和 BAD FRAME。FRAME 表示解码函数接受了帧，CONTACT 表示存在候选触点。两者都不能证明桌面已响应。日志不记录用户触点坐标。
 - `bash hes/build.sh` 运行板级 FDT、模拟 SPI、方向、坐标与时钟测试。`python3 -B hes/package/build_goodix.py` 编译实际内核对象。`bash hes/build-quiet-desktop.sh` 默认接入触控，可用 `HES_GOODIX=0` 构建对照版。清理前运行 `python3 -B hes/scripts/test-goodix-image.py private/ufs-active.BNmGXE` 验证最终内核调用和 HID 依赖。已通过后清理中间目录。
 
-[刷写记录](../private/boot-log.7dfQuT/flash.log) 显示 BNmGXE 仅写 boot_a，激活 A 后重试 7 次，重启一次。fastboot 附带的 super 读取不受支持，未写 super。[本次采集](../private/boot-log.7dfQuT/live.txt)。
+刷写记录（本地记录） 显示 BNmGXE 仅写 boot_a，激活 A 后重试 7 次，重启一次。fastboot 附带的 super 读取不受支持，未写 super。本次采集（本地记录）。
 
 测试程序 private/build/touch-test 支持 getevent 三列十六进制文本。仅在用户准备好测试画布后采集触屏节点，不采集其他输入。模拟测试覆盖十指、单指抬起、重复 ID、丢帧及传输错误。
 
@@ -394,7 +436,7 @@ MT Type A 回放支持稀疏的非负 tracking ID，按相邻帧保留 HID 编�
 
 ## YLP daily2 本地参考
 
-[源码清单](../private/ylp-daily2/SHA256SUMS) 与 [USB 接入进度](D243-stock-usb.md) 记录版本和差异。参考目录保留 Linux 原许可，未直接编入 XNU。
+源码清单（本地记录） 与 [USB 接入进度](D243-stock-usb.md) 记录版本和差异。参考目录保留 Linux 原许可，未直接编入 XNU。
 
 | 子系统 | daily2 参考 | HES 处理 |
 |---|---|---|
@@ -406,9 +448,9 @@ MT Type A 回放支持稀疏的非负 tracking ID，按相邻帧保留 HID 编�
 
 #### BNmGXE 实机结果
 
-用户看到黑屏，随后重启，触控与方向校准均未完成。[事件](../private/boot-log.7dfQuT/events.txt)中 51.163 秒出现系统 USB，WindowServer、loginwindow 已启动。最后完整图形事件为 GMU vm n=3 asid=16 rc=0，最后一个分段事件只收到 MARK GMU issue f=4 ws=1 的开头。随后 EP0 连续读失败，261.150 秒断开，317.134 秒短暂返回 fastboot。未采到 panic、首帧传输、MARK THP 或 ACK，无法判断触控是否实际启动，亦无法归因到 GPU、触控或 UFS。采集结束，未再次刷写。
+用户看到黑屏，随后重启，触控与方向校准均未完成。事件（本地记录）中 51.163 秒出现系统 USB，WindowServer、loginwindow 已启动。最后完整图形事件为 GMU vm n=3 asid=16 rc=0，最后一个分段事件只收到 MARK GMU issue f=4 ws=1 的开头。随后 EP0 连续读失败，261.150 秒断开，317.134 秒短暂返回 fastboot。未采到 panic、首帧传输、MARK THP 或 ACK，无法判断触控是否实际启动，亦无法归因到 GPU、触控或 UFS。采集结束，未再次刷写。
 
-[下一次对照镜像 7zlZaa](../private/ufs-active.7zlZaa/release/) 具有相同的显示和 UFS 配置，未加入触控。若 USB 能维持到桌面，比较 GMU issue、GMU job、surface transfer 的顺序与时间。在图形已稳定的前提下再检查触控启动各阶段，不根据单次重启判定硬件故障。
+下一次对照镜像 7zlZaa（本地记录） 具有相同的显示和 UFS 配置，未加入触控。若 USB 能维持到桌面，比较 GMU issue、GMU job、surface transfer 的顺序与时间。在图形已稳定的前提下再检查触控启动各阶段，不根据单次重启判定硬件故障。
 
 #### BNmGXE 后续离线排查（移动硬盘）
 
@@ -422,21 +464,21 @@ MT Type A 回放支持稀疏的非负 tracking ID，按相邻帧保留 HID 编�
 
 #### uaNQab 移动盘构建结果
 
-[镜像和预检](../private/ufs-active.uaNQab/release/)已生成，渲染版 SHA-256 为 `7411eb560caed01d3b4681042494a27cdd1e7a88945228dd5fe0b37d9551f85b`。已通过 E9、Goodix 最终内核检查。确认含 THP WAIT、HID BEGIN、POWER BEGIN 和 hes-draw-trace。待实机验证。
+镜像和预检（本地记录）已生成，渲染版 SHA-256 为 `7411eb560caed01d3b4681042494a27cdd1e7a88945228dd5fe0b37d9551f85b`。已通过 E9、Goodix 最终内核检查。确认含 THP WAIT、HID BEGIN、POWER BEGIN 和 hes-draw-trace。待实机验证。
 
 本次重定位了生成的 XNU 编译记录、依赖文件和链接清单。仅构建期间忽略 exFAT 的执行位差异与 AppleDouble 元数据，GenFds 枚举 FFS 文件时也跳过了 `._*`。临时工具改动已还原，后续从头构建仍需处理此类元数据。旧工作目录已经放回，清理本次临时文件并保留发布镜像、校验文件和日志。构建期间主机记录到多次移动硬盘 USB 复位，平板一度报告 A 槽剩余 6 次重试，随后 fastboot 无法读取序列号。刷写前需重新识别目标。
 
 #### uaNQab 本机刷写记录
 
-[fastboot 日志](../private/boot-log.qinIMN/flash.log)中第一次发送因 USB 错误失败。设备重新枚举后，第二次发送、写入 boot_a、激活 A 槽、一次重启均返回 OKAY，重启前 A 槽重试为 7。fastboot 自动尝试读取 super 失败，未写 super。
+fastboot 日志（本地记录）中第一次发送因 USB 错误失败。设备重新枚举后，第二次发送、写入 boot_a、激活 A 槽、一次重启均返回 OKAY，重启前 A 槽重试为 7。fastboot 自动尝试读取 super 失败，未写 super。
 
-[启动日志](../private/boot-log.qinIMN/live.txt)以采集开始为零点。65.732 秒离开 fastboot，105.908 秒出现系统 USB，133.905 秒 USB 断开。断开前 Data 挂载成功，GMU f=1 至 3 完成，WindowServer 和 loginwindow 已执行。最后一次 BOOT CLOCK 没有记录首次成功提交、画面传输或换帧，尚未看到 THP 初始化标记。仅凭 USB 中断不能判定崩溃或重启。
+启动日志（本地记录）以采集开始为零点。65.732 秒离开 fastboot，105.908 秒出现系统 USB，133.905 秒 USB 断开。断开前 Data 挂载成功，GMU f=1 至 3 完成，WindowServer 和 loginwindow 已执行。最后一次 BOOT CLOCK 没有记录首次成功提交、画面传输或换帧，尚未看到 THP 初始化标记。仅凭 USB 中断不能判定崩溃或重启。
 
 用户反馈屏幕仍黑屏或显示进度条，未确认进入桌面。
 
 #### uaNQab 重启补充
 
-用户确认进度条走完，出现光标，然后黑屏并重启。主机时间 19:51:21 系统 USB 断开，19:56:03 再次枚举 1209/0001，19:56:29 再次断开。[后续记录](../private/boot-log.qinIMN/resume.jsonl)显示 19:57:16 回到 fastboot。只读查询 A 槽重试为 0，未标记成功。采集中间存在空档，无法判定重启次数或触发原因。没有取得 panic 栈，也没有证据表明第一次断线就是重启时刻。
+用户确认进度条走完，出现光标，然后黑屏并重启。主机时间 19:51:21 系统 USB 断开，19:56:03 再次枚举 1209/0001，19:56:29 再次断开。后续记录（本地记录）显示 19:57:16 回到 fastboot。只读查询 A 槽重试为 0，未标记成功。采集中间存在空档，无法判定重启次数或触发原因。没有取得 panic 栈，也没有证据表明第一次断线就是重启时刻。
 
 自动登录版取消显示事件出现 15 秒后强行启动触控的路径。看到 THP DESKTOP WAIT SUBMIT 表示已观测 Finder 或 Dock 启动及两个显示事件，仍需观察一次新的成功提交才开始 HID 和硬件初始化。若桌面停滞，触控也会保持关闭。手动登录版保留原计时策略。此改动用于隔离触控时序，不保证解决重启。
 
@@ -450,11 +492,11 @@ MT Type A 回放支持稀疏的非负 tracking ID，按相邻帧保留 HID 编�
 
 #### 原厂依据及尚待验证的差异
 
-本机 [设备树](../private/live.dtb) 的 spi@a88000 下 honor_thp@0/goodix_thp 指定类型 6、双芯片、上限 8192、启动复位时长 1/1/200 ms。[原厂 thp.ko](../private/hes-android/stock-117/tree/vendor_dlkm/lib/modules/thp.ko) 的 touch_driver_chip_detect 在 0x1d328 至 0x1d350 将分支值 3 至 6 路由到 touch_driver_power_on_for_9966，随后调用 timing_work 和通信检查。此函数名不能单独确认芯片型号。0x218cc 和 0x21a8c 操作同一 GPIO 结构偏移 4，在两次电源调用前置低，之后置高。两次供电传参分别为通道 0 延时 7 和通道 1 延时 12。HES 当前在供电后才切换复位电平。仍应核对 GPIO 映射、通道含义、双芯片条件和引导器遗留状态，未改动这些硬件操作。
+本机 设备树（本地记录） 的 spi@a88000 下 honor_thp@0/goodix_thp 指定类型 6、双芯片、上限 8192、启动复位时长 1/1/200 ms。原厂 thp.ko（本地记录） 的 touch_driver_chip_detect 在 0x1d328 至 0x1d350 将分支值 3 至 6 路由到 touch_driver_power_on_for_9966，随后调用 timing_work 和通信检查。此函数名不能单独确认芯片型号。0x218cc 和 0x21a8c 操作同一 GPIO 结构偏移 4，在两次电源调用前置低，之后置高。两次供电传参分别为通道 0 延时 7 和通道 1 延时 12。HES 当前在供电后才切换复位电平。仍应核对 GPIO 映射、通道含义、双芯片条件和引导器遗留状态，未改动这些硬件操作。
 
-[匹配的 HAL](../private/hes-android/stock-117/tree/vendor/lib64/libafehalTHESCI1500.so) 的 vendor_get_framedata_head 在 0x20258 至 0x20270 读 0x1058c 的 32 字节，g_frame_len 初值 4500。读帧头的地址和长度不能证明正常 IRQ 每次整帧读取的地址和长度。未获取实机可用的连续帧前保留此项为待确认。现有 Finder/Dock 启动门槛只用于本机自动登录版的故障隔离，非上述项目的通用要求。
+匹配的 HAL（本地记录） 的 vendor_get_framedata_head 在 0x20258 至 0x20270 读 0x1058c 的 32 字节，g_frame_len 初值 4500。读帧头的地址和长度不能证明正常 IRQ 每次整帧读取的地址和长度。未获取实机可用的连续帧前保留此项为待确认。现有 Finder/Dock 启动门槛只用于本机自动登录版的故障隔离，非上述项目的通用要求。
 
-[3BTBwq 发布目录](../private/ufs-active.3BTBwq/release/)含 Sheng 空帧过滤、桌面后触控启动和[前台预读收缩](ufs/CANOE-MCQ.md#前台预读收缩实验)。E9 和 Goodix 最终镜像检查通过，核对过链接内核中的 hadContacts 和 THP DESKTOP WAIT SUBMIT。T95Pw8 未包含空帧过滤。两个版本均未刷写，已清理构建中间文件。
+3BTBwq 发布目录（本地记录）含 Sheng 空帧过滤、桌面后触控启动和[前台预读收缩](ufs/CANOE-MCQ.md#前台预读收缩实验)。E9 和 Goodix 最终镜像检查通过，核对过链接内核中的 hadContacts 和 THP DESKTOP WAIT SUBMIT。T95Pw8 未包含空帧过滤。两个版本均未刷写，已清理构建中间文件。
 
 ### xE4RoV 显示及手指输入
 
@@ -535,13 +577,13 @@ HES_A840_ONLY=1 python3.14 -B upstream/scripts/build-native-metal-plugin.py \
 
 精简后原压缩策略仍超出 87,528 字节。hes_lzma.py 对大块尝试不同 LZMA 位置参数并取较短结果，头格式、4 MiB 分块、加载地址及刷写长度不变。重用同一次构建的内核和 payload 重压后得到 39,831,224 字节，余量 14,664 字节。hes/tests/packed_sdk.c 使用荣耀固件的 LzmaDec.c 和 64 KiB 临时空间从最终 boot_a 解出 48 块，与 192 MiB payload 逐字节相同。prelink 与组件审计使用相同的 hes_prelink.py，已核对根集合与 733ec93 一致，依赖闭包没有缺项。通过 24 项 Rust 后端测试、33 个 DPU 模拟场景、Goodix 最终链接、128 条 A840 缓存读回及镜像预检。SHA-256 为 23a050b690f62199a44e0edf4b23cd8c1b1f24af9e756787fd0499184fdaa6f0。未刷写。
 
-[上次实机日志](../private/boot-log.wKXhyr/live.txt)中 MARK WS FIRST METHOD 到 MARK WS SUBMIT BEGIN 之间取两端均在区间内的 22 个 UFS TIME 增量窗口（tick 29551 到 61539，排除跨界窗口）。主机观测 123.779 秒，累计服务 5.757 秒，lock_ms 保持 4488。不能把差值全部计作编译时间。更早的 IOMedia 匹配等待为 7556 ms。设备侧显示计时 ws_ok_ms=191969，surface_ms、retired_ms 仍为 NA。CLIENT DMA 最后一条 75258 次均 unsupported，direct_pages 为 0。独立 SMMU 和普通页直达需要分别验收。
+上次实机日志（本地记录）中 MARK WS FIRST METHOD 到 MARK WS SUBMIT BEGIN 之间取两端均在区间内的 22 个 UFS TIME 增量窗口（tick 29551 到 61539，排除跨界窗口）。主机观测 123.779 秒，累计服务 5.757 秒，lock_ms 保持 4488。不能把差值全部计作编译时间。更早的 IOMedia 匹配等待为 7556 ms。设备侧显示计时 ws_ok_ms=191969，surface_ms、retired_ms 仍为 NA。CLIENT DMA 最后一条 75258 次均 unsupported，direct_pages 为 0。独立 SMMU 和普通页直达需要分别验收。
 
 [vfYJUE 记录](ufs/CANOE-MCQ.md)对应的照片有 4 KiB 变长分配区耗尽。wKXhyr 无 MARK Z4K 样本，不能确认泄漏来源，亦不能把 WindowServer 的退出与耗尽归为同因。新内核仍包含 Z4K，后续若复现要核对同一分配区的增长与释放。
 
 #### SUw4GL 实机，2026-12-22
 
-本次[刷写记录](../private/boot-log.m1jVjD/flash.log)仅写 boot_a，激活 A，重试 6 → 7，重启一次。fastboot 自动 fetch super 不受支持，boot_a 发送和写入均成功。[启动事件](../private/boot-log.m1jVjD/live.txt)显示重启后约 41 秒系统 USB 上线，约 119 秒开始收到 AMFI 崩溃片段，约 129 秒 USB 断开。用户反馈黑屏、进度条或已重启，未确认可交互桌面。采集在断开后手动停止。
+本次刷写记录（本地记录）仅写 boot_a，激活 A，重试 6 → 7，重启一次。fastboot 自动 fetch super 不受支持，boot_a 发送和写入均成功。启动事件（本地记录）显示重启后约 41 秒系统 USB 上线，约 119 秒开始收到 AMFI 崩溃片段，约 129 秒 USB 断开。用户反馈黑屏、进度条或已重启，未确认可交互桌面。采集在断开后手动停止。
 
 设备侧 BOOT CLOCK 首次 WS 成功 18269 ms，首传与退休 37077 ms。上一版 upo4xS 首次 WS 成功为 191969 ms。两版配置和日志采样均有差异，不能单独归因于预编译。此次明确 panic 为 AMFI: failed to create OSDictionary copy: 14，OSEntitlements.cpp:863。未采到 THP 启动。Z4K 分配区 459 三次采样 n 为 18280、40400、63953，触发请求均为 site.struct upl.struct upl_page_info。区内总量并不等于某种类型的未释放数量。需排查 UPL 创建、完成与释放是否配对，未证明其导致 AMFI 异常。崩溃包与排队的事件交错，不能据接收顺序推断因果。
 
@@ -553,7 +595,7 @@ SUw4GL 实机错误为 OSEntitlements.cpp 第 863 行，复制字典失败，返
 - [栈测试](scripts/test-hes-stack.py)从最终镜像提取内核，在 Unicorn 中执行实际 stack_init，模拟启动参数读取，检查绑定与保护页偏移。在默认 4 KiB 配置下，按 16 字节步长遍历合法栈内位置并套用上游记录的低余量条件，SUw4GL 每种起始偏移有 8 个误判，新版为 0。这个计数是离线几何验证，不是崩溃次数。未执行完整 AMFI，也没有上次崩溃点的实机 SP。
 - [USB 诊断](patches/xnu/hes-amfi-copy-context.patch)在发布 panic 消息之前附加当前进程和活动复制路径（PROC、VNODE 或 BLOB）。不记录权限内容。若没有关联到进行中的复制，显示 D58 NO ACTIVE COPY。已通过四种消息场景、17 段重组、D58 与 D59 回归。原有屏幕诊断保留。
 - 公开头文件下载曾出现 TLS 断开。更新上游构建脚本，优先复用前一轮与所选版本 Git blob 完全相符的文件。5 个恢复测试通过。
-- [镜像预检](../private/ufs-active.XfOCqJ/release/preflight.txt)已验证 A840 的 128 条缓存、HID 策略和组件依赖。另通过 Goodix 链接、固件解码器逐字节还原 48 块与 SHA-256 验证。boot_a 的 SHA-256 为 d3c89630bbb1be7ad6fdd89559bc5893b0e0df40476aecfb395fa0eda1852162。未刷写，Data 保持临时。实测时观察是否越过上次约 119 秒的故障点，记录 AMFI、Z4K、THP 和桌面状态。UPL 相关分配增长需独立验证。
+- 镜像预检（本地记录）已验证 A840 的 128 条缓存、HID 策略和组件依赖。另通过 Goodix 链接、固件解码器逐字节还原 48 块与 SHA-256 验证。boot_a 的 SHA-256 为 d3c89630bbb1be7ad6fdd89559bc5893b0e0df40476aecfb395fa0eda1852162。未刷写，Data 保持临时。实测时观察是否越过上次约 119 秒的故障点，记录 AMFI、Z4K、THP 和桌面状态。UPL 相关分配增长需独立验证。
 
 复查两个已打包内核可运行以下命令。
 
@@ -564,7 +606,7 @@ private/shim-test/bin/python -B hes/scripts/test-hes-stack.py private/ufs-active
 
 ### TOlIQn 临时 Data 的内存占用与回收
 
-本轮只做离线构建和测试，未连接设备，未刷写。[镜像与预检](../private/ufs-active.TOlIQn/release/)的 boot_a SHA-256 为 `f4e97007cd124ffbb7bd0a929b2db3becac0e4f23d17d5e64c3a400c54ee6588`。保留 XfOCqJ 的栈对齐、AMFI 诊断、HID 驱动策略和 A840 缓存。Data 仍然随重启丢弃，UFS 持久写入及同步入口在最终内核中仍返回失败。
+本轮只做离线构建和测试，未连接设备，未刷写。镜像与预检（本地记录）的 boot_a SHA-256 为 `f4e97007cd124ffbb7bd0a929b2db3becac0e4f23d17d5e64c3a400c54ee6588`。保留 XfOCqJ 的栈对齐、AMFI 诊断、HID 驱动策略和 A840 缓存。Data 仍然随重启丢弃，UFS 持久写入及同步入口在最终内核中仍返回失败。
 
 #### 为什么调整临时卷
 
@@ -589,11 +631,11 @@ private/shim-test/bin/python -B hes/scripts/test-hes-vm.py private/ufs-active.TO
 
 ### SQHv7p 启动等待、触控启动和显示同步
 
-[发布包与校验值](../private/ufs-active.SQHv7p/release/SHA256SUMS)和[预检记录](../private/ufs-active.SQHv7p/release/preflight.txt)已生成，尚未刷写。沿用 TOlIQn 的内核栈对齐、AMFI 复制上下文、临时 Data 回收、只压缩不换出和 HID 驱动策略。保留签名及权限校验，UFS 没有新增写入路径。中间版 qZOZeU 的启动与触控改动已包含在内。已清理该中间版和最终版构建目录，保留 SQHv7p 发布包、构建日志与原厂 boot_a 备份。
+发布包与校验值（本地记录）和预检记录（本地记录）已生成，尚未刷写。沿用 TOlIQn 的内核栈对齐、AMFI 复制上下文、临时 Data 回收、只压缩不换出和 HID 驱动策略。保留签名及权限校验，UFS 没有新增写入路径。中间版 qZOZeU 的启动与触控改动已包含在内。已清理该中间版和最终版构建目录，保留 SQHv7p 发布包、构建日志与原厂 boot_a 备份。
 
 #### 启动时间
 
-- 近三次实机日志 rYkL6w、wKXhyr、m1jVjD 的 IOMedia 匹配等待分别为 7557、7556、7558 ms。[SUw4GL 实机记录](../private/boot-log.m1jVjD/live.txt)中的 BOOT CLOCK 从显示工作线程标记起算，首次 WS 成功提交为 18269 ms，首帧传输及退休均为 37077 ms，两者相隔 18808 ms。IOMedia 匹配与其他工作可能重叠，不能相加或折算为 UFS 吞吐。最后记录到 AMFI 复制权限字典失败，返回 14。
+- 近三次实机日志 rYkL6w、wKXhyr、m1jVjD 的 IOMedia 匹配等待分别为 7557、7556、7558 ms。SUw4GL 实机记录（本地记录）中的 BOOT CLOCK 从显示工作线程标记起算，首次 WS 成功提交为 18269 ms，首帧传输及退休均为 37077 ms，两者相隔 18808 ms。IOMedia 匹配与其他工作可能重叠，不能相加或折算为 UFS 吞吐。最后记录到 AMFI 复制权限字典失败，返回 14。
 - [安静启动的轮询策略](display/boot_poll.h)保留交接区、控制器、DMA、路由和注册对象检查。对照 SUw4GL 和 SQHv7p 发布包中实际内核的 IOSleep 调用，资源就绪时四段等待从 2000、2000、750、1250 ms 改成 1、1、2、1 ms。节省的是固定等待预算，不能直接推算到桌面的时间。注册对象未就绪时仍可在每轮检查中重试最多 1250 ms。卷发现和根缓存检查从 1 ms 开始退避，轮询等待预算仍为 12 秒和 30 秒。
 - [根卷发布](display/batch.inc)及[缓存等待](display/check118.inc)使用同一个设备时钟。MARK ROOT 的 begin_ms、published_ms、volumes_ms、gpu_ms 分别记录介质发布前、调用返回后、卷轮询结束和 GPU 探测前的累计毫秒。卷轮询结束也可能是超时，需结合挂载结果判断。
 
@@ -620,7 +662,7 @@ python3.14 -B hes/scripts/login-display-report.py < private/boot-log.m1jVjD/even
 
 ### rBGygY 实机记录
 
-[刷写记录](../private/boot-log.algZzm/flash.log)显示只更新 boot_a，A 槽重试 6 → 7，主机发出一次重启。下表按 USB 枚举分开，时间从各次启动前的 USB 断开算起。用户看到黑色桌面和右上角图标，随后平板自行重启。[合并事件](../private/boot-log.algZzm/combined-events.txt)保留 USB 标识，可对照[启动时间线](../private/boot-log.algZzm/login-display-report.txt)与[画面报告](../private/boot-log.algZzm/frame-report.txt)。
+刷写记录（本地记录）显示只更新 boot_a，A 槽重试 6 → 7，主机发出一次重启。下表按 USB 枚举分开，时间从各次启动前的 USB 断开算起。用户看到黑色桌面和右上角图标，随后平板自行重启。合并事件（本地记录）保留 USB 标识，可对照启动时间线（本地记录）与画面报告（本地记录）。
 
 | USB 枚举 | 主机收到的最后进展 | 结论 |
 | --- | --- | --- |
@@ -716,13 +758,13 @@ HES 入口页在固件执行前向 0xfc8b4000 起始的显存写入三个连续�
 
 ## HD224 原厂 FIFO 对照
 
-cLjUSy 的 15 条指令在主机侧全部完成，面板 TE 两轮均为 60 Hz。恢复序列开始时主机状态为 0x5，未发出恢复包。原厂 .117 的 msm_drm.ko 中，dsi_ctrl_hw_cmn_kickoff_fifo_command 在 0x18a628 和 0x18a634 合成 0x30006，写入 DSI0 偏移 0x15c。旧实现仅写 0x6。4TLHyq 还加入了主机空闲等待。[两次启动](../private/boot-log.nkP2xf/live.txt)各有两轮 TE 为 120 Hz，无法单独确定两个改动分别起了多少作用。
+cLjUSy 的 15 条指令在主机侧全部完成，面板 TE 两轮均为 60 Hz。恢复序列开始时主机状态为 0x5，未发出恢复包。原厂 .117 的 msm_drm.ko 中，dsi_ctrl_hw_cmn_kickoff_fifo_command 在 0x18a628 和 0x18a634 合成 0x30006，写入 DSI0 偏移 0x15c。旧实现仅写 0x6。4TLHyq 还加入了主机空闲等待。两次启动（本地记录）各有两轮 TE 为 120 Hz，无法单独确定两个改动分别起了多少作用。
 
 用 hes/build-tablet-ui.sh 构建。FIFOCFG 记录计划写值、主机状态及中断状态。序列开始遇忙时最多等待 20 ms，IDLEWAIT 记录初始状态、最终状态和等待毫秒数。仍忙则停止，不强制复位。用 hes/scripts/check-panel-rate.py 检查启动日志，只有两轮 TE 均为 120 Hz 才采用 120 Hz 合成目标。若切换失败，检查 DCSSEQ、RATEBACK 和恢复后的 TE。实际应用帧率另测。
 
 ## 电脑请求进入 Fastboot
 
-2026-12-29 10:27，112E3Y [实机请求成功](../private/boot-log.xe7m2g89/usb-fastboot.log)，约 7.6 秒重新识别同机 Fastboot。日常采集不需要发送重启命令。
+2026-12-29 10:27，112E3Y 实机请求成功（本地记录），约 7.6 秒重新识别同机 Fastboot。日常采集不需要发送重启命令。
 
 仅限通过 `bash hes/build-daily.sh --baldur-desktop --reuse-m6 --usb-fastboot` 生成的私人版本。配对材料和这个启动镜像均需保密。构建脚本首次生成 32 字节本机密钥，权限 0600。首次部署时在已识别的 Fastboot 设备上记录端口及序列号摘要。普通构建没有这条 USB 请求路径，外置 M6 不变。
 
@@ -759,21 +801,21 @@ HID 接受一次新按下后，记录首个随后编程且成功换帧的 DPU �
 
 ## 2026-12-26 · HES-W00 高位内存与换帧等待
 
-VsgqZt 运行一段时间后，用户观察到突然严重卡顿并自动重启。[同一 USB 会话的压力报告](../private/boot-log.6wyzuR/pressure-final.txt)中，约第 1,081 秒出现外部回写队列 128/128，最少只采到 893 个 4 KiB 空闲页，约 3.49 MiB。当时 memorystatus 可用页仍有 237,627，二者口径不同。随后看到 12 个不同 PID 因页面饥饿退出、三个 SIGBUS，涉及 WindowServer。最后发生 [kernelmanager_helper 退出引发的 panic](../private/boot-log.6wyzuR/events.txt#L12580)。这些记录确定了发生顺序，尚未定位 SIGBUS 的直接原因。临时 Data 稀疏盘在采样中最高占 2,560.2 MiB。coresymbolicatio 的延迟逻辑写入至少 1,920 MiB，不能当作等量新增常驻页。继续保留压缩和温控，交换关闭。
+VsgqZt 运行一段时间后，用户观察到突然严重卡顿并自动重启。同一 USB 会话的压力报告（本地记录）中，约第 1,081 秒出现外部回写队列 128/128，最少只采到 893 个 4 KiB 空闲页，约 3.49 MiB。当时 memorystatus 可用页仍有 237,627，二者口径不同。随后看到 12 个不同 PID 因页面饥饿退出、三个 SIGBUS，涉及 WindowServer。最后发生 kernelmanager_helper 退出引发的 panic（本地记录）。这些记录确定了发生顺序，尚未定位 SIGBUS 的直接原因。临时 Data 稀疏盘在采样中最高占 2,560.2 MiB。coresymbolicatio 的延迟逻辑写入至少 1,920 MiB，不能当作等量新增常驻页。继续保留压缩和温控，交换关闭。
 
 ### 只使用本机可核对的高位内存
 
-[hes_high_ram.py](scripts/hes_high_ram.py) 对照本机 HES-W00 的 live.dtb、reserved-memory、iomem、UEFI 源表和内核链接地址。XNU_RAM 范围为 [0x8c0000000, 0xbe5800000)，共 12,888 MiB。32 MiB 对齐块内起点偏移 0x1004000，按 2 MiB 向下取整，得到 0x324600000 字节，即 12,870 MiB，约 12.57 GiB。名义终点 0xbe5604000，上沿余 2,080,768 字节。保留 64 个排除项，window-auto=0，未启用额外地址段。若分配首段后移，还要扣掉尾部缺口。临时 Data 的 16 GiB 为稀疏逻辑容量。
+[hes_high_ram.py](scripts/hes_high_ram.py) 对照本机 HES-W00 的 live.dtb、reserved-memory、iomem、UEFI 源表和内核链接地址。XNU_RAM 范围为 0x8c0000000, 0xbe5800000)，共 12,888 MiB。32 MiB 对齐块内起点偏移 0x1004000，按 2 MiB 向下取整，得到 0x324600000 字节，即 12,870 MiB，约 12.57 GiB。名义终点 0xbe5604000，上沿余 2,080,768 字节。保留 64 个排除项，window-auto=0，未启用额外地址段。若分配首段后移，还要扣掉尾部缺口。临时 Data 的 16 GiB 为稀疏逻辑容量。
 
-[实际镜像回放](../private/ufs-active.ypqEYR/linked.txt)覆盖 6 GiB 对照、12,870 MiB 的名义和后移首段，核对了恒等映射及内核虚拟映射的全部 2 MiB 叶项。每次高位窗口使用 28/33 个普通页表页，另给启动显示留一页。已有显示项冲突及直接请求 16 GiB 的模拟均触发启动保护。[加载器测试](tests/high-ram.cpp)用真实生成的内存选择头文件，模拟头部不足、固件占用、地图乱序及超过 64 个空洞。它们均为离线测试。实机须读取 MARK RAMWIN 的 span、actual、managed 三项，单位是 4096 字节的页。不能把申请值当作应用可用值。普通构建仍保留 6 GiB 参数。
+[实际镜像回放（本地记录）覆盖 6 GiB 对照、12,870 MiB 的名义和后移首段，核对了恒等映射及内核虚拟映射的全部 2 MiB 叶项。每次高位窗口使用 28/33 个普通页表页，另给启动显示留一页。已有显示项冲突及直接请求 16 GiB 的模拟均触发启动保护。[加载器测试](tests/high-ram.cpp)用真实生成的内存选择头文件，模拟头部不足、固件占用、地图乱序及超过 64 个空洞。它们均为离线测试。实机须读取 MARK RAMWIN 的 span、actual、managed 三项，单位是 4096 字节的页。不能把申请值当作应用可用值。普通构建仍保留 6 GiB 参数。
 
 ### 分开测量面板、接口和有效换帧
 
-[VsgqZt 启动标记](../private/boot-log.6wyzuR/events.txt#L76)中 RATECHECK 3c 78 78 为初始 60 和两次 120 Hz 的 TE 样本。[INTF1 计数](../private/boot-log.6wyzuR/cadence.txt#L11)在约 495 秒内累计增加 29,762，估计 59.94–60.18 次/秒。这三个数据源不能互相代替。447 次按下到下一次确认的中位数 56.38 ms，可能包含无关动画。19 对 [ROWS 和 PRESENT](../private/perf-rows.ZywfIh/cadence-replay.txt)的转换中位数 5.323 ms，呈现耗时中位数 13.864 ms，逐帧相加再取中位数 18.086 ms，11 对超过 16.67 ms。样本集中于早期帧，且没有包括所有合成和渲染工作。
+VsgqZt 启动标记（本地记录）中 RATECHECK 3c 78 78 为初始 60 和两次 120 Hz 的 TE 样本。INTF1 计数（本地记录）在约 495 秒内累计增加 29,762，估计 59.94–60.18 次/秒。这三个数据源不能互相代替。447 次按下到下一次确认的中位数 56.38 ms，可能包含无关动画。19 对 ROWS 和 PRESENT（本地记录）的转换中位数 5.323 ms，呈现耗时中位数 13.864 ms，逐帧相加再取中位数 18.086 ms，11 对超过 16.67 ms。样本集中于早期帧，且没有包括所有合成和渲染工作。
 
 参考 [Iceland 提交与查询](https://github.com/UniXNU/UniXNU-iceland/blob/ed9dc17c91cfc994d755c8bc76c2de70aed3c20d/package/IcelandDpuDirect.cpp#L826-L839) 和 [Sheng 暂存与确认](https://github.com/UniXNU/UniXNU-sheng/blob/2840883f7901d4f23364deb09225954b1392f8d1/package/ShengDpu9Backend.cpp#L703-L715)。[Snapdragon-Hackintosh 的格式转换](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/tools/stage1-kc/native-display/X1EDpu10Bit.h#L104-L120)针对另一种输出格式。此板保留 HD224 单 DSI、原有色表与两块自有 BGRA 缓冲。未移植其他面板的时序、UBWC 或直扫。
 
-- [HesFastRows.h](display/HesFastRows.h) 仅对正确对齐的原生 1440×2304 缓存槽，每组一次取 8 个 RGhA 像素，全同则仅查表一次。两条曲线和全部半精度位型通过宿主比对及成品 ARM64 回放。最终构建的 [Mac 合成图案各 25 次中位数](../private/ufs-active.ypqEYR/linked.txt)中，混合图案约减少 57% 转换时间，纹理图案约减少 24%。平板尚待实测。
+- [HesFastRows.h](display/HesFastRows.h) 仅对正确对齐的原生 1440×2304 缓存槽，每组一次取 8 个 RGhA 像素，全同则仅查表一次。两条曲线和全部半精度位型通过宿主比对及成品 ARM64 回放。最终构建的 Mac 合成图案各 25 次中位数（本地记录）中，混合图案约减少 57% 转换时间，纹理图案约减少 24%。平板尚待实测。
 - [HesFlipTimer.inc](display/HesFlipTimer.inc) 在显示工作循环中分开提交和确认。前两次成功换帧保持同步。只允许一个已验证、全尺寸的 CPU 缓冲请求等待。检查写入者、刷新缓存后，先读状态，待确认时以 1 ms 定时器归还工作循环。始终等 CTL0 清零后的 INTF1 下一次有效变化，并复查 SMMU 及两个分区的布局、格式和所有权。确认前两槽均不可重写，超时或异常复用原回滚路径。取消和停用时同步排空，检查原请求与代次，禁止二次完成。
 - [HesDpuCadence.h](display/HesDpuCadence.h) 被动记录每次成功换帧，约每 4 秒输出一次 MARK DPU CAD。根据本机 .117 的 msm_drm.ko 和 [Qualcomm INTF 定义](https://android.googlesource.com/kernel/msm.git/+/5bf0584aba453baf52fc8ee1013d4b5717771290/drivers/gpu/drm/msm/sde/sde_hw_intf.c)交叉检查 +0xac、+0xa4 和 TE 低字。两次实际跳变之间任一采样间隔达到 6 ms 即丢弃该区间，避免把漏读算成 60 Hz。MARK DPU PRESENT 的 yield_us 记录第一次成功挂起定时器前的时间。到确认的余量中包含回调，不能直接当作延迟收益。没有发出新的面板切频命令。
 - 构建入口是 [build-fast-present.sh](build-fast-present.sh)，继承高位内存、双段暂存与均衡调频。HES_FAST_PRESENT 关闭时保留同步路径。未刷入的中间版 km5OEU、gzihic 和 a8qByO 分别用作存储、内存、第一次显示实现的离线对照。
@@ -794,13 +836,13 @@ python3.14 -B hes/scripts/panel-cadence.py private/boot-log.6wyzuR
 
 ### 高位窗口的内核虚拟地址预算
 
-[ypqEYR 刷写](../private/boot-log.19VVba/flash.log)成功后未进桌面。用户照片中 kmem_range_init 的指针区申请以 0x55555555 开头，vm_kern.c 第 3241 行。未读取足够可靠的低位数字。USB 离线约 102.6 秒又回到 fastboot。旧版只回放了早期两个地址映射循环，遗漏了 XNU 创建内核子映射时的容量限制。
+ypqEYR 刷写（本地记录）成功后未进桌面。用户照片中 kmem_range_init 的指针区申请以 0x55555555 开头，vm_kern.c 第 3241 行。未读取足够可靠的低位数字。USB 离线约 102.6 秒又回到 fastboot。旧版只回放了早期两个地址映射循环，遗漏了 XNU 创建内核子映射时的容量限制。
 
 本版 4 KiB、小地址布局的内核链接起点 0xfffffff007004000，内核虚拟地址上限的下一字节为 0xfffffffc00000000。减去物理内存映射 12,870 MiB 后，理论最大剩余约 35.33 GiB，尚未扣除内核映像、随机偏移和启动元数据。实际成品的九项静态与动态预留加上 kmem_io 共 37,279.18 MiB。仅压缩器就请求 17,992.12 MiB，其中包含冻结记账所需的地址预留。即使磁盘交换关闭，该配置也要先做这项计算。vm_kern.c 中 kmem_add_extra_claims 先用无符号整数扣除预留再三等分，产生异常申请。保留原有检查及地址随机化。
 
-[8NDuel](../private/ufs-active.8NDuel/release/preflight.txt) 只在高位窗口加入两个现有的开发内核参数。[核对结果](../private/ufs-active.8NDuel/delta.txt)中，内核、信任缓存与 Data 字节一致，设备树仅每次构建使用的随机种子不同。vm_compression_limit=1048576 以 4 KiB 页计，限制压缩池上限 4 GiB。vm_max_num_swap_files=1 把冻结记账对应的地址预留限制为 1 GiB。内存压缩模式仍为 2，实际 vm_config_init 返回 swap_active=0。这些是容量上限，启动时不会一次性占用等量物理内存。
+8NDuel（本地记录） 只在高位窗口加入两个现有的开发内核参数。核对结果（本地记录）中，内核、信任缓存与 Data 字节一致，设备树仅每次构建使用的随机种子不同。vm_compression_limit=1048576 以 4 KiB 页计，限制压缩池上限 4 GiB。vm_max_num_swap_files=1 把冻结记账对应的地址预留限制为 1 GiB。内存压缩模式仍为 2，实际 vm_config_init 返回 swap_active=0。这些是容量上限，启动时不会一次性占用等量物理内存。
 
-[成品回放](../private/ufs-active.8NDuel/linked.txt)使用成品参数和 ARM64 指令。模拟的固件入口返回打包命令行，内核自行解析启动参数。重放 zone_set_map_sizes、vm_compressor_set_size、BSD 各项分配和 kmem_add_extra_claims。修正后的固定预留为 24,407.63 MiB，257 种合成布局在额外消耗 0 到 4 GiB 的范围内均能放下三个动态区，最小一块约 2,555.45 MiB。另测了固件尾部缺口。回放不能复现实机所有随机偏移、驱动占用、后续内存压力或调度行为。实机须核对 RAMWIN、VM4K 和实际首窗。压缩上限更低，长时间混用要关注是否出现新一轮压缩饱和或回写阻塞。
+成品回放（本地记录）使用成品参数和 ARM64 指令。模拟的固件入口返回打包命令行，内核自行解析启动参数。重放 zone_set_map_sizes、vm_compressor_set_size、BSD 各项分配和 kmem_add_extra_claims。修正后的固定预留为 24,407.63 MiB，257 种合成布局在额外消耗 0 到 4 GiB 的范围内均能放下三个动态区，最小一块约 2,555.45 MiB。另测了固件尾部缺口。回放不能复现实机所有随机偏移、驱动占用、后续内存压力或调度行为。实机须核对 RAMWIN、VM4K 和实际首窗。压缩上限更低，长时间混用要关注是否出现新一轮压缩饱和或回写阻塞。
 
 ```sh
 b=private/ufs-active.8NDuel
@@ -811,11 +853,11 @@ private/shim-test/bin/python -B hes/scripts/test-hes-vm.py "$b"/release/HES-E9-*
 
 ## HD224 接口刷新和触控失效
 
-2026-12-26，HES-W00 的 8NDuel 启动时面板 TE 为 120 Hz，INTF1 的 +0xac 和 +0xa4 却约每秒增加 60。核对本机 .117 的 [自动刷新配置](../private/hd224-intf.BGDg4f/autorefresh-disasm.txt)和[帧计数读取](../private/hd224-intf.BGDg4f/frames-disasm.txt)后，在 [Dv9BLD](build-intf-120.sh) 单独试验 INTF1 的自动刷新周期。保留原有 DSI 初始化、UFS、内存和均衡调频。
+2026-12-26，HES-W00 的 8NDuel 启动时面板 TE 为 120 Hz，INTF1 的 +0xac 和 +0xa4 却约每秒增加 60。核对本机 .117 的 自动刷新配置（本地记录）和帧计数读取（本地记录）后，在 [Dv9BLD](build-intf-120.sh) 单独试验 INTF1 的自动刷新周期。保留原有 DSI 初始化、UFS、内存和均衡调频。
 
 [启动检查](display/HesAutoRefresh.h)要求 120 Hz、控制器和引导缓冲区归属不变、+0x2b4 精确为 0x80000002。先要求连续 12 个 TE 内两计数各增加 6±1，再写 0x80000001。连续两次各增加 12±1 才判成功。若验证失败，仅在仍持有资源且配置仍为此次写入值时恢复并复查。对其他配置和所有权变化停止写入。[26 组主机模拟](display/test-autorefresh.cpp)和[成品 18 组 ARM64 回放](scripts/test-intf-linked.py)包含计数回绕、错误计数、只读退出、归属变化及回退。
 
-实机 AUTOCOUNT 依次为 6/6、12/12、12/12，AUTORESULT 为 2。桌面期间[双计数](../private/boot-log.pPsc7v/frame-comparison.txt)在 69 个有效窗口中为 119.96–120.07 次/秒，确认的缓冲区更换共 5,570 次。该组 CAD 没采到相邻两个 TE，不能从空直方图推断信号消失。15 对同序号早期提交的行转换中位约 3.46 毫秒，两版接近。提交到返回阶段从 17.072 降至 8.970 毫秒。场景和应用不同，不能换算为应用 FPS。[分段计数](../private/boot-log.pPsc7v/present-phases.txt)中 0–180 秒延后 1240/2311 次，后续三个区间占比 1.14%、2.69%、0.13%。原因可重叠，延后可以重试。
+实机 AUTOCOUNT 依次为 6/6、12/12、12/12，AUTORESULT 为 2。桌面期间双计数（本地记录）在 69 个有效窗口中为 119.96–120.07 次/秒，确认的缓冲区更换共 5,570 次。该组 CAD 没采到相邻两个 TE，不能从空直方图推断信号消失。15 对同序号早期提交的行转换中位约 3.46 毫秒，两版接近。提交到返回阶段从 17.072 降至 8.970 毫秒。场景和应用不同，不能换算为应用 FPS。分段计数（本地记录）中 0–180 秒延后 1240/2311 次，后续三个区间占比 1.14%、2.69%、0.13%。原因可重叠，延后可以重试。
 
 ### Dv9BLD 在系统设置中失去响应
 
@@ -825,21 +867,21 @@ private/shim-test/bin/python -B hes/scripts/test-hes-vm.py "$b"/release/HES-E9-*
 
 | 采集 | 合格区间 | 其中 HID 有入队且读指针变化 | 这些区间内的入队数 | 队列丢弃 |
 | --- | ---: | ---: | ---: | ---: |
-| [8NDuel](../private/boot-log.peYFUX/combined/touch-response.txt) | 23 | 0 | 0 | 0 |
-| [Dv9BLD 初期](../private/boot-log.pPsc7v/touch-response.txt) | 7 | 0 | 0 | 0 |
-| [Dv9BLD 失效后](../private/boot-log.GwkizH/touch-response.txt) | 7 | 6 | 1,769 | 0 |
+| 8NDuel（本地记录） | 23 | 0 | 0 | 0 |
+| Dv9BLD 初期（本地记录） | 7 | 0 | 0 | 0 |
+| Dv9BLD 失效后（本地记录） | 7 | 6 | 1,769 | 0 |
 
 入队数包含移动和抬起，无法换算为点击次数。分段统计排除了窗口之间的间隙，因此小于下文整段的 2,246 次。D7 为低频采样，队列在采样点为空不排除期间有积压。这组结果提供复测指标，还需确认当时用户确实在操作。
 
-- [续采](../private/boot-log.GwkizH/desktop-timeline.txt)中 FB 有效 HID 活动报告 9029→11152、全抬起 293→416，合计增加 2246。D7 同代尝试 9317→11563，队列丢弃未增加，读取位置有变化。[F9 保持不变的一段](../private/boot-log.GwkizH/watchdog.txt)有 450 个队列事件通过，无法由此证明指针服务和应用收到点击。
-- FE 成功换帧从 7177 到 7184，未新增同步丢失、软件计时或引导画面回退。FC 提交从 8536 到 8543，延后计数未变。[后四个稀疏区间](../private/boot-log.GwkizH/touch-response.txt)相隔 60021、59977、60020、59987 毫秒，期间两计数约 120 次/秒。静置也会如此，须与实际操作及队列一起看。此报告保留原始时钟，拒绝跨 USB 丢包、关键事件跳号和计数重置计算，未放宽常规 CAD 的 30 秒上限。
-- [内存](../private/boot-log.GwkizH/pressure.txt)采样最低空闲约 205 MiB，目标 62.5 MiB。未见旧版的低页退出或 panic。续采时 WindowServer PID 109 的系统调用继续，既有 watchdog 计数不能当作本段新增。USB 断开时未发出主机重启指令。
+- 续采（本地记录）中 FB 有效 HID 活动报告 9029→11152、全抬起 293→416，合计增加 2246。D7 同代尝试 9317→11563，队列丢弃未增加，读取位置有变化。F9 保持不变的一段（本地记录）有 450 个队列事件通过，无法由此证明指针服务和应用收到点击。
+- FE 成功换帧从 7177 到 7184，未新增同步丢失、软件计时或引导画面回退。FC 提交从 8536 到 8543，延后计数未变。后四个稀疏区间（本地记录）相隔 60021、59977、60020、59987 毫秒，期间两计数约 120 次/秒。静置也会如此，须与实际操作及队列一起看。此报告保留原始时钟，拒绝跨 USB 丢包、关键事件跳号和计数重置计算，未放宽常规 CAD 的 30 秒上限。
+- 内存（本地记录）采样最低空闲约 205 MiB，目标 62.5 MiB。未见旧版的低页退出或 panic。续采时 WindowServer PID 109 的系统调用继续，既有 watchdog 计数不能当作本段新增。USB 断开时未发出主机重启指令。
 
 ### htmtOt 触点编号对照
 
-[三卷回归](../private/ufs-active.htmtOt/stack.log)的四组完成数为 49,497、16,968、26,001、25,953，与 Dv9BLD 一致。[对比](../private/ufs-active.htmtOt/delta.txt)确认编译配置仅多 HES_HID_SLOT_IDS，root.img 和 trust.bin 摘要相同，bootshim.bin 相同。
+三卷回归（本地记录）的四组完成数为 49,497、16,968、26,001、25,953，与 Dv9BLD 一致。对比（本地记录）确认编译配置仅多 HES_HID_SLOT_IDS，root.img 和 trust.bin 摘要相同，bootshim.bin 相同。
 
-[双指回放](tests/touch_delivery.py)把内部 0 和 1 同时按下，再抬起 1。该次报告槽位 0 是抬起，槽位 1 是仍按着的 0。下一次移动时，仍按着的 0 回到槽位 0，槽位 1 从有效变为全零。按本地 [IOHIDElementPrivate 的时间戳条件](../IOHIDFamily/IOHIDFamily/IOHIDElementPrivate.cpp)和按编号维护状态的简化模型，后面的零槽会覆盖前面的 0 号触点。[Dv9BLD 回放](../private/hid-slot.WAlvBT/transition-Dv9BLD.txt)显示意外抬起，[htmtOt 回放](../private/hid-slot.WAlvBT/transition-htmtOt.txt)仍按下。仅处理 Contact Count 以内槽位的对照模型两版均保持按下。该结果能解释一次状态误判，尚无证据表明它能引起持续数分钟的失效。
+[双指回放](tests/touch_delivery.py)把内部 0 和 1 同时按下，再抬起 1。该次报告槽位 0 是抬起，槽位 1 是仍按着的 0。下一次移动时，仍按着的 0 回到槽位 0，槽位 1 从有效变为全零。按本地 [IOHIDElementPrivate 的时间戳条件](../IOHIDFamily/IOHIDFamily/IOHIDElementPrivate.cpp)和按编号维护状态的简化模型，后面的零槽会覆盖前面的 0 号触点。Dv9BLD 回放（本地记录）显示意外抬起，htmtOt 回放（本地记录）仍按下。仅处理 Contact Count 以内槽位的对照模型两版均保持按下。该结果能解释一次状态误判，尚无证据表明它能引起持续数分钟的失效。
 
 [报告生成器](package/build_goodix.py)保留 Goodix 与内部手指编号 0–9、升降沿、重试、坐标和触摸过滤。仅在第 3 号 62 字节报告提交前，将已填槽位的 Contact Identifier 加一，抬起也使用同一编号，未用槽保持全零。[本地 IOHIDEventDriver](../IOHIDFamily/IOHIDFamily/IOHIDEventDriver.cpp)遍历多个手指集合并按编号查找状态。因此真实触点与空槽同时为 0 值得排除。驱动实现和运行时处理方式仍需验证。模拟的 13,000 份报告中编号重复从 1,200 份降为 0，不能解释为实际丢失 1,200 次点击。
 
@@ -862,8 +904,8 @@ private/shim-test/bin/python -B hes/scripts/test-hid-ids-linked.py private/ufs-a
 ### FPEnhX 的换帧判据
 
 - `HES_EDGE_PRESENT=1` 限本机已确认两轮 120 Hz 的双管线模式和私有 CPU 双缓冲。写入屏障后先看到两个待处理位，待其清零后两路帧计数各前进 1，TE 相差 156,800–163,200 个 19.2 MHz 时钟，且距离提交不足 16.67 ms，才执行原有的完成检查。任一条件不满足则等原有的下一次硬件边沿。
-- 旧前台缓冲区仍须再跨过一次硬件边沿才允许覆盖。超时、地址归属变化、SMMU 故障或回滚都需要单独复查。不能用定时器唤醒次数推算新画面。测试覆盖 82 个显示模拟场景和 [18 + 10 个 ARM64 场景](../private/ufs-active.FPEnhX/linked.txt)。
-- `MARK DPU CAD` 分开记录显示接口和成功换帧。`MARK DPU PIPE` 记录尝试、符合初始条件、双计数确认、下次取缓冲区时的等待次数与总时间、保护失败次数。`MARK DPU COST` 每组仅统计连续同尺寸、同格式、同路径的成功转换，间隔超过 500 ms 重置。字段按顺序为映射、全局 GPU 等待、源检查、缓存同步、取目标缓冲、转换、复核和异步编程。未成功提交的尝试、上游合成和提交间隔没有完整覆盖。按设备时间对照 [HIDACT](../private/boot-log.lQHPpt/touch-response.txt) 及 [DVFS](../private/boot-log.lQHPpt/thermal.txt)。各计时间隔不完全相同，不将平均数直接相减当作上游耗时。
+- 旧前台缓冲区仍须再跨过一次硬件边沿才允许覆盖。超时、地址归属变化、SMMU 故障或回滚都需要单独复查。不能用定时器唤醒次数推算新画面。测试覆盖 82 个显示模拟场景和 18 + 10 个 ARM64 场景（本地记录）。
+- `MARK DPU CAD` 分开记录显示接口和成功换帧。`MARK DPU PIPE` 记录尝试、符合初始条件、双计数确认、下次取缓冲区时的等待次数与总时间、保护失败次数。`MARK DPU COST` 每组仅统计连续同尺寸、同格式、同路径的成功转换，间隔超过 500 ms 重置。字段按顺序为映射、全局 GPU 等待、源检查、缓存同步、取目标缓冲、转换、复核和异步编程。未成功提交的尝试、上游合成和提交间隔没有完整覆盖。按设备时间对照 HIDACT（本地记录） 及 DVFS（本地记录）。各计时间隔不完全相同，不将平均数直接相减当作上游耗时。
 
 ### HES 全屏 FP16 缓存同步
 
@@ -917,7 +959,7 @@ python3.14 -B hes/scripts/test-touch-response.py
 
 HES 的 GMU 目前只有一个固件上下文和一份共享描述符区，允许一个未完成的作业。下一次提交遇到未完成作业会释放提交锁睡眠，完成时可立即唤醒。125 微秒为无人查询时的后台复查间隔，250 微秒是生产者睡眠的复查上限。没有添加逐帧固定延时。切换地址空间或关闭客户端之前必须收尾。若固件超时或报错，停止提交且不推进完成值。回调分配失败则使用原同步提交。
 
-[q6DN4O 续采](../private/boot-log.C0vQTm/cadence.txt#L112)的连续拖动区间约每次显示确认有两次 WindowServer 提交。调用次数不能换算成阻塞时间。USB 解码中 ASYNC 与 FLOW、LOAD 按同一时间窗配对。issued 和 done 是区间内实际异步提交和已确认完成数，joins 为下次提交或排空时仍有待确认任务的次数。每帧微秒数中 issue_to_observed 包含固件执行和发现完成的间隔，WS_submit 包含取锁，WS_wait 包含其他线程上的等待。各时间可重叠。DIRECT 记录借用命中和回退原因。实机须核对完整画面、颜色和残影，不能仅凭寄存器确认。
+q6DN4O 续采（本地记录）的连续拖动区间约每次显示确认有两次 WindowServer 提交。调用次数不能换算成阻塞时间。USB 解码中 ASYNC 与 FLOW、LOAD 按同一时间窗配对。issued 和 done 是区间内实际异步提交和已确认完成数，joins 为下次提交或排空时仍有待确认任务的次数。每帧微秒数中 issue_to_observed 包含固件执行和发现完成的间隔，WS_submit 包含取锁，WS_wait 包含其他线程上的等待。各时间可重叠。DIRECT 记录借用命中和回退原因。实机须核对完整画面、颜色和残影，不能仅凭寄存器确认。
 
 ```sh
 HES_ASYNC_GMU=1 HES_UI_POWER=1 HES_GUARDED_SCANOUT=1 HES_FRAME_FLOW=1 HES_WS_TRIPLE=1 HES_FIXED_REFRESH=1 HES_REGION_SYNC=1 HES_EDGE_PRESENT=1 HES_NO_ISLAND=1 bash hes/build-no-notch.sh
@@ -940,8 +982,8 @@ HES 对应改动有两处。[最终确认源页面](gpu/scanout_lease.inc)与 GP
 此节仅用于追溯 aLbAJf。现行日用版已撤下三项实验，旧源码链接指向该次构建的归档。
 
 - [Snapdragon-Hackintosh 的启动参数](../Snapdragon-Hackintosh/config/unixnu.toml#L31)包括三缓冲与提前唤醒。[测试记录](../Snapdragon-Hackintosh/docs/zh-CN/benchmarks.md#L119)中的 90.02 FPS 来自 90 Hz 拖窗。119.1 FPS 来自[外屏网页动画](../Snapdragon-Hackintosh/docs/zh-CN/benchmarks.md#L53)。两项均不能当成本机的拖窗实测。NativeMetal 已有异步提交，在结束更新前排空待提交的任务。[Linux 非阻塞提交](https://docs.kernel.org/gpu/drm-kms-helpers.html#drm-atomic-nonblocking-commit-helpers)同样保留硬件完成及缓冲区回收的顺序。
-- [v9](../private/ufs-active.aLbAJf/d121-work/hes/scripts/hes_wake.py)只修改暂存副本。保留三缓冲请求、固定刷新间隔和 60 Hz 启动兜底。只有 TE 已测得 120 Hz 且两组接口计数切换验证通过，才由 [驱动](../private/ufs-active.aLbAJf/d121-work/hes/gpu/wake_observer.inc)向 WindowServer 发布 120。[提前唤醒](../private/ufs-active.aLbAJf/d121-work/hes/gpu/HesWake.h)限于同一显示对象的最近两帧，每次更新至多改一次，绝不推迟更早的请求。远期定时器和空闲桌面不变。WAKE 的 published、enabled、advanced 分别表示发布、插件读到且钩子已安装、实际返回更早时间。advanced 计数为下限，不能据此断言新画面已经显示。
-- [Sheng](../sheng/porting.toml#L89)有硬件 VBlank，约 4.92 ms 的确认均值仍然存在。HD224 为命令模式，使用与 [Wuji 同芯片实现](https://github.com/K1ym/UniXNU-wuji/blob/b17db32611406d944dd7c7b52886fee4b0bd0cf7/scripts/wuji_dpu_direct_proto.h#L84-L96)一致的 INTF1 RD_PTR。已对照本机 [MDSS](../private/running.dts#L1157) 的 0x9800000、SPI 83 和 0x18f800。仅在路由空闲、接口已验证和有待换帧时开中断。只处理位 2，不重设面板行号，不清空其他中断源。中断仅唤醒原工作循环，原有 1 ms 定时器和硬件确认仍然有效。反复漏中断或连续异常时退回定时器。
+- v9（本地记录）只修改暂存副本。保留三缓冲请求、固定刷新间隔和 60 Hz 启动兜底。只有 TE 已测得 120 Hz 且两组接口计数切换验证通过，才由 驱动（本地记录）向 WindowServer 发布 120。提前唤醒（本地记录）限于同一显示对象的最近两帧，每次更新至多改一次，绝不推迟更早的请求。远期定时器和空闲桌面不变。WAKE 的 published、enabled、advanced 分别表示发布、插件读到且钩子已安装、实际返回更早时间。advanced 计数为下限，不能据此断言新画面已经显示。
+- [Sheng](../sheng/porting.toml#L89)有硬件 VBlank，约 4.92 ms 的确认均值仍然存在。HD224 为命令模式，使用与 [Wuji 同芯片实现](https://github.com/K1ym/UniXNU-wuji/blob/b17db32611406d944dd7c7b52886fee4b0bd0cf7/scripts/wuji_dpu_direct_proto.h#L84-L96)一致的 INTF1 RD_PTR。已对照本机 MDSS（本地记录） 的 0x9800000、SPI 83 和 0x18f800。仅在路由空闲、接口已验证和有待换帧时开中断。只处理位 2，不重设面板行号，不清空其他中断源。中断仅唤醒原工作循环，原有 1 ms 定时器和硬件确认仍然有效。反复漏中断或连续异常时退回定时器。
 - SPAN 只分析相邻提交间观测到一至两笔有序完成的窗口。三段为前帧确认到首笔任务发出、首笔任务发出到最后一次观察完成、最后一次观察完成到下一帧验证。中段含任务间隙，时间相关性不能证明缓冲区归属。poll_wall 是每帧各次检查调用的总墙钟时间，含抢占及成功路径的处理。last_check_bound 包含末次未完成检查到成功返回的时间，给出软件发现确认延迟的上界。二者都与 FLOW 重叠。
 
 ### aLbAJf 精简启动试验
@@ -956,4 +998,4 @@ HES 对应改动有两处。[最终确认源页面](gpu/scanout_lease.inc)与 GP
 
 候选区域从 unixnu 分区内偏移 20 GiB 开始，最长 128 MiB。按现有布局绝对起始 LBA 为 62753280，块长 4096。该范围与 SHNGROOT、持久化窗口和末尾保留区分离。部署前需核对实机 GPT、卷标识、占用状态和原始内容，未经授权不得写入。不要用整分区 flash 命令写这个文件。部署后需要逐字节回读验证匹配，再考虑对应 boot。
 
-内核在原有介质核对完成后、Data 挂载前读取，使用单槽 READ(10)，每次最多 8 块。导入前核对摘要和尾部填充。缺失或损坏会阻止 Data 挂载，日志为 `MARK EXT seed unavailable`。成功校验显示 `MARK EXT seed verified`，随后继续原来的稀疏导入和内存盘初始化。测试覆盖命令读写范围、短读、描述文件、摘要和填充。[M6sKO1 实机已进桌面](../HANDOFF.md#m6sko1-外置-data-版已进入桌面)。`--reuse-m6` 会核对已部署包的固定摘要和 Wi-Fi 客户端签名，重新验证来宾文件及成品配对，外置内容有任何变化都会拒绝复用。
+内核在原有介质核对完成后、Data 挂载前读取，使用单槽 READ(10)，每次最多 8 块。导入前核对摘要和尾部填充。缺失或损坏会阻止 Data 挂载，日志为 `MARK EXT seed unavailable`。成功校验显示 `MARK EXT seed verified`，随后继续原来的稀疏导入和内存盘初始化。测试覆盖命令读写范围、短读、描述文件、摘要和填充。M6sKO1 实机已进桌面（本地记录）。`--reuse-m6` 会核对已部署包的固定摘要和 Wi-Fi 客户端签名，重新验证来宾文件及成品配对，外置内容有任何变化都会拒绝复用。

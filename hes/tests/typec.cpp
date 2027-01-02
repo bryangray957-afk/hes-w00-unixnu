@@ -97,6 +97,32 @@ int main(int argc,char **argv){
     }
     constexpr unsigned attached=(1u<<19),data=attached|(1u<<21);
     constexpr unsigned ssd=data|(2u<<29)|(1u<<20);
+    {
+        Fake f{};f.version=0x210;
+        constexpr unsigned cable=0x803d5804;
+        f.status(cable,Role::PowerOnly);
+        const uint64_t end=f.port.cableUntil;
+        assert(end==f.now+TypeC::cableSettleMs);
+        f.status(cable,Role::PowerOnly);
+        assert(end==f.port.cableUntil);
+        f.status(cable,Role::PowerOnly);
+        f.status(cable,Role::Host);
+        assert(f.now>=end && !f.port.cableUntil);
+        const unsigned epoch=f.port.state();
+        f.status(cable,Role::Host);
+        assert(f.port.state()==epoch);
+        f.status(0,Role::Detached);
+        f.status(cable,Role::PowerOnly);
+        f.status(ssd,Role::Host); // simple UFP need not wait
+        assert(!f.port.cableUntil);
+        f.status(0,Role::Detached);
+        f.status(cable,Role::PowerOnly);
+        f.port.expire(f.port.expires);
+        assert(f.port.role==Role::Unknown && !f.port.cableUntil);
+        f.status(cable,Role::PowerOnly);
+        f.port.reset();
+        assert(!f.port.cableUntil);
+    }
     for(unsigned v:{0x110u,0x120u,0x200u,0x210u}){
         Fake f{};f.version=v;
         f.status(0,Role::Detached);

@@ -42,8 +42,12 @@ static NSString *bytes(uint64_t n){
     HesConnectorInfo info={0};
     if(s){
         sample=CFBridgingRelease(IORegistryEntryCreateCFProperty(s,CFSTR(HES_CONNECTOR_PROPERTY),kCFAllocatorDefault,0));
-        if(hesConnectorRead(sample,&info) && (info.result&0xffff00ffu)==0xd9010002u)
-            clocks=CFBridgingRelease(IORegistryEntryCreateCFProperty(s,CFSTR("HESUSBClocks"),kCFAllocatorDefault,0));
+        if(hesConnectorRead(sample,&info)){
+            if((info.result&0xffff00ffu)==0xd9010002u)
+                clocks=CFBridgingRelease(IORegistryEntryCreateCFProperty(s,CFSTR("HESUSBClocks"),kCFAllocatorDefault,0));
+            else if((info.result>>16)==0xe60a || info.result==0xe60f0002)
+                clocks=CFBridgingRelease(IORegistryEntryCreateCFProperty(s,CFSTR(HES_USB_STOP_PROPERTY),kCFAllocatorDefault,0));
+        }
         IOObjectRelease(s);
     }
     if(!hesConnectorRead(sample,&info)){
@@ -57,7 +61,7 @@ static NSString *bytes(uint64_t n){
     last=sample;lastClocks=clocks;
     cable.stringValue=hesConnectorCable(info);
     ports.stringValue=hesConnectorDevices(info);
-    screen.stringValue=hesConnectorClocks(info,clocks) ?: hesConnectorDisplay(info);
+    screen.stringValue=hesConnectorStop(info,clocks) ?: hesConnectorClocks(info,clocks) ?: hesConnectorDisplay(info);
 }
 #endif
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {

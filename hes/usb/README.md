@@ -1,5 +1,25 @@
 # HES-W00 的 USB-C
 
+## aj79f8 之后的主机唤醒和退出
+
+aj79f8 首连 Mac 5 Gb/s。接鼠标能进入 OTG，无输入。拔出时主机阶段 7，外屏阶段 0，复位阶段 3，连接状态改变且前后角色均为 4。错误 `E60A0114` 对应芯片标识检查未通过。用户界面没有返回实际标识值，暂时无法区分短时空读、不同标识和永久故障。
+
+- [WCD 开关](HesWcdSwitch.h)按原厂 .117 已选路径先设置上下拉并退出待机，再打开 D+/D− 和均衡器。待机切换时休眠 10 ms，之后复核。AUX 和 USB 各自保存修改。扩展坞回放在退出 AUX 后逐项核对 USB 通道仍然可用，最后撤销 USB 并对比初始状态。
+- [主机电源](HesHostPower.h)参考 Baldur 和 Sheng。由 IOPM 管理根端口、设备、集线器、接口和 HID。仅在亮屏且该次主机连接仍有效时，抑制已连接并启用的根端口过早进入 U3。实际端口地址按物理基址和能力长度确认。退出时撤销，复位、端口禁用及其他寄存器访问按系统原值执行。[接口校验](../tests/usb-host-abi.py)核对 26C5035r 原写入方法、参数和底层写入调用。
+- [复位等待](HesRoleCore.h)保留同一个 500 ms 期限。仅在已启动的主机复位步骤 3，芯片标识为全零或全一时按毫秒休眠，禁止越过标识验证读取后面的寄存器。其他标识、时钟请求错误或供电丢失时停止。回接必须实测 Mac 收到新一轮设备配置。
+
+## URDGes 之后的角色切换
+
+F5YoQz 直连显示器时依次收到 `803d5804`、`801b0804` 和引脚 C 的 HPD。第一条状态暂报线缆带 USB 外设，第二条已经撤销 USB 数据功能。旧版在两条通知之间申请了主机资源。URDGes 实测插显示线即报 `E60A0114`，其主机日志没有传回，现有证据无法判定是否也是这组通知。
+
+- [TypeC](HesTypeC.h) 只对刚出现的 Cable+UFP 复用三轮 360 ms 状态查询。必须在窗口结束后再收到有效的 USB 数据角色才允许它启动主机。单独的 UFP、已经运行的扩展坞和外屏 HPD 无需等待。原厂固件继续控制供电和数据角色，拔线和状态过期会取消本轮判断。
+- [RoleCore](HesRoleCore.h) 按 `.117 dwc3_otg_start_host` 的版号判断设置 GUCTL1 和 GUCTL3。只有 1.70a 且 USB 持有高速通道时才处理 D010。退回设备模式时恢复保存的字段。对照[原厂指令](../tests/usb-stock-role.py)覆盖五种版号、两种初值和两种插头方向。
+- 与本地 BaldurUsb 和 QcomDwc3 一样，先同步终止苹果的主机服务。HES 额外核对中断、DMA 租约和本次 CB3 的归属，再连续核对两次主机状态、命令环、地址表和每个中断的事件环。满足复位后的空闲条件才省去重复的 HCRST。普通停机、残留队列或缺少退出凭证时仍走完整复位。
+- 已发出的复位遇到短暂 PIPE 停钟指示时，工作线程在原有期限内最多休眠 20 个毫秒间隔。只有门控请求和其余供电条件不变才继续确认。失去主机角色、时钟请求、映射或总线所有权时停止访问，禁止回收仍被引用的页表。详见[控制器测试](../tests/usb-qmp.cpp)和[整条角色切换回放](../tests/usb-role.cpp)。
+- 发生终止性故障时，平板「USB 文件传输」第三行保留第一次退出原因、主机阶段、外屏阶段、复位阶段与角色变化。独立的 `HESUSBStop` 只含八个数值，保留原有连接状态 ABI。主机启动失败与外屏路径退出都可能在清理时出现同一个 `E60A0114`。验证时应同时记录第三行。
+
+实机验收分为独立的三步。USB 外设需要枚举并能实际操作，外接显示器需要持续出图，回接 Mac 后需要重新枚举并能读到新的控制端点应答。只有 HPD 或显示设置中出现屏幕均不能确认出图。
+
 ## 显示线仍接着时出现 E60A000C
 
 YGn1MX 检测到外屏，但没有确认扫描时序，用户看到显示器无信号。该版本的启动和退出都走过同一个 xHCI 复位检查，照片不能区分失败发生在哪一步。
@@ -8,10 +28,22 @@ YGn1MX 检测到外屏，但没有确认扫描时序，用户看到显示器无�
 
 [原版接口核对](../tests/usb-host-abi.py)校验构建所用 26C5035r 的摘要和虚表，检查启动复位、控制器的 IOMapper 来源、命令环、两种中断分发、数据描述符、物理页查询和请求池传参，并排除六种不兼容调用。[回放](../tests/usb-role.cpp)给首次额外复位注入不完成故障。旧版四组均在首次外屏处理前返回 E60A000C，新版进入外屏处理且退出时只发一次复位。真正退出超时则保留专用映射并隔离控制器。此结果没有验证外屏链路训练或真实 OTG 设备。
 
+### pFsyM0 的主机退出记录 E60A0114
+
+pFsyM0 实机报 `E60A0114`。`0x114` 是 [RoleCore](HesRoleCore.h) 的 `HostResetOwner`：进入主机退出复位的 `halt()` 时仍确认主机所有权，随后在等待 `USBCMD.HCRST` 或 `USBSTS.CNR` 时失去 `isHost()`，因此未执行后续映射回收和 `leave()`。旧版同路径统一落到 `fail(12)`（`E60A000C`），两次记录可能来自同一个检查；单凭该码不能区分电源、时钟、PIPE、QSCRATCH 选路或控制器身份中的哪一项先变化。
+
+主机段没有可用的设备端日志回传，现有启动日志只覆盖设备会话。新版不改变退出顺序，只在主机模式的第一次失败时保留只读现场（`MARK DAILY USBCORE`：`failure`、`iso` 检查位图、`GCTL`、`select`、`branch`、`USBCMD`、`USBSTS`、`GCC10/11/27`、`ref`），并在主机退出与独占显示退出前补发 `DPTRACE`、`WCDPATH`、`DPHIST`。`hes/scripts/daily-report.py` 解析这些记录。尚未据此放宽任何判定。
+
+### URDGes 外屏和 USB 回接复测
+
+[本轮实机记录](../DRIVERS.md#urdges-实机记录--2027-01-02)确认 USB 首连 5 Gb/s。显示线插入时立即报 `E60A0114`，显示器始终无画面，换回 Mac 后未重新枚举。用户回报与 Mac 记录一致。固件、扩展坞和线材均未做独立替换对照。
+
+[隔离路径](HesDualRole.h)先停设备会话，再将 `USBCORE` 放入内存队列。只有[设备控制端点](cb3_243.h)会从这条队列向 Mac 回传记录，控制器停止后本次会话已无法读取。下一次定位需要在平板本机保留主机启动结果、第一次退出循环的原因、最后一个显示阶段以及复位检查失败项，保持诊断在换线后可读。若检查已发现电源、时钟或所有权丢失，直接记录检查时的有效值，避免诊断再次读取已不可访问的控制器。不得在仍可能有 DMA 的情况下强制回收映射。
+
 ## YGn1MX 与 F5YoQz 的 USB 实测
 
-- 2027-01-02 00:20（UTC+8）[YGn1MX](../../private/boot-log.7crq03uo/boot/live.txt) 已进桌面。开机前 Mac 的 USB 2 接口为 480 Mb/s。进入 Fastboot 后走高速分支，重启后平板 macOS 回报 `USBSPEED 5 4`，Mac 端也读到 5 Gb/s。10 Gb/s 未验证。
-- [F5YoQz](../../private/boot-log.i8bd3oin/boot/live.txt) 首连 5 Gb/s。切换到外屏并[接回 Mac](../../private/boot-log.i8bd3oin/dp-return/boot/live.txt)后能恢复通信，但一度回到 480 Mb/s。已按供电和数据角色分开重建队列。新版本还需要实际回接。
+- 2027-01-02 00:20（UTC+8）YGn1MX（本地记录） 已进桌面。开机前 Mac 的 USB 2 接口为 480 Mb/s。进入 Fastboot 后走高速分支，重启后平板 macOS 回报 `USBSPEED 5 4`，Mac 端也读到 5 Gb/s。10 Gb/s 未验证。
+- F5YoQz（本地记录） 首连 5 Gb/s。切换到外屏并接回 Mac（本地记录）后能恢复通信，但一度回到 480 Mb/s。已按供电和数据角色分开重建队列。新版本还需要实际回接。
 - F5YoQz 实传 3,113,459 字节的 H.264 样片，Mac 收到 HSB2 校验回执。旧接收窗口会生成没有扩展名的文件。新窗口支持自动识别首块或点选格式，用排他重命名避免覆盖同名文件。独立校验只证明这次 USB 文件传输成功。
 
 ### OTG 的内存范围
@@ -24,7 +56,7 @@ YGn1MX 检测到外屏，但没有确认扫描时序，用户看到显示器无�
 
 ## tjMR35 接管与当前线材
 
-用户在 tjMR35 桌面看到 `C0108000`，Mac 没有收到系统接口。见[主机观测](../../private/boot-log.4epjm8cO/link.txt)。这表示[板级接管](stock243.h)在第 16 步写入前未确认停机。旧码末尾没有状态细节，不能判断究竟是哪一个寄存器失配。后续保留现场读数的故障位。引导端点还在退出时只允许原有命令完成，遇到新命令、描述符、角色变化或失去 HALT 时停止。COREIDLE 位的变化不能单独作为接管依据。
+用户在 tjMR35 桌面看到 `C0108000`，Mac 没有收到系统接口。见主机观测（本地记录）。这表示[板级接管](stock243.h)在第 16 步写入前未确认停机。旧码末尾没有状态细节，不能判断究竟是哪一个寄存器失配。后续保留现场读数的故障位。引导端点还在退出时只允许原有命令完成，遇到新命令、描述符、角色变化或失去 HALT 时停止。COREIDLE 位的变化不能单独作为接管依据。
 
 2027-01-01，原厂 .117 配合同一个扩展坞和 Mac，UDC 报告 `configured`、`super-speed`，最大能力 `super-speed-plus`。当前路径能协商到 5 Gb/s。评估移植版时分别看 Mac 协商结果、设备角色、真实文件传输和回接表现。不能拿安卓或 Fastboot 的速度代替 macOS 的实测。
 
@@ -32,7 +64,7 @@ YGn1MX 检测到外屏，但没有确认扫描时序，用户看到显示器无�
 
 [荣耀 WIN 平板规格](https://www.honor.com/cn/shop/product/10086641215167.html?cid=132364)列出 USB 3.2 Gen 2，并说明标配线仅支持 USB 2.0。用户确认这次使用支持 10 Gb/s 或更高的线。[原厂设备树检查](dual_role.py)确认 HES 的 `maximum-speed` 为 `super-speed-plus`。原厂 `dwc3-msm.ko` 的 `dwc3_set_ssphy_orientation_flag` 将 GPIO60 原始低、高电平映射为标志 4、8，`phy-msm-ssusb-qmp.ko` 的 `msm_ssphy_qmp_init` 分别写 2、3，与 [HES 通道选择](HesQmp.h)相同。
 
-YMGwz6 [实机记录](../../private/boot-log.huAj3LcB/boot/live.txt)中 `USBROLE 1 0 0 1` 为尚未取得角色时已选 SS，`USBSPEED 5 0` 为允许 10 Gb/s、实际协商到 480 Mb/s。直连显示器时工具检测到外屏，用户确认无信号。回接 Mac 显示 `E6066383`。其中 `63` 是会话为角色变化退出，`80` 说明关闭失败，低五位为当时的 DSTS 链路状态。旧码无法区分未停机、映射撤销失败或重新申请失败。
+YMGwz6 实机记录（本地记录）中 `USBROLE 1 0 0 1` 为尚未取得角色时已选 SS，`USBSPEED 5 0` 为允许 10 Gb/s、实际协商到 480 Mb/s。直连显示器时工具检测到外屏，用户确认无信号。回接 Mac 显示 `E6066383`。其中 `63` 是会话为角色变化退出，`80` 说明关闭失败，低五位为当时的 DSTS 链路状态。旧码无法区分未停机、映射撤销失败或重新申请失败。
 
 - [控制端点](cb3_243.h)在收到角色变化时停止新的文件传输，结束两个有任务的批量端点。保持 DMA 映射，等待控制器停止，排空事件并再次检查。沿用 [Linux DWC3 的停机处理](https://github.com/torvalds/linux/blob/master/drivers/usb/dwc3/gadget.c#L2520-L2658)和本机禁止 PHY 挂起的约束。超时、地址或所有者异常都保留相关页。新码 `E610rrss` 保存退出原因 `rr` 和[失败步骤](../scripts/hes-connector-labels.h) `ss`。
 - [角色切换](HesRoleCore.h)参考 [Baldur 的 applyCoreRole](../../UniXNU-baldur/package/BaldurUsbDp/BaldurUsb.cpp#L1234)，采用 DWC3 与 PHY 分步复位、主机设置和就绪等待。四通道 DP 使用 UTMI，不复位 USB 3 PHY。保留原机 SMMU、供电协商、端点与 QMP 表。按 [DWC3 寄存器定义](https://github.com/torvalds/linux/blob/master/drivers/usb/dwc3/core.h#L619)，在具备 SS 通路时清除 `LLUCTL.FORCE_GEN1`，两端均允许 Gen 2。实际设备速率看 `USBSPEED` 和 Mac 的 `USBHOST`，主机外设速率看 `PORTSC`。
@@ -40,13 +72,13 @@ YMGwz6 [实机记录](../../private/boot-log.huAj3LcB/boot/live.txt)中 `USBROLE
 
 ### M0JBft 与扩展坞的实际速率
 
-在 [M0JBft 的主机记录](../../private/boot-log.DmgEFMc1/link.txt)中，12:33:16 的系统接口协商为 480 Mb/s，12:34:56 的 Fastboot 协商为 5 Gb/s。后者证明扩展坞当时有高速通道。平板 macOS 的速率仍需同时看 `USBSPEED` 和主机的 `UsbLinkSpeed`。
+在 M0JBft 的主机记录（本地记录）中，12:33:16 的系统接口协商为 480 Mb/s，12:34:56 的 Fastboot 协商为 5 Gb/s。后者证明扩展坞当时有高速通道。平板 macOS 的速率仍需同时看 `USBSPEED` 和主机的 `UsbLinkSpeed`。
 
 [watch190.py](../scripts/watch190.py) 的 `--follow-ss` 支持从 SuperSpeed 的 Fastboot 切到同一物理口上的高速 USB 2 诊断接口。Genesys 扩展坞的两个父设备必须一直在场，端口号一致，另一侧原先空闲。只有原端口腾空、HES 描述符和接口吻合后才读取 D9。这个选择不改变 Fastboot 的配对和写入目标。[回放](../scripts/test-boot-events.py)覆盖双向切换、端口占用、断开扩展坞和错误接口。
 
 ### GUNeI2 的复位超时
 
-平板显示 `E6111200`。[主机记录](../../private/boot-log.9K0LyVCP/link.txt)中，11:04:31 引导接口消失，11:20:34 同一端口再次出现 Fastboot，中间没有系统 USB 枚举。该码表示初始命令经过等待仍忙，在 USB 端点、事件队列、SMMU 路由与 CB3 检查通过后发出了一次 `DCTL.CSFTRST`，200 ms 内未见清位。旧码没有保存时钟源，无法断定当时 PIPE 是否运行。
+平板显示 `E6111200`。主机记录（本地记录）中，11:04:31 引导接口消失，11:20:34 同一端口再次出现 Fastboot，中间没有系统 USB 枚举。该码表示初始命令经过等待仍忙，在 USB 端点、事件队列、SMMU 路由与 CB3 检查通过后发出了一次 `DCTL.CSFTRST`，200 ms 内未见清位。旧码没有保存时钟源，无法断定当时 PIPE 是否运行。
 
 原来的复位位于 [Stock243](stock243.h) 之前。HES 的 [UsbConfigDxe 和 UsbfnDwc3Dxe 顺序](../D243-stock-usb.md#固件证据)以及 [Baldur 的时钟选择](../../UniXNU-baldur/package/BaldurUsbDp/BaldurUsb.cpp#L2221)都先确认时钟源。调整后，先确认无其他驱动接管，在保留停机、旧地址和路由检查的同时复用原厂参考时钟、M31、中继器和 PCS 检查。PIPE 未运行时用 UTMI，运行时保留已有 SS 路径。切时钟期间只读常开寄存器，保持会话断开。
 
@@ -54,15 +86,15 @@ YMGwz6 [实机记录](../../private/boot-log.huAj3LcB/boot/live.txt)中 `USBROLE
 
 ### VbH8Qh 的 EP1 OUT 命令未退出
 
-VbH8Qh 在主机直连启动，平板显示 `E60E2810`。[Mac 记录](../../private/boot-log.rlwcb_e2/link.txt)中只出现 Fastboot，随后两条总线均没有 HES 设备。该码来自 `DEPCMD(2).CMDACT`，对应设备侧批量 OUT。控制器的这次选速发生在新队列建立之前。读到忙位只能说明命令状态未清，不能推断有数据仍在传输。[同一接口的 CC 记录](../../private/boot-log.rlwcb_e2/physical.txt)显示被动线缆速度字段为 0，另外验证 5 或 10 Gb/s 时需要支持相应速率的连接。
+VbH8Qh 在主机直连启动，平板显示 `E60E2810`。Mac 记录（本地记录）中只出现 Fastboot，随后两条总线均没有 HES 设备。该码来自 `DEPCMD(2).CMDACT`，对应设备侧批量 OUT。控制器的这次选速发生在新队列建立之前。读到忙位只能说明命令状态未清，不能推断有数据仍在传输。同一接口的 CC 记录（本地记录）显示被动线缆速度字段为 0，另外验证 5 或 10 Gb/s 时需要支持相应速率的连接。
 
 处理位置在[冷启动预检](hs243.h)与[设备端软复位](reset178.h)。若物理端点 2 或 3 在 20 毫秒后仍报告同一命令，先检查设备端已停机、端点未启用、事件长度与计数为零、旧地址没有变化、USB 流关闭及 CB3 不持有页表。仅在这个一次性接管窗口写设备端 `DCTL.CSFTRST`。从不写命令寄存器来伪造完成，也不访问遗留的 DMA 指针。复位后重新读两组端点寄存器、事件队列和路由，任一步未通过就停止。已在运行的设备、热插拔、OTG 和外屏通道均不会调用这个分支。
 
-参考 [YLP 的 DWC3 设备复位](../../private/ylp-daily2/honor-mainline-linux-kernel/drivers/usb/dwc3/core.c#L319)、[Baldur 的接管顺序](../../UniXNU-baldur/package/BaldurUsbCdc/Dwc3.c#L575)和 [HES 的 D172 至 D176 记录](../D60.md#d173-设备端一次软复位)。[回放](test-hs243.cpp)覆盖两种引导通道、旧事件地址、INTMASK 和 25 种端点及故障条件。`USBBOOT 1 0` 表示设备端复位后确认旧 OUT 命令已清且引导时的 PIPE 未运行。旧命令若自行完成，不产生这个记录。`E61112xx` 表示复位超时，`E6111700` 表示复位后命令仍忙。是否枚举要再看 `USBSPEED` 和 Mac 的 `USBHOST`。
+参考 YLP 的 DWC3 设备复位（本地记录）、[Baldur 的接管顺序](../../UniXNU-baldur/package/BaldurUsbCdc/Dwc3.c#L575)和 [HES 的 D172 至 D176 记录](../D60.md#d173-设备端一次软复位)。[回放](test-hs243.cpp)覆盖两种引导通道、旧事件地址、INTMASK 和 25 种端点及故障条件。`USBBOOT 1 0` 表示设备端复位后确认旧 OUT 命令已清且引导时的 PIPE 未运行。旧命令若自行完成，不产生这个记录。`E61112xx` 表示复位超时，`E6111700` 表示复位后命令仍忙。是否枚举要再看 `USBSPEED` 和 Mac 的 `USBHOST`。
 
 ### UfUsZC 选速前退出
 
-用户确认系统已进桌面，USB 面板显示 `E60E0102`。[Mac 端记录](../../private/boot-log.9IfvyMef/link.txt)里扩展坞下的 Fastboot 退出后，未观察到新的 HES 设备。这个错误来自 [jointStart](../display/joint.inc) 选速时的 `Qmp::Handoff`。当前设备会话在建立控制端点之前就停了。旧码未保留子步骤，无法单凭它判断具体寄存器或线材。
+用户确认系统已进桌面，USB 面板显示 `E60E0102`。Mac 端记录（本地记录）里扩展坞下的 Fastboot 退出后，未观察到新的 HES 设备。这个错误来自 [jointStart](../display/joint.inc) 选速时的 `Qmp::Handoff`。当前设备会话在建立控制端点之前就停了。旧码未保留子步骤，无法单凭它判断具体寄存器或线材。
 
 后续修改将[双角色启动](stock243.h)和[设备模式接通](HesRoleCore.h)分开。接管引导固件时保持 HS 会话无效，若有旧 SS 在位信号则撤销。完成物理层选择和设备复位后才依次发布两个信号。原先设备端独立探针的顺序保留。[选速前](HesQmp.h)先确认电源、参考时钟、UTMI/PIPE 选路和控制器停机，确认无旧队列或活动命令再解除物理层挂起。对迟到的停机或批量端点完成最多等 20 毫秒，超时不清除命令位、不释放活动队列。引导固件留下的 USB 独占通道可以在接收器失锁后重训，外屏占用的通道不得重置。
 
@@ -79,7 +111,7 @@ VbH8Qh 在主机直连启动，平板显示 `E60E2810`。[Mac 记录](../../priv
 
 ### CEytWe 断开后的停机检查
 
-[设备端](../../private/boot-log.0qaxjeub/boot/live.txt) `USBROLE 1 0 0 3` 表示选了 SS 路径，`USBSPEED 5 0` 表示实际是 USB 2。[Mac](../../private/boot-log.0qaxjeub/link.txt)同样记录 480 Mb/s。用户接显示器后报告 `E60B3200`。在该版 `parkPort` 中地址检查已经通过，但 `selectSpeed` 在关闭高速物理层前返回 `Handoff`。当时的一个代码覆盖了控制器、参考时钟、物理层三项检查。只有这个代码不能确定具体是哪项，也不能据此判断显示器训练结果。
+设备端（本地记录） `USBROLE 1 0 0 3` 表示选了 SS 路径，`USBSPEED 5 0` 表示实际是 USB 2。Mac（本地记录）同样记录 480 Mb/s。用户接显示器后报告 `E60B3200`。在该版 `parkPort` 中地址检查已经通过，但 `selectSpeed` 在关闭高速物理层前返回 `Handoff`。当时的一个代码覆盖了控制器、参考时钟、物理层三项检查。只有这个代码不能确定具体是哪项，也不能据此判断显示器训练结果。
 
 - [原厂 .117 回放](../tests/usb-stock-role.py)在 DSTS 的低 22 位随轮询变化时仍按 `DEVCTRLHLT` 停机。给[本机切换测试](../tests/usb-role.cpp)注入同样的变化，修改前复现 `E60B3200`。新实现只在停用设备会话时略过这组动态字段的相等比较，仍对两次停止位、非法总线读、四个端点、地址、事件环和 DMA 所有权把关。
 - [释放高速链路](HesQmp.h)时根据时钟、复位、供电和共用通道状态确认归属。拔线后不再要求接收器锁定。训练新链路时保留接收器检查。[独占显示器](HesDualRole.h)不再重复复位设备控制器，接回电脑时重新训练、复位和建立端点。
@@ -87,7 +119,7 @@ VbH8Qh 在主机直连启动，平板显示 `E60E2810`。[Mac 记录](../../priv
 
 ### JKT5Ej 切换到显示器时退出
 
-[平板](../../private/boot-log.Pbv4qOiS/boot/live.txt)记录 `USBROLE 1 0 0 1`、`USBSPEED 5 0`。[Mac](../../private/boot-log.Pbv4qOiS/link.txt)在同一接口记录 480 Mb/s、`passive (1, 0)`。这里的 0 是该接口被动线缆响应的 [USB 速率字段](https://codebrowser.dev/linux/linux/include/linux/usb/pd_vdo.h.html#366)。[查线脚本](../scripts/hes_cable.py)单独比对 HES 所在端口，身份不明时返回未知。此记录只对应连接 Mac 的那一次，不能解释换上转接线后的无信号。
+平板（本地记录）记录 `USBROLE 1 0 0 1`、`USBSPEED 5 0`。Mac（本地记录）在同一接口记录 480 Mb/s、`passive (1, 0)`。这里的 0 是该接口被动线缆响应的 [USB 速率字段](https://codebrowser.dev/linux/linux/include/linux/usb/pd_vdo.h.html#366)。[查线脚本](../scripts/hes_cable.py)单独比对 HES 所在端口，身份不明时返回未知。此记录只对应连接 Mac 的那一次，不能解释换上转接线后的无信号。
 
 平板报 `E60B0000`。在这版 [角色管理](HesDualRole.h)里，只有清理设备地址或退出高速链路失败才返回这个值。退出发生在独占 DP 启动之前，单凭这个值无法分辨哪一步失败。Type-C 的插入通知可以独立到达。
 
@@ -97,7 +129,7 @@ VbH8Qh 在主机直连启动，平板显示 `E60E2810`。[Mac 记录](../../priv
 
 ### yRhQQY 的回接失败
 
-[实机](../../private/boot-log.qlZvycxg/boot/live.txt)在 44.176 秒枚举，`USBSPEED 5 0` 与 Mac 端 `480000000` 一致。换到显示器后无信号，[Mac 端口记录](../../private/boot-log.qlZvycxg/cable.txt)在 22:51:41 断开。平板回接后报 `E6106307`，表示检测到角色变化后控制器一直没有置位 `DSTS.DEVCTRLHLT`。这里的 `07` 是停止步骤，不能据此判断当时处在 U3。没有回接后的链路训练记录。
+实机（本地记录）在 44.176 秒枚举，`USBSPEED 5 0` 与 Mac 端 `480000000` 一致。换到显示器后无信号，Mac 端口记录（本地记录）在 22:51:41 断开。平板回接后报 `E6106307`，表示检测到角色变化后控制器一直没有置位 `DSTS.DEVCTRLHLT`。这里的 `07` 是停止步骤，不能据此判断当时处在 U3。没有回接后的链路训练记录。
 
 - [停机与复位](cb3_243.h)参考 [YLP 的 DWC3 退出处理](../../honor-ylp-linux/kernel/0019-ylp-usb.patch#L1291)、[设备会话撤销](../../honor-ylp-linux/kernel/0064-ylp-dwc3-roles.patch)和 [DWC3 设备复位等待](https://github.com/torvalds/linux/blob/master/drivers/usb/dwc3/core.c#L348-L395)。先撤销 QSCRATCH 的会话和 SS 在位信号，清除保持连接，留出约 100 ms 排空事件。只有同一会话、同一私有队列、没有活动命令、供电与控制器角色均正常时，步骤 7 才允许执行一次设备软复位。最多轮询 10 次，每次 20 ms，再等 50 ms。
 - i96QAL 在复位后只接受原队列或完全清空的队列。停机、端点、挂起位和队列必须通过检查才释放 DMA 页。失败保留映射，界面保留故障步骤。`USBHALT` 记录会话退出原因、复位前的链路状态和退出步骤。复位成功不代表已经重新枚举。
@@ -115,7 +147,7 @@ VbH8Qh 在主机直连启动，平板显示 `E60E2810`。[Mac 记录](../../priv
 
 ### i96QAL 的两处实机断点
 
-[本次启动](../../private/boot-log.XmSgatxA/boot/live.txt)在 43.791 秒出现 HES 设备，Finder 在 74.894 秒启动。Mac 也报告 480 Mb/s。[回接记录](../../private/boot-log.XmSgatxA/cable.txt)显示 23:23:41 断开，23:24:19 检测到线缆，两条总线都没有重新枚举。平板显示 `E6106318`，外屏无信号。约 23:25:49 主机看到 Fastboot。
+本次启动（本地记录）在 43.791 秒出现 HES 设备，Finder 在 74.894 秒启动。Mac 也报告 480 Mb/s。回接记录（本地记录）显示 23:23:41 断开，23:24:19 检测到线缆，两条总线都没有重新枚举。平板显示 `E6106318`，外屏无信号。约 23:25:49 主机看到 Fastboot。
 
 - `USBROLE 1 0 7 24816` 的 7 表示写后读回异常，`24816 >> 2` 等于 `0x183c`，是 USB TXB 的 `+0x3c`。原厂表写 `0x1f`，实际读回字节没有保存在日志中。`USBSPEED 0 0` 表示设备已经回退到 HS 后才开始协商。该证据无法判断线缆或 PHY 的最高速率。
 - [新顺序](HesQmp.h)参照原厂 .117 `phy-msm-ssusb-qmp.ko` 中 `msm_ssphy_qmp_init` 的写表循环（模块内 `0xe9c..0xec4`）及 [Linux 的逐通道写表](https://github.com/torvalds/linux/blob/master/drivers/phy/qualcomm/phy-qcom-qmp-common.h#L34-L50)。按原序写 166 项，屏障后确认电源和时钟。通道寄存器不再逐项作为就绪条件。与 [Iceland](../../iceland/package/usb/IcelandDwc3.cpp#L383-L415) 一样，启动 PCS 后确认 PHY 状态和 PIPE 时钟，再核对 GPIO60 和时钟选择。超时保留 USB 2 回退。
@@ -154,7 +186,7 @@ VbH8Qh 在主机直连启动，平板显示 `E60E2810`。[Mac 记录](../../priv
 
 ## 电脑看到平板但没有接口
 
-8eERIU 首次枚举时 Mac 记录了 [480 Mbps 和配件连接限制](../../private/boot-log.SzXhmNQn/host-detail.log)。此时桌面已可用。若 Mac 提示[允许 USB 配件连接](https://support.apple.com/zh-cn/102282)，解锁后仅允许这次要用的配件即可。无需降低系统安全设置或反复重启平板。
+8eERIU 首次枚举时 Mac 记录了 480 Mbps 和配件连接限制（本地记录）。此时桌面已可用。若 Mac 提示[允许 USB 配件连接](https://support.apple.com/zh-cn/102282)，解锁后仅允许这次要用的配件即可。无需降低系统安全设置或反复重启平板。
 
 [主机记录](../scripts/watch190.py)从 IORegistry 读取 UsbLinkSpeed。USBHOST 的 link_bps 是 Mac 端协商结果。interfaces=pending 表示尚无接口，权限提示和正常枚举初期都可能出现。interfaces=present 才说明主机看到接口。实际吞吐需另看传输统计。
 

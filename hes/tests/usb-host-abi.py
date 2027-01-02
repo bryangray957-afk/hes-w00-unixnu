@@ -115,6 +115,12 @@ class Collection:
 
 def verify(kc):
     op = kc.expect
+    # The board uses Sheng/Baldur's 26C5035r 32-bit register accessor.
+    # The original writes only (base+offset, value) through the I/O helper.
+    kc.method(XHCI, 420*8, 'AppleUSBXHCI10regWrite32Eyjj')
+    op(0xb46c77c, 'add', 'x0, x1, w2, uxtw')
+    op(0xb46c780, 'mov', 'x1, x3')
+    kc.branch(0xb46c784, 'b', 'ml_io_write32')
     # Power-up runs the inherited reset before starting its own schedule.
     kc.method(XHCI, 400*8, 'AppleUSBXHCI5reset')
     op(0xb466a04, 'mov', 'x17, #0xc80')
@@ -195,7 +201,7 @@ if __name__ == '__main__':
     # Substitute one incompatible operation at a time in the test reader
     # (e.g. pass mapper as x2 instead of x3). No change to the collection.
     original = collection.ins
-    for pc, substitute in ((0xb466a04, 0xb2489b0), (0xb4577b8, 0xb45776c),
+    for pc, substitute in ((0xb46c780, 0xb46c77c), (0xb466a04, 0xb2489b0), (0xb4577b8, 0xb45776c),
                            (0xb478b70, 0xb47898c), (0xb2c3df0, 0xb2c3c54),
                            (0xb2c40d0, 0xb2c40d4), (0xb2c90f8, 0xb2c90f4)):
         with patch.object(collection, 'ins', lambda a: original(substitute if pc == a else a)):
@@ -205,4 +211,4 @@ if __name__ == '__main__':
                 require(str(err).endswith(hex(pc)), 'negative test')
             else:
                 raise AssertionError(f'accepted incompatible argument at {pc:#x}')
-    print("HES 26C5035r: xHCI reset, provider IOMapper, interrupters, command ring, DMA buffers, physical lookup, request pool and six negative controls OK")
+    print("HES 26C5035r: xHCI write32, reset, provider IOMapper, interrupters, command ring, DMA buffers, physical lookup, request pool and seven negative controls OK")

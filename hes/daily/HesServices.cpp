@@ -59,7 +59,7 @@ extern volatile int32_t native_adsp_stats[16],native_audio_service[8];
 extern volatile uint32_t native_wifi_stats[29],native_bt_stats[16];
 extern volatile int32_t native_audio_stats[16];
 extern unsigned hes_wifi_session,hes_join_state;
-extern uint32_t hes_bt_live[7],hes_bt_frame_stats[6],hes_bt_health[39],hes_bt_recovery[6],hes_bt_board[3];
+extern uint32_t hes_bt_live[7],hes_bt_frame_stats[6],hes_bt_health[55],hes_bt_recovery[6],hes_bt_board[3];
 extern volatile uint32_t qbt_transport_activity[4];
 extern uint32_t hes_bt_tty_stats[7],hes_bt_services[3];
 #ifdef HES_BT_HW_PROFILE
@@ -116,6 +116,31 @@ void btSnapshot(unsigned sec){
     const unsigned query=f(8),results=f(15),done=f(28),cancel=f(29);
     snprintf(classic,sizeof classic,"MARK DAILY BTCLASSIC %u %u %u %u %u %u %u %u %u %u %u %u %u",
         query,done,cancel,results,f(30),f(31),f(32),f(33),f(34),f(35),f(36),f(37),f(38));
+    char hid[128];
+    const auto brInputs=f(39),leInputs=f(40),scanKind=f(45);
+    snprintf(hid,sizeof hid,"MARK DAILY BTHID %u %u %u %u %u %u %u %u %u %u",
+        brInputs,leInputs,f(41),f(42),f(43),f(44),scanKind,f(46),f(47),f(48));
+    static unsigned prevBr,prevLe,prevScan,prevInterval,prevWindow;
+    if(sec%30==18 || prevBr!=brInputs || prevLe!=leInputs || prevScan!=scanKind ||
+       prevInterval!=f(46) || prevWindow!=f(47)){
+        hes_record(hid);
+        prevBr=brInputs;prevLe=leInputs;prevScan=scanKind;
+        prevInterval=f(46);prevWindow=f(47);
+    }
+    static unsigned previousFocus[6];
+    bool changed=false;
+    for(unsigned i=0;i<6;++i){
+        const unsigned v=f(49+i);
+        changed|=previousFocus[i]!=v;
+        previousFocus[i]=v;
+    }
+    const auto *v=previousFocus;
+    char focus[96];
+    snprintf(focus,sizeof focus,"MARK DAILY BTFOCUS %u %u %u %u %u %u",
+             v[0],v[1],v[2],v[3],v[4],v[5]);
+    // Must coincide with the 3 s snapshot cadence. Periodically resend
+    // even the idle values so a dropped first change isn't ambiguous.
+    if(changed || sec%30==15)hes_record(focus);
     char recovery[104];
     snprintf(recovery,sizeof recovery,"MARK DAILY BTRECOVER %u %u %u %u %u %u",
         count(hes_bt_recovery),count(hes_bt_recovery+1),count(hes_bt_recovery+2),
@@ -155,6 +180,8 @@ void btSnapshot(unsigned sec){
         publish("HESBtAddress",addr+sizeof("MARK DAILY BTADDR ")-1);
         publish("HESBtDelivery",delivery+sizeof("MARK DAILY BTDELIVERY ")-1);
         publish("HESBtClassic",classic+sizeof("MARK DAILY BTCLASSIC ")-1);
+        publish("HESBtInput",hid+sizeof("MARK DAILY BTHID ")-1);
+        publish("HESBtFocus",focus+sizeof("MARK DAILY BTFOCUS ")-1);
         publish("HESBtRecovery",recovery+sizeof("MARK DAILY BTRECOVER ")-1);
         char board[60];
         snprintf(board,sizeof board,"%u %u %u",count(hes_bt_board),count(hes_bt_board+1),count(hes_bt_board+2));

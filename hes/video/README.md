@@ -1,5 +1,7 @@
 # HES-W00 Iris VPU 4.0 硬解（VideoToolbox 半虚拟化）
 
+**2027-01-02 更新**　实机已确认 Iris 视频硬解可用。YGn1MX 记录到 456 帧硬件输出。以下保留早期错误记录和复测方法。
+
 ## 验证硬件输出
 
 Qs8sRT 曾有解码输出增长，后续同时出现依赖帧错误与固件致命状态。从 qWxOkF 起加入[恢复逻辑](hes-iris-recovery.patch)以及[错误回放](../tests/video-iris.py)。F5YoQz 的样片传输已校验，但 QuickTime 打开后没有窗口，不能据此确认该次播放。

@@ -6,7 +6,9 @@ namespace hesusb {
 // wcd_usbss_switch_update(1|2,1), wcd_usbss_display_port_switch_update.
 // WCD939x is also carrying USB2 on the dock. Journal only owned bits,
 // including attempted transfers whose acknowledgement never arrived.
-struct WcdAux {
+// The USB and DP workers keep separate journals. When DP shares a dock
+// with USB, its undo must restore the *active host's* pull/standby state.
+struct WcdFields {
     struct Edit {uint16_t reg;uint8_t mask,before;};
     static constexpr unsigned limit=12;
     Edit undo[limit]{};
@@ -55,7 +57,7 @@ struct WcdAux {
         // .117 waits for standby exit before the next transaction.
         // A lost ACK can also mean the write took effect.
         if(reg==0x419 && !(after&0x10))w.pause(10000);
-        if(reg==0x403 && !(after&0x60))w.pause(35);
+        if(reg==0x403 && (bits&0x60) && !(after&0x60))w.pause(35);
         uint8_t back;
         if(!sent || !read(w,reg,back) || ((after^back)&bits))return reject(5,reg);
         return true;
@@ -69,6 +71,16 @@ struct WcdAux {
         }
         return true;
     }
+    // HES-W00 .117 switch_update(...,1) executes pd_pu_enable and
+    // standby_control_locked before dispatching to either path. This
+    // board has wcd-usb-sbu-compliance. USB alone must leave SBU alone.
+    template<class Wire> bool wake(Wire &w){
+        return change(w,0x002,0x20,0) && change(w,0x02c,0x20,0) &&
+               change(w,0x01f,1,1) && change(w,0x022,1,1) &&
+               change(w,0x419,0x10,0);
+    }
+};
+struct WcdAux : WcdFields {
     template<class Wire> bool enable(Wire &w,bool reverse){
         uint8_t sw=0,sel=0;
         if(!read(w,0x403,sw) || !(sw&0x80))return reject(6,0x403);
@@ -78,9 +90,7 @@ struct WcdAux {
         if((sw&0x18) && ((sw&0x18)!=0x18 || (sel&0x3c)!=0x14))return reject(8,0x404);
         // wcd-usb-sbu-compliance on this board keeps both SBU pulls low.
         if(!change(w,0x025,1,0) || !change(w,0x029,1,0) ||
-           !change(w,0x002,0x20,0) || !change(w,0x02c,0x20,0) ||
-           !change(w,0x01f,1,1) || !change(w,0x022,1,1) ||
-           !change(w,0x419,0x10,0) || !change(w,0x081,7,1) ||
+           !wake(w) || !change(w,0x081,7,1) ||
            !change(w,0x080,0xe0,0xe0) || !change(w,0x403,0x60,0) ||
            !change(w,0x404,0xc0,reverse?0x80:0x40) || !change(w,0x403,0x60,0x60))
             return false;

@@ -36,13 +36,16 @@ template<class K> struct EarlyUsb243 {
 static unsigned state=0;
 static unsigned hes_typec_state(){return state;}
 static void IOSleep(unsigned);
-static void hes_record(const char *msg){assert(!strncmp(msg,"MARK DAILY USBROLE ",19));}
+static void hes_record(const char *msg){
+    assert(!strncmp(msg,"MARK DAILY USBROLE ",19) ||
+           !strncmp(msg,"MARK DAILY USBCORE ",19));
+}
 #include "../usb/HesDualRole.h"
 using Manager=PortManager<Memory>;
 using Dev=Manager::Device;
 static constexpr unsigned device=unsigned(Role::Device)|8,host=unsigned(Role::Host)|16,
     detached=unsigned(Role::Detached)|24,again=unsigned(Role::Device)|32;
-enum Path {OK,Busy,OtherMux,RepeatFail,Stopped,TornDown,FailedClose,FailedAttach,BadSync,AllocFail,RoleChange,Alien,LiveTimeout,NoEarlyReset,ResetOnExitStalls};
+enum Path {OK,Busy,OtherMux,RepeatFail,Stopped,TornDown,FailedClose,FailedAttach,BadSync,AllocFail,RoleChange,Alien,LiveTimeout,NoEarlyReset,ResetOnExitStalls,FamilyReset,DriverFailure,DisplayFailure,IdReturns,IdMissing};
 static Path path=OK;
 static bool usingMux,usingRep,started;
 static unsigned polls=0,stops=0,mode=0,updates=0,links=0;
@@ -51,6 +54,9 @@ static unsigned loads,lookups,after,detachAt;
 static bool mismatch;
 static unsigned holdDock,nextPower,parkWait;
 extern "C" {
+static HesUsbStop terminal{};
+void hes_usb_failed(const HesUsbStop *stop){terminal=*stop;}
+unsigned hes_dp_link_stage(unsigned){return displayActive?4u:0u;}
 void hes_typec_wait(unsigned expected){
     assert(expected==state && !JointTransition::held && !jointCb && !started &&
            !Manager::pages.published && Dev::state==2 && Sim::hw->board.parked);
@@ -81,6 +87,7 @@ bool hes_dp_link_update(unsigned expected,unsigned value,bool ss){
         assert((hesdp::Alt::lanes(mode)==2 && started)==ss);
         assert((jointCb!=nullptr)==started);
         displayActive=hesdp::Alt::connected(value);
+        if(path==DisplayFailure && started)return false;
         if(!started && updates>=holdDock)state=detached;
     }
     return true;
@@ -89,6 +96,9 @@ bool hes_dp_link_end(){
     if(displayActive){++links;displayActive=false;}
     return true;
 }
+void hes_dp_link_history(){}
+void hes_wcd_history(){}
+void hes_dp_report(){}
 int hes_usb_repeater(bool on){
     if(on){
         assert(!displayActive && !usingRep && !usingMux && !jointCb && !started);
@@ -109,7 +119,8 @@ int hes_usb_dpdm(bool on){
 }
 static const HostBinding *session;
 static uint64_t window,size;
-bool hes_host_start(volatile uint32_t *reg,unsigned expected,const HostBinding *map){
+bool hes_host_start(volatile uint32_t *reg,unsigned expected,const HostBinding *map,unsigned *stage){
+    *stage=(path==FailedAttach || path==DriverFailure)?6:7;
     assert(!started && expected==state && state==host && Manager::pages.published);
     assert(jointCb && Dev::registry.mask==Manager::pages.ceiling-1);
     assert(usingRep && (usingMux || path==Busy) && (Sim::hw->d[68]&0x3000)==0x1000);
@@ -117,7 +128,7 @@ bool hes_host_start(volatile uint32_t *reg,unsigned expected,const HostBinding *
         assert(Sim::hw->mode==Sim::StuckHost && !Sim::hw->resetWrites);
         Sim::hw->mode=Sim::Normal;
     }
-    if(path==FailedAttach)return false;
+    if(path==FailedAttach || path==DriverFailure)return false;
     assert(map && !Manager::pages.mapped && !Manager::pages.nleases);
     session=map;
     const HostRequest req{
@@ -140,7 +151,7 @@ void hes_host_observe(volatile uint32_t *reg,unsigned *){
         assert(Manager::pages.fault()==4 && Manager::pages.nleases==1);
         return; // no unplug event: the worker must see the latch
     }
-    state=detached;
+    state=(path==IdReturns || path==IdMissing)?(host+8):detached;
 }
 bool hes_host_stop(){
     assert(jointCb && Manager::pages.published);
@@ -157,9 +168,26 @@ bool hes_host_stop(){
         assert(jointCb[0x7f0/4]==~0u);
         session=nullptr;
     }
+    if(path==IdReturns || path==IdMissing){
+        Sim::hw->idGap=path==IdMissing?520:21;
+        Sim::hw->resetWait=30;
+        Sim::hw->idValue=~0u;
+        // The Type-C generation changed while role was still Host.
+        // A complete unplug is visible by the end of synchronous stop.
+        assert(state==host+8);state=detached;
+    }
     if(path==BadSync)jointCb[0x7f4/4]=1;
     if(path==Alien)jointLo^=4096;
     if(path==ResetOnExitStalls)Sim::hw->mode=Sim::StuckHost;
+    if(path==FamilyReset){
+        Sim::hw->host[8]=0;Sim::hw->host[9]=1;
+        Sim::hw->host[6]=0x800;
+        Sim::hw->mode=Sim::StuckHost; // extra HCRST would hang
+    }
+    if(path==DisplayFailure || path==DriverFailure){
+        Sim::hw->loseRole=3;
+        Sim::hw->resetWait=30;
+    }
     started=false;return true;
 }
 }
@@ -173,7 +201,7 @@ struct Fixture {
     alignas(4096) uint32_t gr[1024]{},attr[1024]{},cb[1024]{};
     Manager port{{s.board,s.qmp,s.host},gr,attr,cb,{0x13908,0x80303,0x4ffff,0x80010,0x8ff10},true,true};
     Fixture(){
-        Memory::reset();state=host;polls=stops=mode=updates=links=0;
+        terminal={};Memory::reset();state=host;polls=stops=mode=updates=links=0;
         loads=lookups=after=detachAt=holdDock=nextPower=parkWait=0;mismatch=false;
         usingRep=usingMux=started=false;session=nullptr;
         jointCb=nullptr;jointMapped=cb;
@@ -415,6 +443,55 @@ int main(){
         assert(Dev::state==3 && jointCb && Dev::registry.usbQuarantined);
         assert(f.s.host[8]==unsigned(running) && f.s.host[8+6]==(running?0u:64u));
     }
+    // aj79f8: mouse attached, no DP, new generation 4->4 then detach.
+    // Stop before freeing any mapping on real loss. A temporary blank
+    // signature permits exactly one reset and the normal Mac replug.
+    for(auto which:{IdReturns,IdMissing})for(bool ss:{false,true}){
+        Fixture f;path=which;f.port.superAllowed=ss;unsigned tries=0;
+        const unsigned rc=f.port.work([&](){
+            if(!tries++){state=host;return 0xe6066300u;}
+            assert(state==again && !jointCb && !displayActive && Dev::state==0);
+            Dev::state=2;
+            return 46u;
+        },[]{return true;});
+        assert(!updates && polls==1 && !links && stops==1 && f.s.resetWrites==1);
+        if(which==IdMissing){
+            assert(rc==0xe60a0114 && terminal.result==rc && tries==1);
+            assert(Dev::registry.usbQuarantined && jointCb && Manager::pages.published);
+            assert(terminal.cause==2 && terminal.start==7 && !terminal.display && terminal.reset==3);
+            assert(terminal.previous==4 && terminal.next==4 && (terminal.checks&4095)==511);
+        }else assert(rc==46 && tries==2 && !terminal.result && f.port.clean());
+    }
+    puts("HES aj79f8: OTG mouse 7/0/3 4->4 ID loss, pinned failure and Mac reconnect OK");
+    // URDGes: both exits can report HostResetOwner. Preserve the
+    // initial cause and the last DP phase across monitor -> Mac.
+    for(auto which:{DriverFailure,DisplayFailure,FamilyReset})
+    for(unsigned pin:{3u,4u,5u,6u})for(unsigned polarity:{0u,256u}){
+        Fixture f;path=which;unsigned tries=0;
+        mode=pin|(hesdp::Alt::pinMux(pin)<<6)|polarity|hesdp::Alt::hpd;
+        auto run=[&](){
+            if(!tries++){state=host;return 0xe6066300u;}
+            assert(path==FamilyReset && state==again && !jointCb && Dev::state==0);
+            Dev::state=2;
+            return 46u;
+        };
+        const unsigned rc=f.port.work(run,[]{return true;});
+        if(which==FamilyReset){
+            assert(rc==46 && f.port.clean() && tries==2 && !terminal.result);
+            assert(!f.s.resetWrites && f.port.core.retiredClean && stops==1);
+        }else{
+            assert(rc==0xe60a0114 && terminal.result==rc && tries==1);
+            assert(Dev::registry.usbQuarantined && jointCb && Manager::pages.published);
+            assert(terminal.previous==4 && terminal.next==4 && terminal.reset==3);
+            assert((terminal.checks&0xfff)==0x7ff && f.s.resetWrites==1);
+            assert(terminal.cause==(which==DriverFailure?1u:3u));
+            assert(terminal.start==(which==DriverFailure?6u:7u));
+            assert(terminal.display==(which==DriverFailure?0u:4u));
+            state=again;
+            assert(terminal.result==rc && terminal.next==4 && Dev::state==3);
+        }
+    }
+    puts("HES E60A0114: prior family reset, distinct exit cause, retained local state and replug OK");
     // YGn1MX E60A000C. An extra HCRST before handing a fresh idle
     // controller to the family prevents even the first DP update.
     for(auto which:{NoEarlyReset,ResetOnExitStalls})

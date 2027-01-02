@@ -197,6 +197,8 @@ def radio(dest):
         (dest/'IcelandPciePhyTable.h').write_text(
             phy
             + 'extern "C" {\n'
+            + 'extern IcelandPciePhyReg hes_wifi_phy_seq[256];\n'
+            + 'extern uint32_t hes_wifi_phy_count;\n'
             + 'IcelandPciePhyReg hes_wifi_phy_seq[256] = {};\n'
             + 'uint32_t hes_wifi_phy_count = 0;\n'
             + '}\n')

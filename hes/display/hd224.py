@@ -30,6 +30,12 @@ def generate(out, high=False):
         (out/'HesRates.h').write_text(
             '// Public CI zero-initialized slots for local post-build injection\n'
             'extern "C" {\n'
+            'extern unsigned hd60[13];\n'
+            'extern unsigned hd90[15];\n'
+            'extern unsigned hd120[15];\n'
+            'extern unsigned hd165[13];\n'
+            'extern unsigned hd185[13];\n'
+            'extern unsigned hd240[13];\n'
             'unsigned hd60[13] = {};\n'
             'unsigned hd90[15] = {};\n'
             'unsigned hd120[15] = {};\n'

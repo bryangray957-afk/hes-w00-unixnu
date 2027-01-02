@@ -50,8 +50,12 @@ def tables():
     import os
     if os.getenv('HES_PUBLIC_CI')=='1':
         return ('#define HES_PUBLIC_CI_BT_RF_RUNTIME 1\n'
-                'extern "C" hes::HamiltonRfByte hesRf117[252] = {};\n'
-                'extern "C" uint32_t hesRf117Count = 0;\n')
+                'extern "C" {\n'
+                'extern hes::HamiltonRfByte hesRf117[252];\n'
+                'extern uint32_t hesRf117Count;\n'
+                'hes::HamiltonRfByte hesRf117[252] = {};\n'
+                'uint32_t hesRf117Count = 0;\n'
+                '}\n')
     nvm, rows = records()
     parts = ['static constexpr hes::HamiltonRfByte hesRf117[]={']
     for tag,off,value in rows:

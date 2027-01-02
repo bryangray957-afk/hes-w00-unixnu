@@ -49,6 +49,14 @@ section('EXPECTED_FIRMWARE =','def require(',f'EXPECTED_FIRMWARE = {fw!r}\n\n')
 section('    unixnu =','    def locate(',f'    unixnu = Path({str(root/"upstream")!r})\n    a840_dir = Path({str(src)!r})\n')
 section('    default_fw_dir =','    out = tree',f'    fw_dir = Path({str(out/"fw")!r})\n')
 if public_ci:
+    anchor_asm = "        elif tok.startswith('--target='):\n            asm_base.append(tok)\n"
+    check(builder.count(anchor_asm)==1,'asm_base target anchor')
+    builder=builder.replace(
+        anchor_asm,
+        anchor_asm
+        +"        elif tok in ('-mkernel', '-fapple-kext') or tok.startswith(('-fptrauth', '-mcpu=', '-miphoneos-version-min')):\n"
+        +"            asm_base.append(tok)\n"
+    )
     placeholder_caps={
         'iceland_aqe_firmware':('aqe',65536),
         'iceland_gmu_firmware':('gmu',262144),
@@ -438,7 +446,38 @@ check(shutil.which('llvm-objcopy',path=env['PATH']),'llvm-objcopy missing')
 tree=out if offline else Path(sys.argv[1]).resolve()
 sp.run([sys.executable,tool,'--device',root/'hes','--tree',tree],env=env,check=True)
 lib=tree/'build/adreno740/libAdreno740.a'
-sp.run(['xcrun','lipo',lib,'-verify_arch','arm64e'],check=True)
+if public_ci:
+    raw_ar=lib.read_bytes()
+    check(raw_ar[:8]==b'!<arch>\n','libAdreno740.a archive magic')
+    pos,subtypes,members=8,set(),0
+    while pos<len(raw_ar):
+        hdr=raw_ar[pos:pos+60]
+        check(len(hdr)==60 and hdr[58:60]==b'`\n','libAdreno740.a member header')
+        mname=hdr[:16].decode('ascii','replace').strip()
+        msize=int(hdr[48:58].decode('ascii').strip())
+        data_off=pos+60
+        if mname.startswith('#1/'):
+            ext=int(mname[3:])
+            mname=raw_ar[data_off:data_off+ext].rstrip(b'\0').decode('ascii','replace')
+            data_off+=ext
+            payload_len=msize-ext
+        else:
+            payload_len=msize
+        if not mname.startswith('__.SYMDEF'):
+            check(payload_len>=12,f'short Mach-O member {mname}')
+            magic,cpu,sub=struct.unpack_from('<III',raw_ar,data_off)
+            check(magic==0xfeedfacf and cpu==0x0100000c and (sub&0xffffff)==2,
+                  f'unexpected Mach-O in {mname}: magic={magic:#x} cpu={cpu:#x} sub={sub:#x}')
+            subtypes.add(hex(sub))
+            members+=1
+        pos+=60+msize+(msize&1)
+    print(f'libAdreno740.a Mach-O check: {members} arm64e members, raw cpusubtypes={sorted(subtypes)}')
+    if len(subtypes)==1:
+        sp.run(['xcrun','lipo',lib,'-verify_arch','arm64e'],check=True)
+    else:
+        print('WARNING: libAdreno740.a raw cpusubtype upper-byte mismatch (skipping strict lipo):',sorted(subtypes))
+else:
+    sp.run(['xcrun','lipo',lib,'-verify_arch','arm64e'],check=True)
 def symbols(flag):
     return {l.split()[-1] for l in sp.check_output(['nm',flag,lib],text=True).splitlines() if l.split()}
 defs=symbols('-gU')

@@ -11,6 +11,7 @@
 #include <kern/thread_call.h>
 #include "HesTypeC.h"
 #include "HesConnectorInfo.h"
+#include "HesHostPower.h"
 #include "HesHostPages.h"
 #include "HesHostMapper.inc"
 
@@ -23,6 +24,8 @@ IOReturn armcpu_spi_mask(uint32_t,bool);
 void hes_record(const char *);
 void hes_host_static_init() __asm__("__GLOBAL__sub_I_HesHost.cpp");
 unsigned hes_typec_state();
+uintptr_t hesHostPhysical(uintptr_t) __asm__("_ml_vtophys");
+extern unsigned hes_panel_dark;
 }
 namespace {
 constexpr unsigned line=32+0x85,bytes=0x8000;
@@ -37,15 +40,39 @@ static void logHost(unsigned stage,unsigned a=0,unsigned b=0,unsigned c=0){
 }
 
 // DWC_usb31 MMIO requires two 32-bit accesses with the latch word last.
-// Keep the family driver's native 32-bit accesses and MaxIntrs.
+// Use the original 32-bit accessor, including its ordering and I/O tracing.
 class HesDwc3Xhci final : public AppleUSBXHCI {
     OSDeclareDefaultStructors(HesDwc3Xhci)
+    unsigned epoch=0,capLength=0,ports=0,guarded=0;
 public:
+    void watchRoot(Page base,unsigned expected){
+        capLength=base[0]&255;
+        ports=base[1]>>24;
+        __atomic_store_n(&epoch,expected,__ATOMIC_RELEASE);
+    }
+    void retireRoot(){__atomic_store_n(&epoch,0u,__ATOMIC_RELEASE);}
+    unsigned heldU3()const{return __atomic_load_n(&guarded,__ATOMIC_RELAXED);}
     uint32_t XHCI_DESIRED_POWER() override {return 3;}
     uint64_t XHCI_READ64(void *base,uint32_t off) override {
         Page p=reinterpret_cast<Page>(static_cast<uint8_t *>(base)+off);
         uint32_t lo=p[0];
         return lo|(uint64_t(p[1])<<32);
+    }
+    void XHCI_WRITE32(void *base,uint32_t off,uint32_t value) override {
+        using Power=hesusb::RootPower;
+        if(Power::suspend(value)){
+            const unsigned expected=__atomic_load_n(&epoch,__ATOMIC_ACQUIRE);
+            auto *p=reinterpret_cast<Page>(static_cast<uint8_t *>(base)+off);
+            if(expected && !__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE) &&
+               hes_typec_state()==expected &&
+               Power::root(controller,capLength,ports,hesHostPhysical(uintptr_t(p))) &&
+               Power::connected(*p) && __atomic_load_n(&epoch,__ATOMIC_ACQUIRE)==expected &&
+               hes_typec_state()==expected){
+                value&=~Power::strobe;
+                __atomic_fetch_add(&guarded,1u,__ATOMIC_RELAXED);
+            }
+        }
+        AppleUSBXHCI::XHCI_WRITE32(base,off,value);
     }
     void XHCI_WRITE64(void *base,uint32_t off,uint64_t value) override {
         Page p=reinterpret_cast<Page>(static_cast<uint8_t *>(base)+off);
@@ -228,7 +255,7 @@ hesusb::ObservedDevice peripheral;
 static_assert(unsigned(hesusb::Role::Host)==4 && unsigned(hesusb::Role::Device)==3 &&
               unsigned(hesusb::Role::Detached)==1 && unsigned(hesusb::Role::Display)==5);
 struct HostTree {
-    unsigned devices,interfaces,hid,disks;
+    unsigned devices,interfaces,hid,disks,requested,awake;
     unsigned signature() const {
         return (devices&255)|((interfaces&255)<<8)|((hid&255)<<16)|((disks&255)<<24);
     }
@@ -241,21 +268,25 @@ struct HostTree {
             if(!s || s->isInactive() || s->metaCast("IOUserClient"))continue;
             const bool port=s->metaCast("AppleUSBHostPort")!=nullptr;
             const bool dev=s->metaCast("IOUSBHostDevice")!=nullptr;
+            const bool hub=s->metaCast("AppleUSBHub") || s->metaCast("AppleUSBHostHub");
+            const bool iface=s->metaCast("IOUSBHostInterface")!=nullptr;
+            const bool input=s->metaCast("IOUSBHostHIDDevice") || s->metaCast("AppleUserHIDDevice");
             if(dev)devices++;
-            if(s->metaCast("IOUSBHostInterface"))interfaces++;
-            if(s->metaCast("IOUSBHostHIDDevice") || s->metaCast("AppleUserHIDDevice"))hid++;
+            if(iface)interfaces++;
+            if(input)hid++;
             if(s->metaCast("IOBlockStorageDevice"))disks++;
-            // Limit PM requests to the new host tree. Leave the device
-            // controller, the rest of the SoC and class drivers alone.
-            if((port || dev) && s->getProperty("IOPowerManagement") &&
-               !s->getProperty("HESUSBPortReady")){
-                const unsigned long want=port?3UL:2UL;
-                s->makeUsable();
-                const auto normal=s->changePowerStateTo(want);
-                const auto client=s->changePowerStateToPriv(want);
-                if(normal==kIOReturnSuccess && client==kIOReturnSuccess &&
-                   s->getPowerState()>=want)
-                    s->setProperty("HESUSBPortReady",kOSBooleanTrue);
+            // Only this host subtree. Let IOPM order and acknowledge the
+            // transitions. Never synthesize driver setPowerState callbacks.
+            if((port || dev || hub || iface || input) && s->getProperty("IOPowerManagement") &&
+               !__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE)){
+                const unsigned long want=port?3UL:dev?2UL:s->maxCapabilityForDomainState(kIOPMPowerOn);
+                const bool first=!s->getProperty("HESUSBPortReady");
+                const auto change=hesusb::RootPower::request(*s,want,first);
+                if(change)++requested;
+                if(change==2){
+                    ++awake;
+                    if(first)s->setProperty("HESUSBPortReady",kOSBooleanTrue);
+                }
             }
             visit(s,depth+1);
         }
@@ -303,6 +334,7 @@ int registered;
 // computer reconnects. Do not infer a transfer rate from the PHY clock.
 struct Seen {
     unsigned tree,port[2],sequence,changes;
+    unsigned requested,awake,heldU3;
     void sample(unsigned signature,unsigned a,unsigned b){
         ++changes;
         if(!signature && !(a&1) && !(b&1))return;
@@ -348,6 +380,7 @@ extern "C" void hes_host_report(){
         dmaStats={};
     }
     if(!seen.changes || owner || driver)return;
+    logHost(15,seen.requested,seen.awake,seen.heldU3);
     char msg[96];
     snprintf(msg,sizeof msg,"MARK DAILY OTG %u %u %u %u %u",seen.sequence,seen.changes,
              seen.tree,seen.port[0],seen.port[1]);
@@ -387,6 +420,7 @@ extern "C" int hes_host_ready(bool request){
 extern "C" bool hes_host_stop(){
     observed.post(0,0,0,0);
     if(!owner)return stopMapper(!driver) && !driver;
+    if(driver)driver->retireRoot();
     // Apple must finish all client and storage termination while the DMA
     // context and interrupts are still live. Refuse to recycle a busy nub.
     if(!owner->terminate(kIOServiceSynchronous) ||
@@ -396,15 +430,18 @@ extern "C" bool hes_host_stop(){
         return false;
     }
     owner->drain();
+    if(driver)seen.heldU3=driver->heldU3();
     owner->leavePower();
     OSSafeReleaseNULL(driver);
     owner->removeProperty("iommu-parent");
     OSSafeReleaseNULL(owner);
     return stopMapper(true);
 }
-extern "C" bool hes_host_start(Page base,unsigned expected,const hesusb::HostBinding *link){
+extern "C" bool hes_host_start(Page base,unsigned expected,const hesusb::HostBinding *link,unsigned *step){
+    *step=1;
     if(registered!=1 || owner || dma || !link || !base || hes_typec_state()!=expected ||
        hesusb::roleOf(expected)!=hesusb::Role::Host)return false;
+    *step=3;
     auto *nub=OSTypeAlloc(HesUsbHostNub);
     auto *range=IODeviceMemory::withRange(controller,bytes);
     OSArray *memory=range?OSArray::withCapacity(1):nullptr;
@@ -422,17 +459,24 @@ extern "C" bool hes_host_start(Page base,unsigned expected,const hesusb::HostBin
     OSSafeReleaseNULL(range);
     if(!prepared){OSSafeReleaseNULL(nub);logHost(3);return false;}
     owner=nub;
+    *step=14;
     if(!startMapper(nub,*link)){logHost(14);return false;}
+    *step=11;
     if(!nub->joinPower()){logHost(11);return false;}
+    *step=4;
     if(!nub->route(base)){logHost(4,base[1],base[6]);return false;}
     nub->registerService();
+    *step=5;
     driver=OSTypeAlloc(HesDwc3Xhci);
     if(!driver || !driver->init() || !driver->attach(nub)){
         logHost(5);return false;
     }
+    *step=6;
+    driver->watchRoot(base,expected);
     if(hes_typec_state()!=expected || !driver->start(nub)){
         driver->detach(nub);logHost(6);return false;
     }
+    *step=12;
     driver->makeUsable();
     const auto normal=driver->changePowerStateTo(3);
     const auto client=driver->changePowerStateToPriv(3);
@@ -440,6 +484,7 @@ extern "C" bool hes_host_start(Page base,unsigned expected,const hesusb::HostBin
         IOSleep(10);
     logHost(12,unsigned(driver->getPowerState()),unsigned(normal),unsigned(client));
     if(hes_typec_state()!=expected)return false;
+    *step=7;
     seen={};seen.sequence=hesusb::generationOf(expected);
     logHost(7,base[0],base[1],base[6]);
     return true;
@@ -448,6 +493,8 @@ extern "C" void hes_host_observe(Page base,unsigned *last){
     if(!owner || !driver || !base || !last)return;
     HostTree tree{};
     tree.visit(driver,0);
+    seen.requested+=tree.requested;
+    seen.awake+=tree.awake;
     volatile uint32_t *op=base+(base[0]&255)/4;
     const unsigned p0=op[0x400/4],p1=base[1]>>24>=2?op[0x410/4]:0;
     const unsigned key=tree.signature(),speed=(p0&0x3c03)|((p1&0x3c03)<<16);

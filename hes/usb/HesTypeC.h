@@ -53,6 +53,11 @@ struct TypeC {
     alignas(8) uint8_t packet[QCOM_UCSI_MAX_MESSAGE];
     unsigned bytes,sequence,raw,staged,attempts,errors,compactReads;
     uint64_t due,deadline,expires;
+    // A powered cable can announce a downstream function before PD
+    // negotiation removes it. Confirm that function on a later status.
+    // Reuse the existing host-status timer, never wait in a GLINK callback.
+    uint64_t cableUntil;
+    static constexpr unsigned hostPollMs=360,cableSettleMs=3*hostPollMs;
     Role role;
     bool waiting,changed,again,haveStatus,connectChange;
     unsigned state() const {return (sequence<<3)|unsigned(role);}
@@ -69,7 +74,7 @@ struct TypeC {
     }
     void reset(){
         publish(Role::Unknown);
-        wire={}; phase=Idle; due=deadline=expires=0;
+        wire={}; phase=Idle; due=deadline=expires=cableUntil=0;
         bytes=raw=staged=attempts=0;
         misses=lastCci=lastSize=lastRc=lastFailure=lastPhase=lastCommand=lastFault=0;
         command=Status;
@@ -79,7 +84,7 @@ struct TypeC {
     }
     void expire(uint64_t now){
         if(expires && now>=expires){
-            expires=0;raw=0;
+            expires=cableUntil=0;raw=0;
             publish(Role::Unknown);
         }
     }
@@ -130,11 +135,22 @@ struct TypeC {
             // USB data role and power direction are independent on a PD dock.
             // Firmware owns source/sink and VBUS. Do not request a swap.
             const bool edge=(raw&(1u<<14))!=0;
-            publish(next,edge && !connectChange);
+            const bool fresh=edge && !connectChange;
+            // HES-W00 F5YoQz: 803d5804 (cable + UFP) -> 801b0804
+            // (same cable, no USB) -> pin C + HPD. Starting xHCI at
+            // the first report forces a reset in the middle of DP entry.
+            // Do not delay an ordinary UFP, a live dock, or DP itself.
+            if(next==Role::Host && wire.partner==kUcsiPartnerCableUfp &&
+               (role!=Role::Host || fresh)){
+                if(!cableUntil || fresh)cableUntil=now+cableSettleMs;
+                if(now<cableUntil)next=Role::PowerOnly;
+                else cableUntil=0;
+            }else cableUntil=0;
+            publish(next,fresh);
             connectChange=edge;
             attempts=0;
             expires=now+3500;
-            due=now+(next==Role::Host?360:1000);
+            due=now+(next==Role::Host || cableUntil?hostPollMs:1000);
         }else due=now;
         changed=again=haveStatus=sentStatus=false;
     }

@@ -2,11 +2,16 @@
 
 [简体中文](README.md) · [Board guide](hes/PORT.md) · [Driver notes](hes/DRIVERS.md)
 
-This experimental UniXNU port boots macOS 27.3 (26C5035r) on the HES-W00 (SM8850P, Adreno 840). Finder and Dock have appeared on hardware. Landscape touch, manual brightness and Wi-Fi have worked across test builds. The 2304 × 1440 panel has switched between 60 and 165 Hz, though transitions can fail and scrolling can stall.
+This UniXNU port boots macOS 27.3 (26C5035r) on the HONOR WIN Pad HES-W00 (SM8850P, Adreno 840). Finder, Dock, landscape touch, manual brightness and Wi-Fi have worked on hardware.
 
-On F5YoQz, both the tablet running macOS and the connected Mac reported a **5 Gb/s USB link**. File transfer throughput remains unmeasured. The fan returned multiple tachometer readings, and the panel switched between 60 and 165 Hz in both directions. The panel device tree carries six stock DFPS timings (60/90/120/165/185/240 Hz); since `GUNeI2` the display work loop switches between a quiet 60 Hz mode and the startup-confirmed high rate with the stock LP DCS commands, and the device log already records confirmed switches and failed-switch rollback. Lamp power and the ADSP service were previously gated on the audio graph, so an audio init failure also silenced the lighting service; the current candidate build (`M0JBft`) decouples both, pending on-device verification. An earlier build, qWxOkF, rebooted after the desktop went black. The cause remains unknown.
+## Hardware highlights
 
-On the Qs8sRT test build, touch and both haptic actuators responded. The standalone Bluetooth panel found the test accessory, while System Settings did not. Hardware video decoding produced output alongside firmware errors. Chassis lighting did not turn on.
+- **240 Hz display** · The 2304 × 1440 panel works at its highest refresh rate. Switching between 60 and 165 Hz has also been tested. Application frame rates vary with workload.
+- **Bluetooth** · A keyboard connected and typed successfully on `krTnEO`. Bluetooth audio and automatic reconnection after reboot still need separate tests.
+- **[Iris VPU 4.0](hes/video/README.md)** · Hardware video decoding works on the tablet. The decoder reported 456 output frames on `YGn1MX`. Codec and resolution coverage remains open.
+- **USB and cooling** · Both ends negotiated a 5 Gb/s USB link. The fan reported 6,996 and 7,151 rpm at a target of 7,000 rpm.
+
+On the first `krTnEO` boot, the display stopped updating after about four minutes. Rebooting the same build restored desktop rendering. See the [device logs and observations](hes/DRIVERS.md).
 
 The [January 1 audit](hes/AUDIT-61b17e2.md) covers 64 findings. The team changed code for 60, implemented a temporary solution for one and found insufficient evidence for three. The source update covers USB connection detection, display diagnostics and [XNU timeout handling](hes/patches/xnu/PATCHES.md). See [desktop history](hes/BALDUR.md) and [daily board configuration](hes/board-daily.toml).
 

@@ -19,6 +19,14 @@ def build(env):
     require(len(slots)==427 and abi['base_slots']==272 and
             abi['macros']=={'292':'XHCI_DESIRED_POWER','419':'XHCI_READ64','421':'XHCI_WRITE64'},
             'HES AppleUSBXHCI ABI changed')
+    # Iceland leaves this method opaque. Both 26C5035r Sheng and Baldur
+    # describe the same 32-bit MMIO accessor. Check its original address,
+    # type and slot before using their declaration in the HES copy only.
+    require(slots[420]==(0xfffffe000b46c778,0xcf44) and
+            abi['methods']['420']==dict(name='opaque420_269576',returns='void',parameters=''),
+            'HES xHCI write32 declaration changed')
+    abi['methods']['420']=dict(name='opaque420_100041',returns='void',parameters='void *,uint32_t,uint32_t')
+    abi['macros']['420']='XHCI_WRITE32'
     # Reuse the IOKit override list of the same macOS build. Read only
     # interface declarations, not the OnePlus board, PHY or role code.
     ref=(pkg/'usb/build_usb.py').read_text()
@@ -56,7 +64,7 @@ def build(env):
         elif i>=abi['base_slots']:
             require(symbol.startswith('__ZN11HesDwc3Xhci'),f'unexpected xHCI override {symbol}')
             patched.append(i)
-    require(patched==[292,419,421],f'HES xHCI hooks {patched}')
+    require(patched==[292,419,420,421],f'HES xHCI hooks {patched}')
     for sym,_,kind in names:
         if kind!=1 or '12AppleUSBXHCI' not in sym or sym in targets:continue
         div=env['discriminator'](sym[1:])

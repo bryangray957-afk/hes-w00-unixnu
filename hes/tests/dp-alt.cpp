@@ -43,6 +43,28 @@ int main(int argc,char **argv){
         return 0;
     }
     assert(argc==1);
+    // Real F5YoQz Type-C statuses. A cable losing its USB function
+    // during PD must not take the controller through Host on its way
+    // to the display. Exercise both orders of PAN and connector status.
+    for(bool panFirst:{false,true})for(unsigned pin:{3u,4u,5u,6u})for(unsigned flip:{0u,1u}){
+        Port s;
+        auto status=[&](unsigned raw,uint64_t now){
+            s.cc.staged=raw;s.cc.haveStatus=true;s.cc.complete(now);
+            return roleOf(s.current());
+        };
+        assert(status(0x202a0800,1)==Role::Device);
+        assert(status(0,30)==Role::Detached);
+        assert(status(0x803d5804,100)==Role::PowerOnly && s.cc.cableUntil);
+        if(panFirst)s.alt(0,pin,flip,64);
+        assert(status(0x801b0804,461)==(panFirst?Role::Display:Role::PowerOnly));
+        assert(!s.cc.cableUntil);
+        if(!panFirst)s.alt(0,pin,flip,64);
+        assert(roleOf(s.current())==Role::Display && Alt::connected(s.dp()));
+        assert(Alt::pin(s.dp())==pin && Alt::flipped(s.dp())==bool(flip));
+        assert(status(0,1600)==Role::Detached && !s.dp());
+        assert(status(0x202a0800,2000)==Role::Device);
+    }
+    puts("HES F5YoQz: 16 cable/PD/PAN orders, DP-only before xHCI, Mac reattach OK");
     for(unsigned mux=0;mux<5;mux++)for(unsigned p=0;p<=7;p++)
     for(unsigned o=0;o<=3;o++){
         Port s;s.cc.publish(Role::Host);

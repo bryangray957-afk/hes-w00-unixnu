@@ -446,7 +446,7 @@ def bluetooth():
     s=(pkg/'bluetooth/IcelandBluetoothProbe.cpp').read_text()
     s='#include "HesBtHealth.h"\n#include "HesHamilton.h"\n#include "HesBtBridge.h"\n#include "HesBtRecovery.h"\n'+s
     s=once(s,'volatile uint32_t native_bt_stats[16] = {};','''volatile uint32_t native_bt_stats[16] = {};
-uint32_t hes_bt_live[7] = {},hes_bt_health[39]={},hes_bt_recovery[6]={},hes_bt_board[3]={};
+uint32_t hes_bt_live[7] = {},hes_bt_health[55]={},hes_bt_recovery[6]={},hes_bt_board[3]={};
 void read_random(void *,unsigned);
 int hes_bt_epoch_active(uint32_t);
 int hes_bt_private_ack(const uint8_t *);
@@ -454,6 +454,9 @@ extern unsigned hes_panel_dark;
 uint32_t hes_bt_tx_take(uint8_t *,uint32_t,uint32_t *);''')
     s+='''\nextern "C" int hes_bt_private_ack(const uint8_t *e){
         return observedBt.address.ownsReply(e);
+    }
+    extern "C" void hes_bt_foreground(bool active){
+        observedBt.foreground(active,nowMs());
     }
 '''
     # Observe complete frames in the existing H4 parser. The radio worker
@@ -698,7 +701,9 @@ static unsigned btServe(BtCtx *b){''')
                 (h.address.firstError<<8)|h.address.firstStatus,
                 h.connectable,h.discoverable,h.inquiryDone,h.inquiryCancelled,
                 h.access,h.units,h.mode,h.formats,h.filter,h.nameRequests,h.nameReplies,h.shortEir,
-                h.adjustedMasks};
+                h.adjustedMasks,h.brInputs,h.leInputs,h.appearances,h.responses,h.named,h.badAd,
+                h.scan.kind,h.scan.interval,h.scan.window,h.scan.policy,
+                h.requests(),h.focused,h.focusAccepted,h.brLinks,h.leLinks,h.directed};
             static_assert(sizeof health==sizeof hes_bt_health,"HES Bluetooth counters");
             for(unsigned i=0;i<sizeof health/sizeof health[0];++i)__atomic_store_n(&hes_bt_health[i],health[i],__ATOMIC_RELAXED);
             const unsigned open=qbt_transport_active();

@@ -281,7 +281,7 @@ extern "C" int hes_usb_dpdm(bool host){
     if(!host && !path.pending())return 0;
     WcdWire wire;
     bool ok=wire.init() && path.apply(wire,host);
-    if(!wire.report(!host,ok,path.otherMux?2:1))return -2;
+    if(!wire.report(!host,ok,path.reason,path.faultReg))return -2;
     if(!ok){
         if(path.pending())return -2;
         return path.otherMux?-3:-1;
@@ -292,7 +292,7 @@ extern "C" int hes_usb_dpdm(bool host){
 extern "C" int hes_dp_aux_switch(bool on,bool reverse){
     Serial guard;
     if(!guard.locked)return -2;
-    if(!WcdWire::retire() || path.pageDirty){
+    if(!WcdWire::retire() || path.restorePage){
         history[2+!on].save({SwitchTrace::Ownership,2});return -2;
     }
     if(!on && !aux.pending())return 0;

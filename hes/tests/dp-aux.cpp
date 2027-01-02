@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "../usb/HesWcdAux.h"
+#include "../usb/HesWcdSwitch.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -9,7 +10,7 @@ struct Codec {
     unsigned count=0,fail=0,writes=0;
     uint8_t page=3;
     uint8_t data[0x500]{};
-    bool stale=false,reached=false,blocked=false,waking=false,trace=false;
+    bool stale=false,reached=false,blocked=false,waking=false,trace=false,hosting=false;
     int actual=-1;
     Codec(){
         data[0x403]=0xf8;data[0x404]=0x14;data[0x415]=0x80;
@@ -48,7 +49,8 @@ struct Codec {
             case 0x419:bits=0x10;break;
             case 0x80:bits=0xe0;break;
             case 0x81:bits=7;break;
-            case 0x403:bits=0x60;break;
+            case 0x403:bits=hosting?0x18:0x60;break;
+            case 0x415:assert(hosting);bits=0x80;break;
             case 0x404:bits=0xc0;assert(!(data[0x403]&0x60));break;
             default:assert(false);
             }
@@ -78,6 +80,35 @@ static unsigned run(bool rev,unsigned failure=0,bool reached=false){
     assert(!aux.pending() && before.page==w.page && !memcmp(before.data,w.data,sizeof w.data));
     return w.count;
 }
+// A dock uses both paths. Restore only AUX first, without putting the
+// still-owned D+/D- switch back into standby. Repeat for lost ACK before
+// and after each write, including a page select on the undo path.
+static unsigned dock(bool reverse,unsigned fail=0,bool reached=false){
+    Codec w;
+    WcdSwitch host;
+    WcdAux aux;
+    w.hosting=true;
+    w.data[0x403]=0x80;w.data[0x415]=0;
+    const Codec initial=w;
+    assert(host.apply(w,true) && host.pending());
+    assert(w.data[0x403]==0x98 && w.data[0x415]==0x80 && (w.data[0x419]&0x10)==0);
+    const Codec usb=w;
+    w.hosting=false;w.count=0;w.fail=fail;w.reached=reached;
+    bool ok=aux.apply(w,true,reverse);
+    if(ok){
+        assert(w.data[0x403]==0xf8 && w.data[0x404]==(reverse?0x94:0x54));
+        ok=aux.apply(w,false,false);
+    }
+    const unsigned transactions=w.count;
+    assert(ok==!fail);
+    w.blocked=false;
+    assert(aux.apply(w,false,false) && !aux.pending());
+    assert(w.page==usb.page && !memcmp(usb.data,w.data,sizeof w.data));
+    w.hosting=true;
+    assert(host.apply(w,false) && !host.pending());
+    assert(w.page==initial.page && !memcmp(initial.data,w.data,sizeof w.data));
+    return transactions;
+}
 int main(int argc,char **argv){
     if(argc==2 && !strcmp(argv[1],"--stock")){
         for(bool reverse:{false,true}){
@@ -96,6 +127,8 @@ int main(int argc,char **argv){
     unsigned tests=0;
     for(bool reverse:{false,true}){
         Codec all;WcdAux mux;
+        const unsigned steps=dock(reverse);
+        for(unsigned i=1;i<=steps;i++)for(bool reached:{false,true})dock(reverse,i,reached);
         all.data[0x080]=0x1f;
         assert(mux.apply(all,true,reverse) && all.data[0x080]==0xff);
         assert(mux.apply(all,false,reverse) && all.data[0x080]==0x1f);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 #include "HesRoleCore.h"
+#include "HesConnectorInfo.h"
 #include "HesHostPages.h"
 #include "../dp/HesAltMode.h"
 extern "C" {
@@ -8,8 +9,13 @@ unsigned hes_dp_state(unsigned);
 void hes_typec_wait(unsigned);
 bool hes_dp_link_update(unsigned,unsigned,bool);
 bool hes_dp_link_end();
+void hes_dp_link_history();
+void hes_wcd_history();
+void hes_dp_report();
 int hes_host_ready(bool);
-bool hes_host_start(volatile uint32_t *,unsigned,const hesusb::HostBinding *);
+bool hes_host_start(volatile uint32_t *,unsigned,const hesusb::HostBinding *,unsigned *);
+unsigned hes_dp_link_stage(unsigned);
+void hes_usb_failed(const HesUsbStop *);
 void hes_host_observe(volatile uint32_t *,unsigned *);
 bool hes_host_stop();
 int hes_usb_repeater(bool);
@@ -33,6 +39,24 @@ inline void logRole(unsigned step,unsigned reason=0,unsigned extra=0){
     snprintf(line,sizeof line,"MARK DAILY USBROLE %u %u %u %u",step,hes_typec_state(),reason,extra);
     hes_record(line);
 }
+// Emit the retained link history before a host or display worker gives
+// up its own record path. Only protocol steps and counters are kept.
+inline void flushLink(){
+    hes_wcd_history();
+    hes_dp_link_history();
+    hes_dp_report();
+}
+// First failed ownership check of the role core, with the register
+// values that were just tested. Only two 32-bit register windows plus
+// the error code are journaled.
+inline void logCore(const RoleCore &c,unsigned reason){
+    char line[168];
+    snprintf(line,sizeof line,
+        "MARK DAILY USBCORE 15 %u %u %u %u %u %u %u %u %u %u %u %u",
+        reason,c.failure,c.diagIso,c.diagGctl,c.diagSel,c.diagBranch,
+        c.diagCmd,c.diagSts,c.diagGcc10,c.diagGcc11,c.diagGcc27,c.diagRef);
+    hes_record(line);
+}
 template<class Memory> struct PortManager {
     using Device=EarlyUsb243<hesufs::XnuPages>;
     using Gate=hesufs::Usb152;
@@ -43,6 +67,10 @@ template<class Memory> struct PortManager {
     Gate::Handoff handoff;
     bool superAllowed,hostAllowed;
     bool initialized=false,usb2=false;
+    // Retain the event that caused exit independently from teardown.
+    // The Mac can no longer drain EP0 once this port is quarantined.
+    HesUsbStop lastStop{};
+    bool drained=false;
     unsigned epoch=0;
     uintptr_t owner() const {return uintptr_t(&pages);}
     uint64_t epochValue=0;
@@ -64,7 +92,7 @@ template<class Memory> struct PortManager {
             return port.held(id,gen,s,sid,bank,asid);
         }
         bool halted(){return port.core.halted();}
-        bool halt(){return port.core.halt();}
+        bool halt(){return port.core.halt(port.drained);}
         bool waitUs(unsigned n){IODelay(n);return true;}
     };
     bool unplugged() const {
@@ -138,6 +166,11 @@ template<class Memory> struct PortManager {
             if(reason==5 && pages.fault())core.fail(0x300u|(pages.fault()&255u));
             else core.fail(0x200u|(reason&255u));
         }
+        if(core.failure)logCore(core,reason);
+        lastStop.result=reason==11?0xe60f0002u:0xe60a0000u|core.failure;
+        lastStop.reset=core.resetStep;
+        lastStop.checks=core.diagIso;
+        hes_usb_failed(&lastStop);
         logRole(9,reason,core.failure);
         return false;
     }
@@ -170,6 +203,10 @@ template<class Memory> struct PortManager {
         return false;
     }
     bool runHost(unsigned expected){
+        drained=false;
+        lastStop={};
+        lastStop.previous=expected&7u;
+        lastStop.cause=8; // setup before the host service
         auto &r=Device::registry;
         if(!clean() || !clearAddress())return quarantine(1);
         if(!core.host || hes_host_ready(false)!=1){logRole(3);return true;}
@@ -237,31 +274,46 @@ template<class Memory> struct PortManager {
                 },
                 [](void *,uint64_t bus){return pages.physical(bus);}
             };
-            if(bank.current(owner(),epochValue,root) && hes_host_start(core.host,expected,&binding)){
+            if(!bank.current(owner(),epochValue,root))lastStop.cause=6;
+            else if(!hes_host_start(core.host,expected,&binding,&lastStop.start)){
+                lastStop.cause=hes_typec_state()!=expected?2:1;
+            }else{
                 unsigned last[2]={~0u,~0u},pass=0;
-                while(!pages.fault() && hes_typec_state()==expected && core.isHost() &&
-                      bank.current(owner(),epochValue,root)){
+                for(;;){
+                    if(pages.fault()){lastStop.cause=5;break;}
+                    if(hes_typec_state()!=expected){lastStop.cause=2;break;}
+                    if(!core.isHost()){lastStop.cause=4;break;}
+                    if(!bank.current(owner(),epochValue,root)){lastStop.cause=6;break;}
                     // Only share a dual-mode bank initialized by this worker.
                     if((!core.b.ss || core.b.comboOwned) &&
-                       !hes_dp_link_update(expected,hes_dp_state(expected),core.b.ss))break;
-                    if(hes_typec_state()!=expected)break;
+                       !hes_dp_link_update(expected,hes_dp_state(expected),core.b.ss)){
+                        lastStop.cause=3;break;
+                    }
+                    if(hes_typec_state()!=expected){lastStop.cause=2;break;}
                     if(pass++%10==0)hes_host_observe(core.host,last);
                     IOSleep(50);
                 }
             }
+            lastStop.next=hes_typec_state()&7u;
+            lastStop.display=hes_dp_link_stage(expected);
             // A failed live invalidate must stop the schedule even with
             // the cable still present. Never touch a foreign controller.
             if(pages.fault() && held(owner(),epochValue,3,0x40,3,3))
                 (void)core.suspendSchedule();
             released=hes_dp_link_end();
+            flushLink();
             // stop() disconnects the mapper even when the tree is busy.
             // Never reuse tables on an incomplete DMA retirement.
             const bool stopped=hes_host_stop();
-            if(!stopped || pages.fault() || pages.nleases){
+            if(!stopped || pages.fault() || pages.nleases || pages.mapped){
                 if(held(owner(),epochValue,3,0x40,3,3) && !core.halted())
                     (void)core.suspendSchedule();
                 return quarantine(5);
             }
+            // A previously reset xHC may skip the redundant HCRST only
+            // while our bank still matches, after synchronous service,
+            // IRQ and mapper retirement. Leave all other cases strict.
+            drained=bank.current(owner(),epochValue,root) && !pages.fault();
         }
         if(!bank.haltDetachInvalidate(owner(),epochValue,root))return quarantine(6);
         // No context references these pages now. Recover only the HES
@@ -330,7 +382,13 @@ template<class Memory> struct PortManager {
                     }
                     // No QMP reset, DPDM change or xHCI setup until the DP
                     // audio, scanout and AUX owners have all drained.
-                    if(!hes_dp_link_end()){quarantine(11);return 0xe60f0002;}
+                    lastStop={};
+                    lastStop.cause=3;
+                    lastStop.display=hes_dp_link_stage(state);
+                    lastStop.previous=state&7u;lastStop.next=hes_typec_state()&7u;
+                    const bool ended=hes_dp_link_end();
+                    flushLink();
+                    if(!ended){quarantine(11);return 0xe60f0002;}
                     if(upgrade && hes_typec_state()==state){
                         logRole(14,watch);
                         continue;

@@ -21,11 +21,14 @@ struct Sim {
     unsigned disturbed=0,afterAddress=0;
     unsigned udeviceResets=0,gateWaits=0,bulkWait=0;
     unsigned resetWrites=0,resetWait=0,notReady=0,loseRole=0;
+    unsigned pipeGap=0,intervene=0,lateCmd=0;
+    unsigned idGap=0,idValue=0,clocksLost=0;
     bool resetting=false,fatalHost=false;
     bool deviceOnly=false;
     static inline Sim *hw;
     static void step(){
         auto &s=*hw;
+        if(s.intervene && !--s.intervene)s.host[8]=s.lateCmd;
         // A cold PHY with an unchanged peripheral role must not get a
         // second global or PHY reset. Check every write, not only delays.
         if(s.deviceOnly){
@@ -87,6 +90,7 @@ struct Sim {
             s.gcc[28]=0x80000001;
         }
         if(s.mode==AutoGate)s.gcc[28]|=2;
+        if(s.pipeGap && (s.resetting || s.resetWrites))s.gcc[28]|=0x80000000u;
         if(s.disturbed && !(s.d[448]&0x3f8) && ++s.afterAddress>3){
             if(s.disturbed==1)s.d[451]^=0x3fffffu; // HALT stays set
             if(s.disturbed==2 && s.board.ss && s.phy[Qmp::pwr])s.phy[Qmp::pcs]^=0x40u;
@@ -102,10 +106,14 @@ struct Sim {
         // not be needed even for the error path.
         if(s.mode==StuckMux && (s.q[Qmp::select]&256))s.q[Qmp::select]|=9;
         s.d[72]=(s.q[Qmp::select]&256)?~0u:0x33313130;
+        if(s.idGap && s.resetWrites)s.d[72]=s.idValue;
     }
     static void delay(unsigned us){
         auto &s=*hw;
         if(us==1000){
+            if(s.pipeGap && s.resetWrites)--s.pipeGap;
+            if(s.idGap && s.resetWrites)--s.idGap;
+            if(s.clocksLost && s.resetWrites && !--s.clocksLost)s.gcc[10]=0;
             if(s.loseRole && !--s.loseRole)s.d[68]=(s.d[68]&~0x3000u)|0x2000;
             if(s.resetting && s.resetWait)--s.resetWait;
             if(s.notReady)--s.notReady;
@@ -161,6 +169,22 @@ struct Sim {
 };
 #ifndef HES_USB_ROLE_FIXTURE
 int main(int argc,char **){
+    if(argc==4){
+        // Input state matched by usb-stock-role.py. Preserve unrelated bits,
+        // including a retry-disable bit that may already have been set.
+        for(unsigned rev:{0x3136302au,0x31373029u,0x3137302au,0x3139302au,0x3230302au})
+        for(unsigned g3:{0x87002004u,0x87012004u}){
+            Sim s;RoleCore core{s.board,s.qmp,s.host};
+            assert(s.qmp.selectSpeed(s.board,true) && core.resetDevice());
+            s.d[0x1a0/4]=rev;
+            s.d[71]=0x8d675e01;s.d[0x60c/4]=g3;s.link[4]=0xab12cd78;
+            assert(core.enter());
+            printf("%u %u %u %u\n",rev,s.d[71]&0xe00000u,s.d[0x60c/4],s.link[4]);
+            assert(core.halt() && core.leave());
+            assert(s.d[71]==0x8d675e01 && s.d[0x60c/4]==g3 && s.link[4]==0xab12cd78);
+        }
+        return 0;
+    }
     for(bool firmwareSS:{false,true})for(bool wantSS:{false,true})for(bool flip:{false,true}){
         Sim s(true,firmwareSS);RoleCore core{s.board,s.qmp,s.host};
         if(firmwareSS)s.gcc[29]=0;
@@ -284,6 +308,8 @@ int main(int argc,char **){
             assert(core.resetDevice() && s.link[9]==(high?0x801020u:ctl));
             s.link[9]=ctl; // independent, pre-capped host handoff
             s.q[Qmp::select]|=2;
+            s.d[0x60c/4]=0x02a00053u;
+            s.link[4]=0x03bc1e62u;
             uint32_t ctrl=s.d[68],guctl=s.d[71],usb2=s.d[128],pipe=s.d[176],mux=s.q[0x810/4];
             assert(core.enter() && core.isHost() && !core.resetHost);
             assert(s.resetWrites==i); // no HCRST before AppleUSBXHCI
@@ -292,6 +318,8 @@ int main(int argc,char **){
             assert((s.d[71]&0x30500)==0x30500 && (s.d[71]&0xe00000)==
                    (i==1 || i==2 ? 0x200000u : guctl&0xe00000));
             assert(s.d[0x12c/4]==0x21891 && s.link[9]==(high?0x801020u:ctl));
+            assert(s.d[0x60c/4]==(i==1 || i==2?0x02a10053u:0x02a00053u));
+            assert(s.link[4]==(high && i==1?0x03061e05u:0x03bc1e62u));
             assert(!core.leave() && core.failure==13);
             core.failure=0;
             s.host[8]=1;s.host[9]=0;
@@ -301,6 +329,7 @@ int main(int argc,char **){
             assert(s.resetWrites==i+1); // after retirement, exactly once
             assert(s.q[Qmp::select]&2);
             assert(s.roleWait==i*4+4 && s.d[0x12c/4]==0x1891 && s.link[9]==ctl);
+            assert(s.d[0x60c/4]==0x02a00053u && s.link[4]==0x03bc1e62u);
             assert(ctrl==s.d[68] && guctl==s.d[71] && usb2==s.d[128] && pipe==s.d[176] && mux==s.q[0x810/4]);
             assert(core.resetDevice() && (s.d[448]&7)==(high?5:0));
         }
@@ -416,6 +445,76 @@ int main(int argc,char **){
         assert(!core.halt() && !core.suspendSchedule() && !core.leave());
         assert(s.resetWrites==unsigned(duringReset) && !core.resetHost);
         assert((duringReset?s.resetWait:s.notReady)==27);
+    }
+    for(unsigned fail:{0u,1u,2u}){
+        Sim s;RoleCore core{s.board,s.qmp,s.host};
+        assert(s.qmp.selectSpeed(s.board,true) && core.resetDevice() && core.enter());
+        s.resetWait=28;s.pipeGap=fail==1?26:6;
+        if(fail==2)s.loseRole=5;
+        assert(core.halt()==!fail && s.resetWrites==1);
+        if(fail){
+            assert(core.failure==RoleCore::HostResetOwner && !core.resetHost && !core.leave());
+            assert(!(core.diagIso&128) && !core.diagCmd && !core.diagSts);
+        }else assert(core.resetHost && !s.resetWait && core.leave());
+    }
+    // Blank GSNPSID is tolerated only during HCRST. No in-flight
+    // command is replayed, even when the register is absent for good.
+    for(bool ss:{false,true})for(unsigned idle:{0u,~0u})for(unsigned fault=0;fault<7;fault++){
+        Sim s;RoleCore core{s.board,s.qmp,s.host};
+        assert(s.qmp.selectSpeed(s.board,ss) && core.resetDevice() && core.enter());
+        s.resetWait=33;
+        s.idValue=idle;s.idGap=12;
+        if(fault==1)s.idGap=550;
+        if(fault==2)s.idValue=0x55330001;
+        if(fault==3)s.clocksLost=5;
+        if(fault==4)s.loseRole=3;
+        if(fault==5)s.idGap=500;
+        if(fault==6){s.idGap=0;s.notReady=8;Sim::step();}
+        const bool success=!fault || fault>=5;
+        assert(core.halt(true)==success && s.resetWrites==1);
+        if(success){
+            assert(core.blankReads==(fault==5?499u:fault?0u:11u));
+            assert(!s.resetWait && core.resetHost && core.leave());
+        }else{
+            assert(core.failure==RoleCore::HostResetOwner && core.resetStep==3);
+            assert(!core.diagCmd && !core.diagSts && !core.resetHost);
+            if(fault==2)assert(s.resetWait==32 && !core.blankReads);
+            if(fault==3)assert(s.resetWait==28);
+        }
+    }
+    puts("HES host reset: transient, permanent, wrong IP, lost clock, changed role, deadline and CNR OK");
+    for(bool ss:{false,true})for(unsigned n=0;n<16;n++){
+        Sim s;RoleCore core{s.board,s.qmp,s.host};
+        assert(s.qmp.selectSpeed(s.board,ss) && core.resetDevice() && core.enter());
+        s.host[6]=0x800;
+        switch(n){
+            case 0:break; // family already reset and all users retired
+            case 1:break; // same hardware but no retirement proof
+            case 2:s.host[8+6]=64;break;
+            case 3:s.host[8+12]=128;break;
+            case 4:s.host[8+14]=2;break;
+            case 5:s.host[6]=0x7fe0;break;
+            case 6:s.host[6]=~0u;break;
+            case 7:s.host[8]=4;break;
+            case 8:s.host[8+7]=1;break;
+            case 9:s.host[8+13]=1;break;
+            default:s.host[0x800/4+24+(n==10?0:n==11?2:n-8)]=16;
+                if(n==10)s.host[0x800/4+24]=2;
+        }
+        assert(core.halt(n!=1) && core.resetHost);
+        assert(s.resetWrites==unsigned(n!=0) && core.retiredClean==(n==0));
+        assert(core.leave());
+    }
+    puts("HES xHCI: reset-equivalent retirement, live ring rejection and bounded PIPE recovery OK");
+    for(unsigned pass:{1u,2u})for(unsigned next:{1u,2u,4u}){
+        Sim s;RoleCore core{s.board,s.qmp,s.host};
+        assert(s.qmp.selectSpeed(s.board,true) && core.resetDevice() && core.enter());
+        s.host[6]=0x800;s.lateCmd=next;s.intervene=pass;
+        if(next==2)s.resetWait=5;
+        assert(core.halt(true)==(next==2));
+        assert(!core.retiredClean && s.resetWrites==unsigned(next==2));
+        if(next==2)assert(!s.resetWait && core.leave());
+        else assert(s.host[8]==next && !core.resetHost);
     }
     puts("HES xHCI: clean idle admission, rejected foreign rings, owner loss, in-progress reset and 500 ms deadline OK");
     for(unsigned side:{0u,1u}){

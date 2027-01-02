@@ -29,7 +29,7 @@ echo 'HES cold EP0/EP1: 312 profiles, stock clocks before reset, completion, own
 "$CXX" "${flags[@]}" hes/usb/test-stock243.cpp -o "$tmp/after-reset"
 "$tmp/after-reset"
 echo 'HES DWC3 post-reset HS/SS, settling, timeout, lost ownership and live DMA rejection OK'
-for test in typec dp-alt dp-aux dp-pins dp-route dp-frames usb-qmp usb-switch usb-host-pages usb-host-mapper usb-role usb-speed usb-enumeration usb-bulk; do
+for test in typec dp-alt usb-switch dp-aux dp-pins dp-route dp-frames usb-qmp usb-host-power usb-host-pages usb-host-mapper usb-role usb-speed usb-enumeration usb-bulk; do
     "$CXX" "${flags[@]}" "hes/tests/$test.cpp" "$tmp/table.o" -o "$tmp/$test"
     "$tmp/$test"
     if [[ $test == typec ]]; then
@@ -42,7 +42,7 @@ for test in typec dp-alt dp-aux dp-pins dp-route dp-frames usb-qmp usb-switch us
         "${HES_UNICORN_PYTHON:-/usr/bin/python3}" -B hes/tests/dp-alt-stock.py "$tmp/$test"
     fi
     if [[ $test == dp-aux ]]; then
-        "${HES_UNICORN_PYTHON:-/usr/bin/python3}" -B hes/tests/dp-wcd-stock.py "$tmp/$test"
+        "${HES_UNICORN_PYTHON:-/usr/bin/python3}" -B hes/tests/dp-wcd-stock.py "$tmp/$test" "$tmp/usb-switch"
     fi
 done
 "$CC" -std=gnu17 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined \

@@ -10,6 +10,7 @@
 #include <kern/task.h>
 #include <mach/kmod.h>
 #include "HesPanel.h"
+extern "C" void hes_bt_foreground(bool);
 #ifdef HES_MOTION_HID
 extern "C" uint64_t hes_motion_counts();
 extern "C" bool hes_motion_test();
@@ -35,6 +36,15 @@ unsigned hes_goodix_frames();
 extern volatile int32_t native_audio_stats[16];
 extern volatile uint32_t native_wifi_stats[29],native_bt_stats[16];
 }
+// Only the role worker writes. The periodic publisher never reads
+// controller MMIO, even with no cable attached after a terminal fault.
+static HesUsbStop usbStopped{};
+static unsigned usbStopReady;
+extern "C" void hes_usb_failed(const HesUsbStop *stop){
+    if(!stop || __atomic_load_n(&usbStopReady,__ATOMIC_ACQUIRE))return;
+    usbStopped=*stop;
+    __atomic_store_n(&usbStopReady,1u,__ATOMIC_RELEASE);
+}
 #include "HesSystemLight.inc"
 class HesBacklight : public IOService {
     OSDeclareDefaultStructors(HesBacklight)
@@ -42,7 +52,7 @@ class HesBacklight : public IOService {
     unsigned lastJoin=~0u,lastPaired=~0u,lastUp=~0u;
     unsigned lastStage=~0u,lastReason=~0u,lastFrames=~0u,lastEvents=~0u,lastUSB=~0u;
     unsigned lastRate[5]={};
-    bool clocksPublished=false;
+    bool clocksPublished=false,usbStopPublished=false;
 #ifdef HES_DFPS
     uint64_t lastRefresh=~0ull;
 #endif
@@ -100,6 +110,8 @@ public:
         metric("HESInputPaired",__atomic_load_n(&hes_diag_touch[1],__ATOMIC_RELAXED),lastPaired);
         metric("HESInputUp",__atomic_load_n(&hes_diag_touch[3],__ATOMIC_RELAXED),lastUp);
         metric("HESUSBResult",hes_usb_state(),lastUSB);
+        if(!usbStopPublished && __atomic_load_n(&usbStopReady,__ATOMIC_ACQUIRE))
+            usbStopPublished=setProperty(HES_USB_STOP_PROPERTY,(void *)&usbStopped,sizeof usbStopped);
         if(!clocksPublished && __atomic_load_n(hes_usb_clock_snapshot+5,__ATOMIC_ACQUIRE))
             clocksPublished=setProperty("HESUSBClocks",static_cast<void *>(hes_usb_clock_snapshot),5*sizeof(uint32_t));
     }
@@ -110,6 +122,13 @@ public:
            IOUserClient::clientHasPrivilege(current_task(),kIOClientPrivilegeAdministrator)!=kIOReturnSuccess)
             return kIOReturnNotPrivileged;
         unsigned s=__atomic_load_n(&hes_panel_status,__ATOMIC_ACQUIRE);
+        if(auto *hint=dict->getObject("HESBluetoothDiscovery")){
+            if(dict->getCount()!=1 || (hint!=kOSBooleanTrue && hint!=kOSBooleanFalse))
+                return kIOReturnBadArgument;
+            if(hint==kOSBooleanTrue && (!(s&HesDisplay) || (s&HesDark)))return kIOReturnNotReady;
+            hes_bt_foreground(hint==kOSBooleanTrue);
+            return kIOReturnSuccess;
+        }
         if(!(s&HesDisplay) || (s&HesDark))return kIOReturnNotReady;
 #ifdef HES_DFPS
         if(dict->getObject(HES_REFRESH_SET) || dict->getObject(HES_REFRESH_KEEP)){

@@ -150,6 +150,24 @@ def wrapper(enable):
     else:r.run(0x90ac,0x90fc)
     assert r.trace==[(0xf8810,0x10000042|(enable<<20)),(0xf8830,0x22|(enable<<24))],r.trace
 
+def host_quirks():
+    # Replay the .117 DWC_usb31 revision tests on both sides of the
+    # role-switch callback. MMIO belongs to this in-memory model only.
+    expected=[]
+    for rev in (0x3136302a,0x31373029,0x3137302a,0x3139302a,0x3230302a):
+        for g3 in (0x87002004,0x87012004):
+            r=Replay(glue,0x89ec,0x8bf0)
+            r.set(19,obj);r.set(20,buf);r.qword(obj+8,reg)
+            r.word(buf+0x504,0x3331,rev)
+            r.mmio={0xc11c:0x8d675e01,0xc60c:g3,0xd010:0xab12cd78}
+            r.hook(0x4b94,r.read);r.hook(0x4c14,r.write)
+            r.run(0x89ec,0x8a5c)
+            r.run(0x8b84,0x8bf0)
+            assert [a for a,_ in r.trace]==([0xc11c,0xc60c] if rev>=0x3137302a else [])+(
+                [0xd010,0xd010] if rev==0x3137302a else [])
+            expected.append((rev,r.mmio[0xc11c]&0xe00000,r.mmio[0xc60c],r.mmio[0xd010]))
+    return expected
+
 def dp_only(rev):
     r=Replay(drm,0x114c0,0x11654)
     r.set(19,buf);r.set(20,reg);r.set(21,buf-0xe8);r.set(22,rev)
@@ -248,6 +266,7 @@ def pipe_clock():
 
 def selftest():
     pipe_clock()
+    host=host_quirks()
     for on in (0,1):
         for count in (0,4,4096):cleanup(on,count)
         for res in (0,1,127):control(on,res)
@@ -263,6 +282,9 @@ def selftest():
     traces=[qmp(rev,offsets,table) for rev in range(2)]
     parked=[qmp_suspend(rev,offsets) for rev in range(2)]
     if len(sys.argv)>1:
+        entries=subprocess.check_output([sys.argv[1],'--trace','host','revision'],text=True).splitlines()
+        assert [tuple(map(int,line.split())) for line in entries]==host
+        print('HES .117 host GUCTL1, GUCTL3, D010: five revisions, preset bits and gadget restore OK')
         entries=subprocess.check_output([sys.argv[1],'--trace'],text=True).splitlines()
         actual=[tuple(map(int,line.split())) for line in entries]
         expected=[(rev,off,v) for rev,trace in enumerate(traces) for off,v in trace]

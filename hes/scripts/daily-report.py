@@ -7,10 +7,10 @@ import re,sys
 WIDTH=dict(NET=8,RATE=6,JOIN=3,WIFI=3,WLANUI=7,SCAN=8,SCANWAIT=1,EDGE=3,BAT=3,POWER=8,GAUGE=3,GAUGERX=7,PACK=5,
            SYSTEMLIGHT=3,LIGHTOWNER=3,SENSOR=3,ALSHID=3,BTSTEP=3,BTTLV=3,BTACK=3,BTIO=3,BTFIFO=3,BTIRQ=3,
            ALS=3,AUDIO=3,AMP=3,AMPBUS=3,AMPPIN=3,SOUND=3,BTID=3,GAUGERAW0=6,GAUGERAW1=6,FG=5,
-           REFRESH=4,BTCLIENT=4,APPS=3,FGCC=4,SHARED=1,BTTTY=7,BTRX=6,BTHCI=8,BTSCAN=9,BTADDR=9,BTDELIVERY=7,BTCLASSIC=13,BTFRONT=3,QBG=3,QSYNC=3,RTC=2,BTSVC=3,BTHW=3,MEDIUM=1,WLANLINK=5,
+           REFRESH=4,BTCLIENT=4,APPS=3,FGCC=4,SHARED=1,BTTTY=7,BTRX=6,BTHCI=8,BTSCAN=9,BTADDR=9,BTDELIVERY=7,BTCLASSIC=13,BTHID=10,BTFOCUS=6,BTFRONT=3,QBG=3,QSYNC=3,RTC=2,BTSVC=3,BTHW=3,MEDIUM=1,WLANLINK=5,
            HAPTICPROBE=4,HAPTICPLAY=4,RGBRAIL=3,RGBIDS=3,FANBUSY=3,
            BTBOARD=3,BTRECOVER=6,PANELRATE=6,VTFLOW=14,VTRECOVER=8,VIDEO=14,USBRESET=8,
-           MOTION=6,UNIT=3,RGB=7,RGBLINK=9,RGBQUERY=4,SENSORFS=8,IMUEVENT=8,IMUDROP=8,SENSOPEN=8,FAN=7,FANROUTE=6,FANCTRL=7,RGBPOWER=3,PSCI=3,SENSORPD=6,HAPTIC=7,HAPTICERR=3,MIC=3,DPAUDIO=3,DPAHIST=4,TYPEC=5,UCSI=8,USBROLE=4,USBHALT=3,USBSPEED=2,USBPIPE=4,XHCI=4,OTG=5,
+           MOTION=6,UNIT=3,RGB=7,RGBLINK=9,RGBQUERY=4,SENSORFS=8,IMUEVENT=8,IMUDROP=8,SENSOPEN=8,FAN=7,FANROUTE=6,FANCTRL=7,RGBPOWER=3,PSCI=3,SENSORPD=6,HAPTIC=7,HAPTICERR=3,MIC=3,DPAUDIO=3,DPAHIST=4,TYPEC=5,UCSI=8,USBROLE=4,USBHALT=3,USBSPEED=2,USBPIPE=4,XHCI=4,OTG=5,USBCORE=13,
            DPALT=4,DPLINK=9,DPHEAD=4,DPDPU=7,DPHIST=9,DPTRACE=9,WCDPATH=10,USBBOOT=2,USBCLOCK=3,USBGCC=7,KGUARD=6)
 LINE=re.compile(r'(\d+) (?:tick=\d+ #(?:priority-|critical-|frame-)?\d+ )?MARK (.*)')
 SAMPLE=re.compile(r'DAILY ([A-Z]+[01]?)((?: -?\d{1,10}){1,14})')
@@ -219,6 +219,16 @@ def usb_event(key,value):
         seq,changes,tree,p0,p1=value
         if changes:
             return f'OTG retained generation={seq} changes={changes} '+usb_ports(tree,p0,p1)
+    elif key=='USBCORE':
+        stage,reason,failure,iso,gctl,sel,branch,cmd,sts,g10,g11,g27,ref=value
+        if stage!=15 or reason>15 or failure>0x1ff or iso>0x1ffff:return
+        names=('host','device','qscratch','guard','refs','gcc10','gcc11','pipe','select',
+               'coreid','gsnpsid','prtcapdir','ss','suspended','combo','op','halted')
+        off=[n for i,n in enumerate(names) if not (iso>>i)&1]
+        return (f'USB core stop reason={reason} failure=0x{failure:x} '
+                f'GCTL={gctl:#x} select={sel:#x} branch={branch:#x} '
+                f'USBCMD={cmd:#x} USBSTS={sts:#x} GCC10={g10:#x} GCC11={g11:#x} '
+                f'GCC27={g27:#x} ref={ref:#x} unmet={",".join(off) or "none"}')
     elif key=='XHCI':
         stage,a,b,c=value
         if stage==10:return 'xHCI '+usb_ports(a,b,c)
@@ -226,6 +236,7 @@ def usb_event(key,value):
         if stage==12:return f'xHCI power={a} requests={b}/{c}'
         if stage==13:return f'xHCI DMA maps={a} unmaps={b} rejected={c}'
         if stage==14:return 'xHCI private IOMapper unavailable'
+        if stage==15:return f'xHCI wake requests={a} immediately_ready={b} premature_U3_held={c}'
         if 1<=stage<=11:return f'xHCI stage={stage} detail={a}/{b}/{c}'
 
 @dataclass
@@ -332,7 +343,7 @@ class Device:
                 irq,handlers,peak,pre,a,b=value
                 if (min(value)<0 or max(value)>0xffffffff or handlers>irq or peak>=0xd0000 or
                     (a and not 120000<=a<840000) or (b and not 240000<=b<840000)):return
-            if key in ('TYPEC','UCSI','USBBOOT','USBCLOCK','USBGCC','USBSPEED','USBRESET','USBPIPE','USBROLE','USBHALT','XHCI','OTG','DPALT','DPLINK','DPHEAD','DPDPU','DPHIST','DPTRACE','DPAHIST','WCDPATH'):
+            if key in ('TYPEC','UCSI','USBBOOT','USBCLOCK','USBGCC','USBSPEED','USBRESET','USBPIPE','USBROLE','USBHALT','XHCI','OTG','DPALT','DPLINK','DPHEAD','DPDPU','DPHIST','DPTRACE','DPAHIST','WCDPATH','USBCORE'):
                 event=usb_event(key,value)
                 if event and (not self.usb or self.usb[-1]!=event):
                     self.usb.append(event)
@@ -356,7 +367,13 @@ class Device:
                 cause,pin,reg,stage,want,got,shutdown=value
                 if not (0<=cause<=8 and 1<=pin<=4 and 0x40<=reg<=0x47 and
                         1<=stage<=7 and 0<=want<=1023 and 0<=got<=255 and 0<=shutdown<=7):return
-            if key in ('BTHCI','BTSCAN','BTADDR','BTDELIVERY','BTCLASSIC') and (min(value)<0 or max(value)>0xffffffff):return
+            if key in ('BTHCI','BTSCAN','BTADDR','BTDELIVERY','BTCLASSIC','BTHID','BTFOCUS') and (min(value)<0 or max(value)>0xffffffff):return
+            if key=='BTFOCUS' and not value[0]>=value[1]>=value[2]:return
+            if key=='BTHID':
+                br,le,appearance,rsp,names,bad,kind,interval,window,policy=value
+                if appearance>le or kind>4 or policy>3:return
+                if not kind and (interval or window or policy):return
+                if kind and not 4<=window<=interval<=65535:return
             if key=='BTCLASSIC' and (value[4]>3 or value[5]>255 or value[6]>3 or
                                      value[7] not in (0,*range(8,16)) or value[8]>4):return
             if key=='BTDELIVERY' and value[1]>value[0]:return
@@ -599,6 +616,16 @@ class Device:
             yield (f'Hamilton classic requests={q} done={done} cancel={cancel} reports={hits} '
                    f'access={access} length={units} mode={fmt} mask(EIR/RSSI/standard)={reports} '
                    f'filter={policy} name_requests={requests} names_ok={names} invalid_EIR={short} masks_adjusted={adjusted}')
+        if 'BTFOCUS' in self.last:
+            intent,used,ack,br,le,directed=self.last['BTFOCUS']
+            yield (f'Hamilton foreground hints={intent} matched={used} accepted={ack} '
+                   f'ACL_link_events_BR_LE={br}/{le} directed_reports={directed}')
+        if 'BTHID' in self.last:
+            br,le,appearance,rsp,names,bad,kind,interval,window,policy=self.last['BTHID']
+            mode=('unknown','passive-1M','active-1M','passive-coded','active-coded')[kind]
+            yield (f'Hamilton HID reports={br}/{le} classic/LE appearance={appearance} '
+                   f'scan_responses={rsp} names_present={names} malformed_AD={bad} '
+                   f'scan={mode} window/interval={window}/{interval} filter_policy={policy if kind else "unknown"}')
         if 'BTADDR' in self.last:
             own,dup,host,sent,done,status,started,aborted,first=self.last['BTADDR']
             last='pending' if status==256 else f'{status:02x}' if sent else 'none'

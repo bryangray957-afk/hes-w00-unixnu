@@ -89,3 +89,57 @@ for reverse in range(2):
 got = subprocess.check_output([sys.argv[1], '--stock'], text=True).splitlines()
 assert expected == got, (expected, got)
 print('HES .117 ARM64 WCD compliance, wake, AUX routes and all 512 MG decisions match OK')
+
+# Check the host entry too, from dwc3_otg_start_host through both
+# common helpers to the DPDM + EQ writes. Keep clocks and all physical
+# resources simulated. Nothing is executed on the tablet.
+if len(sys.argv)>2:
+    fw=root/'private/hes-android/stock-117/tree/vendor_dlkm/lib/modules/dwc3-msm.ko'
+    assert sha256(fw.read_bytes()).hexdigest()=='78addf38f2c3eca929d600d71ef0364b49acf993142bcd6cc05dd35ea2557f22'
+    with fw.open('rb') as f:
+        glue=ELFFile(f)
+        symtab=glue.get_section_by_name('.symtab')
+        call,=(r for r in glue.get_section_by_name('.rela.text').iter_relocations()
+               if r['r_offset']==0x8874 and r['r_info_type']==283)
+        assert symtab.get_symbol(call['r_info_sym']).name=='wcd_usbss_switch_update'
+        m.mem_map(base+0x8000,0x1000)
+        m.mem_write(base+0x8000,glue.get_section_by_name('.text').data()[0x8000:0x9000])
+    expected=[]
+    for asleep in (0,1):
+        m.mem_write(obj+0x170,bytes(4))
+        m.mem_write(obj+0x191,bytes([asleep]))
+        m.mem_write(obj+0x220,b'\x01')  # probe above verified SBU compliance
+        run(0x886c,0x8874)
+        assert regs(2)==(0,1)
+        # Callback dispatch and runtime PM have succeeded.
+        m.reg_write(X+19,regs(2)[0])
+        m.reg_write(X+22,regs(2)[1])
+        m.reg_write(X+21,data)
+        m.reg_write(X,0)
+        run(0x126c,0x2240)
+        assert m.mem_read(obj+0x170,4)==b'\x01\0\0\0'
+        m.reg_write(X+19,data)
+        updates(0x2254,0x2274,0x2298,0x22bc,0x22e0)
+        run(0x22e4,0x2334)
+        run(0x130c,0x2160)
+        assert not regs(1)[0]
+        if asleep:
+            updates(0x2174,0x21e0)
+            run(0x21e4,0x21f4)
+            assert calls[0x21f4]=='usleep_range_state' and regs(3)==(10000,10100,2)
+            expected.append('sleep 10000')
+            run(0x21f8,0x2200)
+        else:
+            run(0x2174,0x2200)
+        assert not m.mem_read(obj+0x191,1)[0]
+        m.reg_write(X+19,0)
+        run(0x1314,0x1950)
+        assert calls[0x1950]=='wcd_usbss_dpdm_switch_update'
+        assert regs(2)==(1,1)
+        m.reg_write(X+20,data)
+        run(0xe80,0xe98)
+        m.reg_write(X,0)
+        updates(0xea4,0xed0,0xf00)
+    got=subprocess.check_output([sys.argv[2],'--stock'],text=True).splitlines()
+    assert expected==got,(expected,got)
+    print('HES .117 ARM64 OTG host entry, common pulls, standby, DPDM, EQ both wake states OK')

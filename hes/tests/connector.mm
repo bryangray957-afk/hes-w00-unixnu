@@ -85,6 +85,19 @@ int main(){
         assert([hesConnectorDevices(info) containsString:@"命令未完成"]);
         info.result=0xe60a0112;
         assert([hesConnectorDevices(info) containsString:@"仍在初始化"]);
+        HesUsbStop f={0xe60a0114,1,6,0,3,0x0807fu,4,2};
+        NSData *stopped=[NSData dataWithBytes:&f length:sizeof f];
+        assert(!hesConnectorStop(info,stopped));
+        info.result=f.result;
+        assert([hesConnectorStop(info,stopped) containsString:@"PIPE"]);
+        assert([hesConnectorStop(info,stopped) containsString:@"主机启动未完成"]);
+        for(size_t n=0;n<sizeof f;n++)
+            assert(!hesConnectorStop(info,[NSData dataWithBytes:&f length:n]));
+        f.display=16;
+        assert(!hesConnectorStop(info,[NSData dataWithBytes:&f length:sizeof f]));
+        f.display=4;f.cause=3;f.checks=0x87ffu;
+        NSString *link=hesConnectorStop(info,[NSData dataWithBytes:&f length:sizeof f]);
+        assert([link containsString:@"显示链路"] && [link containsString:@"主机角色"]);
         info.result=0xe60a0304;
         assert([hesConnectorDevices(info) containsString:@"映射未完成同步"]);
         info.result=~0u;

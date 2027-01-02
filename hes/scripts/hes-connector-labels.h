@@ -201,6 +201,27 @@ static NSString *hesConnectorDevices(HesConnectorInfo s){
     }
     return @"速率为链路协商值，实际传输速度随文件和设备变化。";
 }
+// Read the first failure independently of the live cable. The USB
+// transport is already off and a different cable may now be attached.
+static NSString *hesConnectorStop(HesConnectorInfo s,NSData *bytes){
+    if(((s.result>>16)!=0xe60a && s.result!=0xe60f0002) ||
+       ![bytes isKindOfClass:NSData.class] || bytes.length!=sizeof(HesUsbStop))return nil;
+    HesUsbStop f;
+    [bytes getBytes:&f length:sizeof f];
+    if(f.result!=s.result || !f.cause || f.cause>8 || f.start>14 ||
+       f.display>15 || f.reset>6 || f.checks>0x1ffff || f.previous>5 || f.next>5)return nil;
+    NSString *cause=@[@"",@"主机启动未完成",@"连接状态改变",@"显示链路退出",
+        @"主机状态变化",@"映射异常",@"映射已失效",@"主机停止",@"主机接管前"][f.cause];
+    NSString *check=@"";
+    if(f.result==0xe60a0114){
+        NSArray *labels=@[@"主机",@"控制器",@"通道",@"供电或总线",@"参考时钟",
+            @"主时钟",@"辅助时钟",@"PIPE 时钟",@"物理层选路",@"芯片标识",@"硬件参数",@"主机角色"];
+        for(unsigned i=0;i<12;i++)if(!(f.checks&(1u<<i))){check=labels[i];break;}
+        if(!check.length)check=@"状态短暂变化";
+    }
+    return [NSString stringWithFormat:@"%@%@%@   ·   主机 %u  外屏 %u  复位 %u  (%u→%u)",
+        cause,check.length?@" / ":@"",check,f.start,f.display,f.reset,f.previous,f.next];
+}
 static NSString *hesConnectorDisplay(HesConnectorInfo s){
     if(s.width){
         return [NSString stringWithFormat:@"外屏   %@ × %@   ·   %.2f Hz   ·   DP %u 通道   ·   %@",

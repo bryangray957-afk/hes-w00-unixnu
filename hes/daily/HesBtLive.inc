@@ -44,6 +44,8 @@ bool btTxSendFramed(BtCtx *b,const uint8_t *data,unsigned len,unsigned epoch,uns
     unsigned type=a.waitingParams?a.requested:a.own;
     bool allow=a.ready && !a.guestSet && !a.localTried;
     if(!f.feed(epoch,data,len,[&](uint8_t *cmd,unsigned size){
+        if(cmd[1]==0x0b && cmd[2]==0x20 && hes_bt_epoch_active(epoch))
+            observedBt.focus(cmd,size,nowMs());
         if(le.fastInterval)btLeRewriteTxCmd(le,cmd,size);
         if(!allow || split<sizeof(f.bytes))return;
         const unsigned op=cmd[1]|(unsigned(cmd[2])<<8);

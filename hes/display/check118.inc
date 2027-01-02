@@ -534,6 +534,14 @@ static void hesRunAndReturn(volatile uint32_t *screen){
 #ifdef HES_ACTIVE_BATCH
     batchPanel(screen,report);
     IOLog("HES ACTIVE UFS batch stage %x error %x device %x\n",report.stage,report.error,report.device);
+    extern "C" void hes_early_line(unsigned, const char *);
+    {
+        char ufsLine[79];
+        snprintf(ufsLine, sizeof(ufsLine), "UFS S%x E%x C%u X%x O%x/%x/%x P%x",
+                 report.stage, report.error, report.checked, hesExitDelta,
+                 hesOccupancy.failure, hesOccupancy.counts, hesOccupancy.banks[0], storageState);
+        hes_early_line(1, ufsLine);
+    }
 #endif
 #ifdef HES_SYSTEM_ROOT
     if(hesRootReady){

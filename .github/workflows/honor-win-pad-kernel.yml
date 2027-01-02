@@ -517,6 +517,7 @@ jobs:
               "unixnu_lba_base": 83216384,
               "smmu_cr0_kbl": True,
               "early_fb_diag": True,
+              "root_samples_lba_relocated": True,
               "public_ci": True,
               "kernel_raw_bytes": len(raw),
               "kernel_raw_sha256": hashlib.sha256(raw).hexdigest(),

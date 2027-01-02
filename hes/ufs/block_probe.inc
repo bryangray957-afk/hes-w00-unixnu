@@ -78,8 +78,21 @@ if(probe && !r.error && r.device && r.power==0x11 && !r.initFlag){
     if(!r.error && r.attention)readBlock(true,0);
     for(auto &sample:samples){
         if(r.error)break;
+#if HES_UNIXNU_BASE != 57510400u
+        const bool inRoot = sample[0] >= 57510400u && sample[0] < 124636672u;
+        const unsigned lba = inRoot ? unsigned(heslba::base) + (sample[0] - 57510400u) : sample[0];
+        readBlock(false, lba);
+        if(!r.error){
+            if(inRoot){
+                if(r.crc != sample[1])stop(0x4a);
+            }else if(lba == 1u || lba == 124637183u){
+                if(data[0] != 0x20494645u || data[1] != 0x54524150u)stop(0x4a);
+            }
+        }
+#else
         readBlock(false,sample[0]);
         if(!r.error && r.crc!=sample[1])stop(0x4a);
+#endif
         if(!r.error)++r.checked;
     }
     }

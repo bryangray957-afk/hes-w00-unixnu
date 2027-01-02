@@ -92,7 +92,7 @@ jobs:
           git -C upstream/drivers/ArmCpu checkout --detach 13a27d44b1693cfe9073af6ab6264f8a307eccf7
           git -C upstream/drivers/ArmCpu apply "$PWD/hes/patches/deps/armcpu.patch"
           clone_pin https://github.com/zhangxucheng018/UniXNU-iceland.git ed9dc17c91cfc994d755c8bc76c2de70aed3c20d iceland 0
-          clone_pin https://github.com/UniXNU/UniXNU-sheng.git 2b4662bca3615c412d755c85cc78d0d57639986e sheng 1
+          clone_pin https://github.com/UniXNU/UniXNU-sheng.git d08f67e108e3a123ad42b42c308fbc417da20951 sheng 1
           clone_pin https://github.com/UniXNU/ShengHidInput.git 57ad33add7ec79c129c0c657307e009c2f09ff3a ShengHidInput 0
           clone_pin https://github.com/UniXNU/NativeMetal.git bb5a94e9436866d5ed7327c5229421c84f547f07 NativeMetal 0
           clone_pin https://github.com/Sunshineix/UniXNU-sm8850-common.git 01dc053d5bc4a8590b4f66a65761bbb998de8066 UniXNU-sm8850-common 0

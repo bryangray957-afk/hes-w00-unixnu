@@ -17,8 +17,15 @@ static int rgb_open(dev_t dev,int flags,int type,struct proc *p){
 }
 static int rgb_close(dev_t dev,int flags,int type,struct proc *p){return 0;}
 static int rgb_write(dev_t dev,struct uio *u,int flags){
-    HesRgbRequest r={0};
     if(!allow(dev))return EPERM;
+    if(uio_resid(u)==sizeof(HesFanControl)){
+        HesFanControl fc={0};
+        int rc=uiomove((caddr_t)&fc,sizeof fc,u);
+        if(rc)return rc;
+        if(!hes_fan_control_valid(&fc))return EINVAL;
+        return hes_fan_set(fc.mode,fc.pct)?0:EBUSY;
+    }
+    HesRgbRequest r={0};
     if(uio_resid(u)!=sizeof r)return EINVAL;
     int rc=uiomove((caddr_t)&r,sizeof r,u);
     if(rc)return rc;

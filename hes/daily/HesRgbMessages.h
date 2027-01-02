@@ -12,6 +12,16 @@ static NSString *hesFanSpeed(HesFanReadout f,BOOL stale){
         NSString *reason=f.fault<why.count?why[f.fault]:@"未知状态";
         return [NSString stringWithFormat:@"%@  ·  通道 %u / %u",reason,f.route,f.stage];
     }
+    if(f.manualMode){
+        if(f.temp>=745){
+            if(f.rpm<0)return [NSString stringWithFormat:@"高温保护接管 · 目标 %u RPM",f.target];
+            return [NSString stringWithFormat:@"高温保护接管 · 实测 %d RPM",f.rpm];
+        }
+        if(!f.manualPct)return @"手动关闭";
+        const unsigned pct=f.duty?:f.manualPct;
+        if(f.rpm<0)return [NSString stringWithFormat:@"手动 %u%% · 等待反馈",pct];
+        return [NSString stringWithFormat:@"手动 %u%% · 实测 %d RPM",pct,f.rpm];
+    }
     if(!f.target)return f.temp<0?@"暂未收到温度":@"当前无需启动";
     if(f.rpm<0)return [NSString stringWithFormat:@"目标 %u RPM  ·  等待反馈",f.target];
     return [NSString stringWithFormat:@"目标 %u RPM  ·  最近实测 %d RPM",f.target,f.rpm];

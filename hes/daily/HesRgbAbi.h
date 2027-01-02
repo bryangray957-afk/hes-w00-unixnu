@@ -7,7 +7,14 @@ typedef struct {uint32_t mode,mask,rgb,loops;} HesRgbRequest;
 typedef struct {
     uint32_t sample,target,bestRpm,fault,route,stage;
     int32_t temp,rpm;
+    uint32_t duty,manualMode,manualPct;
 } HesFanReadout;
+typedef struct {
+    uint32_t mode,pct;
+} HesFanControl;
+static inline int hes_fan_control_valid(const HesFanControl *c){
+    return c && c->mode<=1u && (c->pct==0u || (c->pct>=20u && c->pct<=100u));
+}
 typedef struct {
     uint32_t online,found,available,confirmed,pending,acknowledged,errors,dark;
     int32_t power;
@@ -33,6 +40,7 @@ static inline int hes_rgb_valid(const HesRgbRequest *r){
 extern "C" {
 #endif
 int hes_rgb_request(const HesRgbRequest *);
+int hes_fan_set(uint32_t mode,uint32_t pct);
 void hes_rgb_get(HesRgbInfo *);
 int hes_rgb_register(void);
 #ifdef __cplusplus

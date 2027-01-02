@@ -275,7 +275,8 @@ struct Fan {
         if(why==Good)rpm=-1;
         fault=why;
     }
-    template<class Port> void tick(Port &p,unsigned sec,unsigned sample){
+    template<class Port> void tick(Port &p,unsigned sec,unsigned sample,
+                                   unsigned manualMode=0,unsigned manualPct=0){
         peak=(sample && sample!=prior && (sample&4095)>0 && (sample&4095)<=1251)?
             int(sample&4095)-1:-1;
         prior=sample;
@@ -297,17 +298,40 @@ struct Fan {
             if(p.measure(true)!=0)return;
             fault=Good;paused=false;route=0;rpm=-1;
         }
+        // User explicitly requesting 0% in manual mode may clear a stopped
+        // recoverable runtime fault so manual testing can be retried cleanly.
+        if(manualMode==1 && manualPct==0 && !on && !owns &&
+           (fault==Stopped || fault==Feedback || fault==Overspeed || fault==Stale)){
+            fault=Good;
+            bad=0;
+            rpm=-1;
+        }
         // A bus arbiter can be busy during startup. Only an entirely
         // read-only preflight may be repeated. Recheck *all* owners, IDs
         // and outputs each time. A setup or runtime fault stays latched.
         const bool retry=fault==Route && !owns && !on && retryable && attempts<maxAttempts;
         if(fault!=Good && fault!=Stale && !retry)return;
-        if(fault==Stale && peak<0)return;
-        const unsigned want=demand(peak);
+        if(fault==Stale && peak<0 && manualMode!=1)return;
+        unsigned want=0;
+        unsigned directPct=0;
+        if(manualMode==1){
+            if(peak>=745){
+                want=12400; // hard thermal safety override
+                directPct=0;
+            }else if(manualPct==0){
+                want=0;
+                directPct=0;
+            }else if(manualPct>=20 && manualPct<=100){
+                want=minRPM+(manualPct-20u)*(maxRPM-minRPM)/80u;
+                directPct=manualPct;
+            }
+        }else{
+            want=demand(peak);
+        }
         if(retry && (!want || int32_t(sec-retryAt)<0))return;
         fault=Good;
         if(!want){
-            if(on)stop(p,missed>=3?Stale:Good);
+            if(on)stop(p,(manualMode!=1 && missed>=3)?Stale:Good);
             return;
         }
         if(!on){
@@ -327,7 +351,7 @@ struct Fan {
             if(!gpio(p,Tach,&check) || !gpio(p,Signal,&check)){stop(p,Setup);return;}
         }
         // A fluctuating thermal band must not keep postponing feedback.
-        const bool changed=target!=want;
+        const bool changed=target!=want || (directPct && duty!=directPct);
         if(changed){
             target=want;trim=0;
             if(!on || int32_t(next-sec)>1)next=sec+1;
@@ -348,7 +372,7 @@ struct Fan {
             }
             contention=0;
             rpm=measured;
-            next=sec+6;
+            next=sec+(directPct?2u:6u);
             if(rpm<5300 || rpm>int(maxRPM+margin)){
                 // A cold rotor may need several turns. Sample each second
                 // during run-up. Never defer a bus fault or overspeed, and
@@ -363,12 +387,14 @@ struct Fan {
                 if(unsigned(rpm)>bestRpm)bestRpm=unsigned(rpm);
                 bad=0;
                 if(changed)next=sec+1;
-                const int diff=changed?0:int(target)-rpm;
-                if(diff>int(margin) && trim<12)trim+=2;
-                else if(diff<-int(margin) && trim>-12)trim-=2;
+                if(!directPct){
+                    const int diff=changed?0:int(target)-rpm;
+                    if(diff>int(margin) && trim<12)trim+=2;
+                    else if(diff<-int(margin) && trim>-12)trim-=2;
+                }
             }
         }
-        int command=int(stockPWM(target))+trim;
+        int command=directPct?int(directPct):(int(stockPWM(target))+trim);
         const unsigned pct=command<20?20:command>100?100:unsigned(command);
         if(duty==pct)return;
         if(!pulse(p,pct,&check) || (!on && (!set(p,Signal,0x44,0x82,0x8f,&check) ||

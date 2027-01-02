@@ -176,6 +176,13 @@ extern "C" int hes_light_power(){
     lampSupply.sample(chassis,0);
     return chassis.led=lampSupply.result;
 }
+static unsigned fanManualMode=0,fanManualPct=0;
+extern "C" int hes_fan_set(uint32_t mode,uint32_t pct){
+    if(mode>1u || (pct!=0u && (pct<20u || pct>100u)))return 0;
+    __atomic_store_n(&fanManualPct,pct,__ATOMIC_RELEASE);
+    __atomic_store_n(&fanManualMode,mode,__ATOMIC_RELEASE);
+    return 1;
+}
 extern "C" void hes_rgb_power_status(int);
 extern "C" void hes_fan_tick(unsigned sec){
     if(lampSupply.sample(chassis,sec) && chassis.led!=lampSupply.result){
@@ -191,11 +198,13 @@ extern "C" void hes_fan_tick(unsigned sec){
 #ifdef HES_CHASSIS_TEMP
     sample=__atomic_load_n(&hes_fan_thermal,__ATOMIC_ACQUIRE);
 #endif
+    const unsigned mMode=__atomic_load_n(&fanManualMode,__ATOMIC_ACQUIRE);
+    const unsigned mPct=__atomic_load_n(&fanManualPct,__ATOMIC_ACQUIRE);
     const unsigned old=f.duty;
     const auto before=f.fault;
     const unsigned probes=f.attempts;
     const int last=f.rpm;
-    f.tick(chassis,sec,sample);
+    f.tick(chassis,sec,sample,mMode,mPct);
     if(f.contention || (f.paused && before!=f.fault)){
         char busy[64];
         snprintf(busy,sizeof busy,"MARK DAILY FANBUSY %u %u %u",f.contention,f.pauses,unsigned(f.paused));
@@ -203,7 +212,7 @@ extern "C" void hes_fan_tick(unsigned sec){
     }
     const bool emit=sec%30==23 || probes!=f.attempts || before!=f.fault || f.duty!=old || last!=f.rpm;
     const HesFanReadout readout{sec+1,f.target,f.bestRpm,unsigned(f.fault),f.route,
-        f.route?unsigned(chassis.channels[f.route].reason):0u,f.peak,f.rpm};
+        f.route?unsigned(chassis.channels[f.route].reason):0u,f.peak,f.rpm,f.duty,mMode,mPct};
     hes_rgb_fan(&readout);
     if(!emit && sec%5!=0)return;
     char row[98];

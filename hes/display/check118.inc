@@ -60,6 +60,7 @@ static unsigned hesUfsSamples,hesRouteReport[2],hesPeerSlot,hesPeer[2],hesHciRep
 #endif
 #include "check118.h"
 extern "C" boolean_t PE_parse_boot_argn(const char *,void *,int);
+extern "C" void hes_early_line(unsigned,const char *);
 static void hesShow118(volatile uint32_t *screen,unsigned pass,unsigned state,uint32_t a,uint32_t b){
     unsigned y=1780+pass*210;
     for(unsigned r=y;r<y+200;r++)
@@ -534,7 +535,6 @@ static void hesRunAndReturn(volatile uint32_t *screen){
 #ifdef HES_ACTIVE_BATCH
     batchPanel(screen,report);
     IOLog("HES ACTIVE UFS batch stage %x error %x device %x\n",report.stage,report.error,report.device);
-    extern "C" void hes_early_line(unsigned, const char *);
     {
         char ufsLine[79];
         snprintf(ufsLine, sizeof(ufsLine), "UFS S%x E%x C%u X%x O%x/%x/%x P%x",

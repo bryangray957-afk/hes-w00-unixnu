@@ -5,6 +5,11 @@ on:
     branches: [honor-win-pad-4b012c0]
   workflow_dispatch:
     inputs:
+      job:
+        description: "Which macOS job to run on manual dispatch"
+        type: choice
+        options: ["build-kernel", "build-data-seed-16g"]
+        default: "build-kernel"
       runner:
         description: "GitHub macOS runner image"
         type: choice
@@ -81,7 +86,7 @@ jobs:
           rm -rf /tmp/test-dp-edid /tmp/test-fast-charge /tmp/test-compass /tmp/test-deep-sleep /tmp/sheng-hdr
 
   build-kernel:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build-4b012c0-') }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && (inputs.job || 'build-kernel') == 'build-kernel') || contains(github.event.head_commit.message, '[build-4b012c0-') }}
     runs-on: ${{ github.event_name == 'workflow_dispatch' && (inputs.runner || 'macos-15-intel') || (contains(github.event.head_commit.message, '[build-4b012c0-macos26]') && 'macos-26' || 'macos-15-intel') }}
     timeout-minutes: 180
     env:
@@ -556,8 +561,8 @@ jobs:
             upstream/out/hes/*/*/logs/*.log
 
   build-data-seed-16g:
-    if: ${{ contains(github.event.head_commit.message, '[build-16g-data-seed]') }}
-    runs-on: macos-26
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.job == 'build-data-seed-16g') || contains(github.event.head_commit.message, '[build-16g-data-seed]') }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && (inputs.runner || 'macos-15-intel') || 'macos-15-intel' }}
     timeout-minutes: 60
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -615,6 +620,13 @@ jobs:
         working-directory: upstream
         run: |
           set -euo pipefail
+          umask 077
+          echo "Disk space before OS DMG fetch:"
+          df -h .
+          AVAIL_KB=$(df -k . | awk 'NR==2{print $4}')
+          if [ -n "$AVAIL_KB" ] && [ "$AVAIL_KB" -lt 10485760 ]; then
+            echo "::warning::Less than 10 GiB free before OS DMG fetch (${AVAIL_KB} KiB)"
+          fi
           python3 ./unixnu defconfig hes_macos_defconfig -D ../hes
           rm -f /tmp/hes-os-dmg.path
           python3 - <<'PY'
@@ -646,6 +658,7 @@ jobs:
           ADMIN_USER="yixin"
           VOLUME_UUID="809AC3EC-0EB2-4F58-9734-2EF2161C0FF9"
           PW="$("$OSSL" rand -hex 8)"
+          echo "::add-mask::$PW"
           printf '{"name":"%s","password":"%s"}\n' "$ADMIN_USER" "$PW" | \
             sudo -E python3 scripts/make-macos-data-seed.py \
               "$OS_DMG" \
@@ -656,34 +669,80 @@ jobs:
               --user-stdin \
               --volume-uuid "$VOLUME_UUID"
           sudo chown "$(id -u):$(id -g)" "$STAGE/data-16g.dbr"
+          rm -f "$OS_DMG"
           HES_PW="$PW" HES_ADMIN="$ADMIN_USER" HES_UUID="$VOLUME_UUID" python3 - "$STAGE" "$OUT" <<'PY'
-          import hashlib, json, os, struct, sys
+          import hashlib, json, os, struct, sys, uuid
           from pathlib import Path
+
+          def fletcher64(data: bytes) -> bytes:
+              lo = hi = 0
+              for (word,) in struct.iter_unpack("<I", data):
+                  lo = (lo + word) % 0xFFFFFFFF
+                  hi = (hi + lo) % 0xFFFFFFFF
+              c0 = 0xFFFFFFFF - ((lo + hi) % 0xFFFFFFFF)
+              c1 = 0xFFFFFFFF - ((lo + c0) % 0xFFFFFFFF)
+              return struct.pack("<II", c0, c1)
 
           stage, out = Path(sys.argv[1]), Path(sys.argv[2])
           dbr = stage / "data-16g.dbr"
-          with dbr.open("rb") as f:
-              hdr = f.read(64)
-          if hdr[:8] != b"DBRDISK1":
-              raise SystemExit(f"bad DBR magic: {hdr[:8]!r}")
-          logical = struct.unpack_from("<Q", hdr, 16)[0]
+          blob = dbr.read_bytes()
+          max_input = 256 * 1024 * 1024
+          page_size = 4096
           expected_logical = 1 << 34
-          if logical != expected_logical:
-              raise SystemExit(f"bad logical size: {logical:#x} != {expected_logical:#x}")
+          if len(blob) < 32 or len(blob) > max_input:
+              raise SystemExit(f"DBR size out of bounds: {len(blob)}")
+          magic, version, page, logical, count = struct.unpack_from("<8sIIQQ", blob, 0)
+          if (magic != b"DBRDISK1" or version != 1 or page != page_size or
+                  logical != expected_logical or count == 0 or
+                  count > 65536 or count > (len(blob) - 32) // 16):
+              raise SystemExit(
+                  f"Invalid DBR header: magic={magic!r} ver={version} page={page} logical={logical:#x} count={count}"
+              )
+          cursor = 32 + 16 * count
+          end = 0
+          has_nxsb = False
+          apsb_count = 0
+          found_uuids = set()
+          for idx in range(count):
+              offset, length = struct.unpack_from("<QQ", blob, 32 + 16 * idx)
+              if (not length or (offset | length) % page_size or offset < end or
+                      offset > logical or length > logical - offset or length > len(blob) - cursor):
+                  raise SystemExit(f"Invalid DBR extent[{idx}]: offset={offset:#x} length={length:#x}")
+              ext = memoryview(blob)[cursor : cursor + length]
+              if offset == 0 and length >= page_size:
+                  p0 = bytes(ext[:page_size])
+                  nx_magic = p0[32:36]
+                  nx_bsize = struct.unpack_from("<I", p0, 36)[0]
+                  if nx_magic != b"NXSB" or nx_bsize != page_size:
+                      raise SystemExit(f"Invalid block 0 NXSB header: magic={nx_magic!r} bsize={nx_bsize}")
+                  has_nxsb = True
+              for rel in range(0, length, page_size):
+                  pg = bytes(ext[rel : rel + page_size])
+                  if pg[32:36] == b"APSB" and fletcher64(pg[8:page_size]) == pg[0:8]:
+                      found_uuids.add(str(uuid.UUID(bytes=pg[240:256])).upper())
+                      apsb_count += 1
+              end = offset + length
+              cursor += length
+          if cursor != len(blob):
+              raise SystemExit(f"Trailing DBR bytes: {cursor} != {len(blob)}")
+          if not has_nxsb:
+              raise SystemExit("DBR missing NXSB container superblock at offset 0")
+          expected_uuid = os.environ["HES_UUID"].upper()
+          if apsb_count < 1 or found_uuids != {expected_uuid}:
+              raise SystemExit(f"APFS Data UUID verification failed: apsb_count={apsb_count} found={sorted(found_uuids)} expected={expected_uuid}")
 
-          h = hashlib.sha256()
-          with dbr.open("rb") as f:
-              for chunk in iter(lambda: f.read(1 << 20), b""):
-                  h.update(chunk)
-          digest = h.hexdigest()
-          size_bytes = dbr.stat().st_size
+          digest = hashlib.sha256(blob).hexdigest()
+          size_bytes = len(blob)
 
           seed_info = {
               "admin_user": os.environ["HES_ADMIN"],
               "password": os.environ["HES_PW"],
               "auto_login": True,
               "skip_setup": True,
-              "volume_uuid": os.environ["HES_UUID"],
+              "volume_uuid": expected_uuid,
+              "verified_volume_uuid": expected_uuid,
+              "verified_apsb_count": apsb_count,
+              "extent_count": count,
               "logical_bytes": logical,
               "size_bytes": size_bytes,
               "sha256": digest,
@@ -695,7 +754,10 @@ jobs:
               "base": "UniXNU-Honor-Win-Pad-4b012c0",
               "os_profile": "macos-27.3-26C5035r",
               "commit": os.environ.get("GITHUB_SHA", ""),
-              "volume_uuid": os.environ["HES_UUID"],
+              "volume_uuid": expected_uuid,
+              "verified_volume_uuid": expected_uuid,
+              "verified_apsb_count": apsb_count,
+              "extent_count": count,
               "logical_bytes": logical,
               "size_bytes": size_bytes,
               "sha256": digest,
@@ -713,6 +775,7 @@ jobs:
           PUBKEY_B64: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyYv8cAdPHF7I2W+0uuXEIxd/NwsXvP2Odgk5V+9PK3erBf8uytrl3QOGnto31PCSzoLgdJcwevYriQVOPsRUsVVGyZ03UfawY0B0SwEmm0QRNOKmCd7Foq9CMnXRGqEtippetI0YjJYoaOoToh/un273RHqWkfBFSvsGLeJXWOlTm+OKJ1GwsybS0ccjRsgQPLd9IsaAzbXvxZ62QgA001l/3b4KkHQse3mRCgECMYsU7D0Irazbwr/OCmnBwmRyNIHSWwYAprwGdt1j9iMpdpTyrtzm9zBYVeXJ/Fg8jiruh+cHmDUZpS+Kay2IBGA+5MBC/tVeYbVZnhXcH/Gs+QIDAQAB"
         run: |
           set -euo pipefail
+          umask 077
           STAGE="$RUNNER_TEMP/hes-4b012c0-data16g-stage"
           OUT="$GITHUB_WORKSPACE/dist-data-16g"
           OSSL="${HES_OPENSSL:?HES_OPENSSL not set}"
@@ -723,10 +786,17 @@ jobs:
           rm -rf "$STAGE" "$RUNNER_TEMP/sym.key" "$RUNNER_TEMP/pub.der"
           ls -lh "$OUT"
 
+      - name: cleanup sensitive temp files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/hes-4b012c0-data16g-stage" "$RUNNER_TEMP/sym.key" "$RUNNER_TEMP/pub.der"
+
       - name: upload 16 GiB Data seed artifact
         uses: actions/upload-artifact@v4
         with:
           name: hes-w00-4b012c0-data-16g
-          path: dist-data-16g/
+          path: |
+            dist-data-16g/hes-4b012c0-data-16g.tar.enc
+            dist-data-16g/sym.key.enc
+            dist-data-16g/manifest.json
           retention-days: 7
           if-no-files-found: error

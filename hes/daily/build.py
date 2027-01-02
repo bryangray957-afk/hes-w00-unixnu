@@ -998,7 +998,11 @@ def build(env,peripherals_only=False):
                  'extern "C" bool hes_dp_link_end(){return true;}\n'
                  'extern "C" unsigned hes_dp_link_stage(unsigned){return 0;}\n'
                  'extern "C" void hes_dp_report(){}\n'
-                 'extern "C" void hes_dp_link_history(){}\n',mac=True)
+                 'extern "C" void hes_dp_link_history(){}\n'
+                 'extern "C" void hes_external_init(void) __asm__("__GLOBAL__sub_I_HesExternalDisplay.cpp");\n'
+                 'extern "C" void hes_external_init(void){}\n'
+                 'extern "C" void *hes_external_display_allocate(void){return nullptr;}\n'
+                 'extern "C" bool hes_live_scanout(void *){return false;}\n',mac=True)
         obj(here.parent/'usb'/'HesWcdSwitch.cpp',mac=True)
         obj(here/'HesRtc.cpp',mac=True)
         obj(here.parent/'usb'/'HesBulkPort.c',bs=True)

@@ -184,6 +184,23 @@ def import_hunks(text, patch, *ids):
 
 def kernel_sync(*,dvfs=False):
     """Reuse the R159 cache loop for the kernel's full FP16 CPU copy."""
+    if os.getenv('HES_PUBLIC_CI')=='1':
+        span='''static void nm_v2_arm64_civac_span(uintptr_t start, uintptr_t end) {
+    const uintptr_t kLine = 64u;
+    __asm__ volatile("dmb sy" ::: "memory");
+    uintptr_t cur = start & ~(kLine - 1u);
+    for (; cur < end; cur += kLine) {
+        __asm__ volatile("dc civac, %0" :: "r"(cur) : "memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+'''
+        return ('// SPDX-License-Identifier: BSD-2-Clause-Patent\n'
+                '// Public CI standalone ARM64 64-byte CIVAC span\n'
+                '#include <stdint.h>\n#if !defined(__aarch64__)\n#error "A840 requires arm64"\n#endif\n'
+                '#define HES_SYNC_PAIR 1\n#define HES_BALDUR_SYNC 1\n'+
+                ('#define HES_BALDUR_DVFS 1\n' if dvfs else '')+span+
+                '#include "'+str(ROOT/'hes/display/HesFrameSync.c')+'"\n')
     src=additions(donor('direct-ios-fast-inv'),10073)
     if 'constexpr size_t kThreads = 4u;' not in src or 'total >= (4u << 20)' not in src:
         raise ValueError('Baldur R159 slice contract changed')

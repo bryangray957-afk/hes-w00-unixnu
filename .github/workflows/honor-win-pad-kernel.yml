@@ -41,7 +41,13 @@ jobs:
             hes/daily/sensors.py \
             hes/daily/build.py \
             hes/usb/dual_role.py \
-            hes/display/archive.py
+            hes/display/archive.py \
+            hes/scripts/hes-aes-d44.py \
+            hes/scripts/hes_baldur.py \
+            hes/gpu/prepare.py \
+            hes/gpu/archive.py \
+            hes/display/hd224.py \
+            hes/daily/microphone.py
           python3 - <<'PY'
           import yaml
           from pathlib import Path
@@ -98,6 +104,7 @@ jobs:
           clone_pin https://github.com/Sunshineix/UniXNU-sm8850-common.git 01dc053d5bc4a8590b4f66a65761bbb998de8066 UniXNU-sm8850-common 0
           mkdir -p private/sm8850-ref
           git clone --depth 1 --branch IONetworkingFamily-188 https://github.com/apple-oss-distributions/IONetworkingFamily.git private/sm8850-ref/IONetworkingFamily-188
+          clone_pin https://github.com/Osilvfe/UniXNU-fairlady.git fb06775a686abbf5cfdbd285f0438e9fabafe93d private/sm8850-ref/Osilvfe-UniXNU-fairlady 0
 
       - name: select Xcode
         run: |
@@ -360,7 +367,17 @@ jobs:
           export HES_HID_SLOT_IDS=1
           export HES_DPU=1
           export HES_HD224_120=1
-          export HES_HD224_165=1
+          export HES_HD224_165=0
+          export HES_DFPS=0
+          export HES_DISPLAY_RECOVERY=1
+          export HES_HIDPI=0
+          export HES_MEDIUM_SCALE=0
+          export HES_AREA54=0
+          export HES_RETINA_TRIAL=0
+          export HES_DESKTOP_SCALE=2
+          export HES_NATIVE_UI=1
+          export HES_LARGE_UI=1
+          export HES_ZH_HANS=1
           export HES_TABLET_UI=1
           export HES_PANEL_CADENCE=1
           export HES_FAST_PRESENT=1
@@ -372,6 +389,28 @@ jobs:
           export HES_SYNC_PAIR=1
           export HES_ASYNC_GMU=1
           export HES_QUIET_BOOT=1
+          export HES_CPU_SCANOUT=1
+          export HES_NO_PIXEL_PROBES=1
+          export HES_RMY_TOUCH=1
+          export HES_PANEL=0
+          export HES_HEART=0
+          export HES_USB_SSH=0
+          export HES_DRAG_GUARD=1
+          export HES_AFE_AUDIT=0
+          export HES_TOUCH_TRACK=0
+          export HES_S1_FOUR_READS=0
+          export HES_CQ_WAIT=adaptive
+          export HES_WS_TRIPLE=1
+          export HES_FIXED_REFRESH=1
+          export HES_UNOCCLUDED=1
+          export HES_NO_ISLAND=1
+          export HES_BALDUR_BGRA=0
+          export HES_A840_GMEM=1
+          export HES_QUARTZ_AIR=1
+          export HES_RENDER_VERSION=14
+          export HES_BOOTJOBS=1
+          export HES_QUIET_SYMBOLS=1
+          export HES_APP_BASELINE=1
           export HES_UFS_WIDE=1
           export HES_UFS_PIN_ROUTES=1
           export HES_UFS_MCQ=1
@@ -405,9 +444,12 @@ jobs:
           export HES_STAGE_TOUCH=1
           export HES_READ_METER=1
           export HES_BALANCED_DVFS=1
-          export HES_EDGE_INPUT=1
-          export HES_PANEL_WAKE=1
-          export HES_FRAME_VOTE=1
+          export HES_EDGE_INPUT=0
+          export HES_EDGE=0
+          export HES_EXTERNAL_SEED=0
+          export HES_VIDEO=0
+          export HES_PANEL_WAKE=0
+          export HES_FRAME_VOTE=0
           export HES_BALDUR_DESKTOP=1
           export HES_BALDUR_DVFS=0
           export HES_STAGE_STREAM=1

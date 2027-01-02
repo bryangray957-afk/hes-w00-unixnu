@@ -11,7 +11,7 @@ case "${HES_PAGE_SIZE:-4096}" in
 esac
 export HES_OFFLINE_OD=1
 export HES_ACTIVE_BATCH=1 HES_SYSTEM_ROOT=1 HES_DATA_ROOT=1 HES_JOINT_USB=1
-if [[ "${HES_DPU:-0}" == 1 ]]; then
+if [[ "${HES_DPU:-0}" == 1 && "${HES_PUBLIC_CI:-0}" != 1 ]]; then
   "$PYTHON" -B hes/scripts/check-hes-display.py >&2
   "$PYTHON" -B hes/scripts/test-hes-dpu.py >&2
 fi

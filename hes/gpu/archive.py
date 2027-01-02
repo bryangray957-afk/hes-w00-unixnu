@@ -18,19 +18,21 @@ out=root/'private/gpu'
 src=out/'src'
 def check(cond,reason):
     if not cond: raise ValueError(reason)
+public_ci=os.getenv('HES_PUBLIC_CI')=='1'
 # Validate the relocation and metadata bounds assumed by IcelandGpuPower::zapLoad.
-z=(out/'fw/gen80200_zap.mbn').read_bytes()
-check(z[:6]==b'\x7fELF\x01\x01','ZAP format')
-offset=struct.unpack_from('<I',z,28)[0]
-stride,n=struct.unpack_from('<HH',z,42)
-check(stride==32 and 2<=n<=16 and offset+n*stride<=len(z),'ZAP headers')
-ph=[struct.unpack_from('<8I',z,offset+i*stride) for i in range(n)]
-hashes=[p for p in ph if (p[6]>>24)&7==2]
-loads=[p for p in ph if p[0]==1 and p[5] and p not in hashes]
-check(len(hashes)==1 and loads and ph[0][4]+hashes[0][4]<=0x4000,'ZAP metadata')
-check(all(p[1]+p[4]<=len(z) for p in ph),'ZAP bounds')
-lo=min(p[3] for p in loads)
-check(all(p[6]&(1<<27) and p[4]<=p[5] and p[3]-lo+p[5]<=8192 for p in loads),'ZAP carveout')
+if not public_ci:
+    z=(out/'fw/gen80200_zap.mbn').read_bytes()
+    check(z[:6]==b'\x7fELF\x01\x01','ZAP format')
+    offset=struct.unpack_from('<I',z,28)[0]
+    stride,n=struct.unpack_from('<HH',z,42)
+    check(stride==32 and 2<=n<=16 and offset+n*stride<=len(z),'ZAP headers')
+    ph=[struct.unpack_from('<8I',z,offset+i*stride) for i in range(n)]
+    hashes=[p for p in ph if (p[6]>>24)&7==2]
+    loads=[p for p in ph if p[0]==1 and p[5] and p not in hashes]
+    check(len(hashes)==1 and loads and ph[0][4]+hashes[0][4]<=0x4000,'ZAP metadata')
+    check(all(p[1]+p[4]<=len(z) for p in ph),'ZAP bounds')
+    lo=min(p[3] for p in loads)
+    check(all(p[6]&(1<<27) and p[4]<=p[5] and p[3]-lo+p[5]<=8192 for p in loads),'ZAP carveout')
 builder=Path('iceland/package/build-iceland-adreno840.py').read_text()
 fw={}
 for line in Path('hes/gpu-firmware.sha256').read_text().splitlines():
@@ -46,6 +48,36 @@ def section(a,b,new):
 section('EXPECTED_FIRMWARE =','def require(',f'EXPECTED_FIRMWARE = {fw!r}\n\n')
 section('    unixnu =','    def locate(',f'    unixnu = Path({str(root/"upstream")!r})\n    a840_dir = Path({str(src)!r})\n')
 section('    default_fw_dir =','    out = tree',f'    fw_dir = Path({str(out/"fw")!r})\n')
+if public_ci:
+    placeholder_caps={
+        'iceland_aqe_firmware':('aqe',65536),
+        'iceland_gmu_firmware':('gmu',262144),
+        'iceland_sqe_firmware':('sqe',262144),
+        'iceland_zap_firmware':('zap',65536),
+    }
+    placeholder_block=(
+        "    # 1. Embed HESFW01 placeholder slots for local post-build injection\n"
+        f"    fw_caps = {placeholder_caps!r}\n"
+        "    fw_asm = ['\\t.section __DATA,__data\\n']\n"
+        "    for sym in EXPECTED_FIRMWARE:\n"
+        "        key, cap = fw_caps[sym]\n"
+        "        key_bytes = ','.join(str(b) for b in key.encode('ascii').ljust(16, b'\\0'))\n"
+        "        fw_asm.append(\n"
+        "            f'\\t.p2align 4\\n'\n"
+        "            f'\\t.ascii \"HESFW01\\\\0\"\\n'\n"
+        "            f'\\t.byte {key_bytes}\\n'\n"
+        "            f'\\t.long {cap}\\n'\n"
+        "            f'\\t.long 0\\n'\n"
+        "            f'\\t.globl _{sym}_size\\n'\n"
+        "            f'_{sym}_size:\\n'\n"
+        "            f'\\t.quad 0\\n'\n"
+        "            f'\\t.p2align 4\\n'\n"
+        "            f'\\t.globl _{sym}\\n'\n"
+        "            f'_{sym}:\\n'\n"
+        "            f'\\t.space {cap}\\n'\n"
+        "        )\n"
+    )
+    section('    # 1. Embed verified','    fw_s = objs_dir',placeholder_block)
 entry="adreno_dir / 'NativeAdrenoGmuContext.cpp'"
 check(builder.count(entry)==1,'GMU VM accessor')
 builder=builder.replace(entry,"a840_dir / 'NativeAdrenoGmuContext.cpp'")

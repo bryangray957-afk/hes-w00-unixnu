@@ -3,6 +3,7 @@ import json,os,subprocess
 root=Path(__file__).resolve().parents[2]
 tree=next((root/'upstream/out/hes').glob('*/*/tree'))
 work=root/'private/d44-work'
+work.mkdir(parents=True,exist_ok=True)
 src=root/'upstream/drivers/SoftwareAES/NativeAES.cpp'
 cmd=json.loads((tree/'build/armcpu/compile-command.json').read_text())
 cmd=[str(src) if a.endswith('/ArmCpu.cpp') else str(work/'NativeAES.o') if a.endswith('/ArmCpu.o') else a for a in cmd]

@@ -195,6 +195,7 @@ template<class Bus> bool brightness(Bus &bus,unsigned dbv,bool *issued=nullptr,
 template<class Bus, unsigned N>
 unsigned sequence(Bus &bus,const unsigned (&words)[N]){
     static_assert(N==13 || N==15);
+    if(!words[0])return 0;
     unsigned sent=0;
     // A prior frame may still own the command path. Wait only before
     // starting a sequence, never interrupt or reset an active transfer.

@@ -3,6 +3,7 @@
 set -euo pipefail
 source "$(dirname "$0")/scripts/hes-toolchain.sh"
 cd "$(dirname "$0")/.."
+if [[ "${HES_PUBLIC_CI:-0}" != 1 ]]; then
 shasum -a256 -c hes/gpu-firmware.sha256
 dt=private/live.dtb
 node=/soc/qcom,kgsl-3d0@3d00000
@@ -10,7 +11,9 @@ test "$(fdtget -tx "$dt" "$node" qcom,chipid)" = 44050a01
 test "$(fdtget -ts "$dt" "$node" compatible)" = "qcom,adreno-gpu-gen8-2-1 qcom,kgsl-3d0"
 test "$(fdtget -tx "$dt" /soc/kgsl-smmu@3da0000 reg)" = '0 3da0000 0 40000'
 test "$(fdtget -tx "$dt" /soc/qcom,gmu@3d37000 reg)" = '0 3d37000 0 68000 0 3d40000 0 10000'
+fi
 out=private/gpu
+mkdir -p "$out"
 K="$(xcrun --show-sdk-path)/System/Library/Frameworks/Kernel.framework/Headers"
 "$PYTHON" hes/gpu/kernelcache.py
 "$PYTHON" hes/gpu/prepare.py
@@ -18,6 +21,7 @@ a="$out/src"
 d=upstream/drivers/Adreno740
 k=upstream/kits
 flags=(-target arm64e-apple-macos26 -O2 -ffreestanding -fno-stack-protector -DXNU_TARGET_OS_OSX=1 -DKERNEL -D__MACTYPES__ -isystem "$K" -I"$a" -I"$d" -I"$k/ArmSmmu4K" -I"$k/AdrenoFirmware" -I"$k/AdrenoPM4" -Iupstream/drivers/AdrenoMetal)
+if [[ "${HES_PUBLIC_CI:-0}" != 1 ]]; then
 clang -fsanitize=address,undefined -I"$a" hes/gpu/firmware-test.c "$a"/Iceland{Gmu,Hfi,CmdDb}.c -o "$out/fwtest"
 "$out/fwtest"
 if [[ "${HES_HWSCHED_PROBE:-0}" == 1 ]]; then
@@ -31,6 +35,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['clang++','-std=c++17',*flags,'-I'+d,'hes/gpu/hwsched-test.cpp',tmp+'/hfi.o','-o',tmp+'/test'],check=True)
     subprocess.run([tmp+'/test'],check=True)
 PY
+fi
 fi
 if [[ $# == 1 ]]; then
     test -f "$1/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json" || { echo "Missing XNU compile record" >&2; exit 1; }

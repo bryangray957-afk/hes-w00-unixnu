@@ -7,7 +7,8 @@ root=Path(__file__).resolve().parents[2]
 os.chdir(root)
 out=Path('private/gpu')
 stage=out/'src'
-stage.mkdir(exist_ok=True)
+stage.mkdir(parents=True,exist_ok=True)
+public_ci=os.getenv('HES_PUBLIC_CI')=='1'
 ref=Path('iceland/package/adreno840')
 render=os.getenv('HES_HWSCHED_RENDER')=='1'
 async_gmu=os.getenv('HES_ASYNC_GMU')=='1'
@@ -21,90 +22,98 @@ def expect(path,key,vals):
 def git(path,commit):
     check(sp.check_output(['git','-C',path,'rev-parse','HEAD'],text=True).strip()==commit,path+' revision')
 git('iceland','ed9dc17c91cfc994d755c8bc76c2de70aed3c20d')
-git('xnu','ac9718fb1af618d5ce8678d0dc6e8a58f252216f')
+if not public_ci:
+    git('xnu','ac9718fb1af618d5ce8678d0dc6e8a58f252216f')
 git('upstream','484b8a6c688ff05271750ee98a81ebfb4a422453')
 # These two submodules changed together. Reject partially synced trees.
 for driver in ('drivers/GopFramebuffer','drivers/NativeMetal'):
     pinned=sp.check_output(['git','-C','upstream','rev-parse','HEAD:'+driver],text=True).strip()
     git('upstream/'+driver,pinned)
-check(sp.check_output(['fdtget','private/live.dtb','/rootparam','qcom,product_name'],text=True).strip()=='HES-W00','model')
-gpu='/soc/qcom,kgsl-3d0@3d00000'
-gmu='/soc/qcom,gmu@3d37000'
-smmu='/soc/kgsl-smmu@3da0000'
-zap='/reserved-memory/gpu_microcode_region@9959a000'
-expect(zap,'reg',[0,0x9959a000,0,8192])
-expect(gpu+'/zap-shader','memory-region',cells(zap,'phandle'))
-expect('/reserved-memory/aop_cmd_db_region@81c60000','reg',[0,0x81c60000,0,0x20000])
-expect('/soc/clock-controller@3d90000','reg',[0,0x3d90000,0,0x9800])
-expect('/soc/clock-controller@3d68024','reg',[0,0x3d68024,0,8])
-expect('/soc/clock-controller@100000','reg',[0,0x100000,0,0x1f4200])
-expect(gpu,'interrupts',[0,300,4,0,80,4])
-if async_gmu and os.getenv('HES_BALDUR_DESKTOP')=='1' and os.getenv('HES_DAILY')=='1':
-    expect(gmu,'interrupts',[0,304,4,0,305,4])
-    check(sp.check_output(['fdtget','-ts','private/live.dtb',gmu,'interrupt-names'],
-                          text=True).split()==['hfi','gmu'],'HES HFI interrupt order')
-expect(gpu,'qcom,ubwc-mode',[6])
-expect(gpu,'qcom,min-access-length',[32])
-for sid,ctx in enumerate(('gfx3d_user','gfx3d_lpac','gfx3d_secure')):
-    expect('/soc/qcom,kgsl-iommu@3da0000/'+ctx,'iommus',cells(smmu,'phandle')+[sid,0])
-expect(gmu,'iommus',cells(smmu,'phandle')+[5,0])
-check(cells(gpu,'reg')[:16]==[0,0x3d00000,0,0x40000,0,0x3d50000,0,0x10000,0,0x3d61000,0,0x3000,0,0x3d9e000,0,0x2000],'KGSL registers')
-g=cells(gmu,'qcom,gmu-freq-table')
-check({(475000000,56),(700000000,128)}<=set(zip(g[::2],g[1::2])),'GMU levels')
-freq=list(map(int,(out/'frequencies').read_text().split()))
-default=int((out/'default').read_text())
-bw=cells(gpu,'qcom,bus-table-ddr')
-check(len(bw)==12 and len(freq)==18 and 0<=default<len(freq),'table sizes')
-bins=gpu+'/qcom,gpu-pwrlevel-bins'
-def children(p): return sp.check_output(['fdtget','-l','private/live.dtb',p],text=True).split()
-matches=[]
-for b in children(bins):
-    path=bins+'/'+b
-    if cells(path,'qcom,initial-pwrlevel')!=[default]: continue
-    rows=sorted(cells(path+'/'+n,'reg','qcom,gpu-freq','qcom,level','qcom,bus-freq') for n in children(path))
-    if [r[1] for r in rows]==freq and [r[0] for r in rows]==list(range(18)): matches.append((b,rows))
-check(len(matches)==1,'ambiguous power bin')
-name,rows=matches[0]
-levels=[(0,0,0)]+[(hz//1000,v,b) for _,hz,v,b in reversed(rows)]
-check(all(0<b<len(bw) and 0<v<65536 for _,v,b in levels[1:]),'invalid power votes')
 baldur_dvfs=os.getenv('HES_BALDUR_DVFS')=='1'
 frame_bw=os.getenv('HES_FRAME_BW')=='1'
 motion_gpu=os.getenv('HES_MOTION_GPU')=='1'
-if motion_gpu:
-    check(frame_bw and not baldur_dvfs and os.getenv('HES_C4')=='1' and
-          os.getenv('HES_QUEUED_SCANOUT')=='1','motion vote needs balanced scanout')
-if frame_bw:
-    check(not baldur_dvfs and os.getenv('HES_WS_OVERLAP')=='1' and
-          os.getenv('HES_BALDUR_DESKTOP')=='1','balanced UI bandwidth profile')
-    # Only the two UI levels already in daily use. Check the actual stock
-    # bin before allowing its higher bus vote, including the table units.
-    for idx,khz,arc,bus,limit in ((7,422000,64,3,5),(11,646000,144,5,7)):
-        node=f'{bins}/{name}/qcom,gpu-pwrlevel@{len(rows)-idx}'
-        expect(node,'reg',[len(rows)-idx])
-        expect(node,'qcom,bus-max',[limit])
-        check(levels[idx]==(khz,arc,bus) and bus<limit<len(bw),'HES GPU UI bandwidth')
-    check([bw[i] for i in (3,5,7)]==[6074218,8171875,12449218],'HES UI DDR table')
-if baldur_dvfs or motion_gpu:
-    # HES firmware limits the DDR request at each level. Baldur can use
-    # BW11 here. Honor limits OPP 13/14/15 to BW9/9/10 respectively.
-    for idx,khz,arc,bus,limit in ((13,826000,224,7,9),(14,902000,256,7,9),(15,1000000,384,9,10)):
-        node=f'{bins}/{name}/qcom,gpu-pwrlevel@{len(rows)-idx}'
-        expect(node,'reg',[len(rows)-idx])
-        expect(node,'qcom,bus-max',[limit])
-        check(levels[idx]==(khz,arc,bus) and bus<=limit<len(bw),'HES GPU desktop OPP')
-if baldur_dvfs or frame_bw:
-    check(render and async_gmu and gx_power and os.getenv('HES_UI_POWER')=='1',
-          'Baldur desktop requires async HES GMU and UI votes')
-    sensor='/soc/tsens5@c22e000'
-    expect(sensor,'reg',[0,0xc22e000,0,0x1ff,0,0xc227000,0,0x1ff])
-    expect(sensor,'#qcom,sensors',[12])
-    handle=cells(sensor,'phandle')
-    for index in range(12):
-        zone=f'gpuss-{index}' if index<11 else 'ddr'
-        expect('/soc/thermal-zones/'+zone,'thermal-sensors',handle+[index])
-initial=len(rows)-default
-profile=dict(bin=name,initial_index=initial,levels_khz_arc_bw=levels,ddr_kbps=bw)
-Path('hes/gpu/hes-profile.json').write_text(json.dumps(profile,indent=2)+'\n')
+gpu='/soc/qcom,kgsl-3d0@3d00000'
+gmu='/soc/qcom,gmu@3d37000'
+smmu='/soc/kgsl-smmu@3da0000'
+if public_ci:
+    profile=json.loads(Path('hes/gpu/hes-profile.json').read_text())
+    name=profile['bin']
+    initial=profile['initial_index']
+    levels=[tuple(r) for r in profile['levels_khz_arc_bw']]
+    bw=profile['ddr_kbps']
+else:
+    check(sp.check_output(['fdtget','private/live.dtb','/rootparam','qcom,product_name'],text=True).strip()=='HES-W00','model')
+    zap='/reserved-memory/gpu_microcode_region@9959a000'
+    expect(zap,'reg',[0,0x9959a000,0,8192])
+    expect(gpu+'/zap-shader','memory-region',cells(zap,'phandle'))
+    expect('/reserved-memory/aop_cmd_db_region@81c60000','reg',[0,0x81c60000,0,0x20000])
+    expect('/soc/clock-controller@3d90000','reg',[0,0x3d90000,0,0x9800])
+    expect('/soc/clock-controller@3d68024','reg',[0,0x3d68024,0,8])
+    expect('/soc/clock-controller@100000','reg',[0,0x100000,0,0x1f4200])
+    expect(gpu,'interrupts',[0,300,4,0,80,4])
+    if async_gmu and os.getenv('HES_BALDUR_DESKTOP')=='1' and os.getenv('HES_DAILY')=='1':
+        expect(gmu,'interrupts',[0,304,4,0,305,4])
+        check(sp.check_output(['fdtget','-ts','private/live.dtb',gmu,'interrupt-names'],
+                              text=True).split()==['hfi','gmu'],'HES HFI interrupt order')
+    expect(gpu,'qcom,ubwc-mode',[6])
+    expect(gpu,'qcom,min-access-length',[32])
+    for sid,ctx in enumerate(('gfx3d_user','gfx3d_lpac','gfx3d_secure')):
+        expect('/soc/qcom,kgsl-iommu@3da0000/'+ctx,'iommus',cells(smmu,'phandle')+[sid,0])
+    expect(gmu,'iommus',cells(smmu,'phandle')+[5,0])
+    check(cells(gpu,'reg')[:16]==[0,0x3d00000,0,0x40000,0,0x3d50000,0,0x10000,0,0x3d61000,0,0x3000,0,0x3d9e000,0,0x2000],'KGSL registers')
+    g=cells(gmu,'qcom,gmu-freq-table')
+    check({(475000000,56),(700000000,128)}<=set(zip(g[::2],g[1::2])),'GMU levels')
+    freq=list(map(int,(out/'frequencies').read_text().split()))
+    default=int((out/'default').read_text())
+    bw=cells(gpu,'qcom,bus-table-ddr')
+    check(len(bw)==12 and len(freq)==18 and 0<=default<len(freq),'table sizes')
+    bins=gpu+'/qcom,gpu-pwrlevel-bins'
+    def children(p): return sp.check_output(['fdtget','-l','private/live.dtb',p],text=True).split()
+    matches=[]
+    for b in children(bins):
+        path=bins+'/'+b
+        if cells(path,'qcom,initial-pwrlevel')!=[default]: continue
+        rows=sorted(cells(path+'/'+n,'reg','qcom,gpu-freq','qcom,level','qcom,bus-freq') for n in children(path))
+        if [r[1] for r in rows]==freq and [r[0] for r in rows]==list(range(18)): matches.append((b,rows))
+    check(len(matches)==1,'ambiguous power bin')
+    name,rows=matches[0]
+    levels=[(0,0,0)]+[(hz//1000,v,b) for _,hz,v,b in reversed(rows)]
+    check(all(0<b<len(bw) and 0<v<65536 for _,v,b in levels[1:]),'invalid power votes')
+    if motion_gpu:
+        check(frame_bw and not baldur_dvfs and os.getenv('HES_C4')=='1' and
+              os.getenv('HES_QUEUED_SCANOUT')=='1','motion vote needs balanced scanout')
+    if frame_bw:
+        check(not baldur_dvfs and os.getenv('HES_WS_OVERLAP')=='1' and
+              os.getenv('HES_BALDUR_DESKTOP')=='1','balanced UI bandwidth profile')
+        # Only the two UI levels already in daily use. Check the actual stock
+        # bin before allowing its higher bus vote, including the table units.
+        for idx,khz,arc,bus,limit in ((7,422000,64,3,5),(11,646000,144,5,7)):
+            node=f'{bins}/{name}/qcom,gpu-pwrlevel@{len(rows)-idx}'
+            expect(node,'reg',[len(rows)-idx])
+            expect(node,'qcom,bus-max',[limit])
+            check(levels[idx]==(khz,arc,bus) and bus<limit<len(bw),'HES GPU UI bandwidth')
+        check([bw[i] for i in (3,5,7)]==[6074218,8171875,12449218],'HES UI DDR table')
+    if baldur_dvfs or motion_gpu:
+        # HES firmware limits the DDR request at each level. Baldur can use
+        # BW11 here. Honor limits OPP 13/14/15 to BW9/9/10 respectively.
+        for idx,khz,arc,bus,limit in ((13,826000,224,7,9),(14,902000,256,7,9),(15,1000000,384,9,10)):
+            node=f'{bins}/{name}/qcom,gpu-pwrlevel@{len(rows)-idx}'
+            expect(node,'reg',[len(rows)-idx])
+            expect(node,'qcom,bus-max',[limit])
+            check(levels[idx]==(khz,arc,bus) and bus<=limit<len(bw),'HES GPU desktop OPP')
+    if baldur_dvfs or frame_bw:
+        check(render and async_gmu and gx_power and os.getenv('HES_UI_POWER')=='1',
+              'Baldur desktop requires async HES GMU and UI votes')
+        sensor='/soc/tsens5@c22e000'
+        expect(sensor,'reg',[0,0xc22e000,0,0x1ff,0,0xc227000,0,0x1ff])
+        expect(sensor,'#qcom,sensors',[12])
+        handle=cells(sensor,'phandle')
+        for index in range(12):
+            zone=f'gpuss-{index}' if index<11 else 'ddr'
+            expect('/soc/thermal-zones/'+zone,'thermal-sensors',handle+[index])
+    initial=len(rows)-default
+    profile=dict(bin=name,initial_index=initial,levels_khz_arc_bw=levels,ddr_kbps=bw)
+    Path('hes/gpu/hes-profile.json').write_text(json.dumps(profile,indent=2)+'\n')
 for p in ref.glob('*'):
     if p.suffix in ('.h','.cpp','.c'): shutil.copyfile(p,stage/p.name)
 if render:
@@ -196,8 +205,9 @@ p.write_text(s)
 p=stage/'IcelandGpuPower.cpp'
 s=p.read_text()
 if gx_power:
-    check(sp.check_output(['fdtget','private/live.dtb','/soc/clock-controller@3d68024',
-                          'compatible'],text=True).strip()=='qcom,canoe-gx_clkctl','GX clock controller')
+    if not public_ci:
+        check(sp.check_output(['fdtget','private/live.dtb','/soc/clock-controller@3d68024',
+                              'compatible'],text=True).strip()=='qcom,canoe-gx_clkctl','GX clock controller')
     shutil.copyfile('hes/gpu/HesGxPower.h',stage/'HesGxPower.h')
     replace('#include "IcelandGpuBoard.h"', '#include "IcelandGpuBoard.h"\n#include "HesGxPower.h"')
     replace('    if (m.pwr_after & 3) return;\n    m.step = 9;', '''    if (m.pwr_after & 3) return;
@@ -273,9 +283,10 @@ if os.getenv('HES_HWSCHED_PROBE')=='1':
     import sys
     sys.dont_write_bytecode=True
     from secure_csw import stage_csw
-    expect(smmu+'/gpu_qtb@3de8000','reg',[0,0x03de8000,0,4096])
-    actlr=cells(smmu,'qcom,actlr')
-    check([actlr[i:i+3] for i in range(0,len(actlr),3) if actlr[i]==2]==[[2,0,0x32b]],'secure ACTLR')
+    if not public_ci:
+        expect(smmu+'/gpu_qtb@3de8000','reg',[0,0x03de8000,0,4096])
+        actlr=cells(smmu,'qcom,actlr')
+        check([actlr[i:i+3] for i in range(0,len(actlr),3) if actlr[i]==2]==[[2,0,0x32b]],'secure ACTLR')
     stage_csw(stage)
     replace('#include "hwsched.h"', '''#include "hwsched.h"
 #define HES_SECURE_CSW 1
@@ -487,22 +498,23 @@ extern "C" void hesMetalSnapshot(char *a, char *b, char *c, char *files) {
 p.write_text(s)
 print(name,'startup',levels[initial])
 # SDK build only. Use the same XNU declarations as the upstream recipe.
-inc=out/'include'
-for src,dst in [('xnu/osfmk/kern/cpu_data.h','kern/cpu_data.h'),('xnu/iokit/IOKit/IOUserClient.h','IOKit/IOUserClient.h')]:
-    dest=inc/dst
-    dest.parent.mkdir(parents=True,exist_ok=True)
-    # Keep generated SDK headers relocatable when the checkout moves.
-    if dest.is_symlink() and not dest.exists() and os.readlink(dest).endswith('/'+src):
-        Path(src).resolve(strict=True)
-        dest.unlink()
-    if not dest.exists(): dest.symlink_to(os.path.relpath(src,dest.parent))
-    check(dest.resolve()==Path(src).resolve(),dst)
-(inc/'role.h').write_text('#include <mach/mach_types.h>\n#include <sys/resource.h>\n#include <sys/resource_private.h>\nextern "C" darwin_gpu_role_t task_get_gpu_role(task_t);\n')
-(inc/'cpu.h').write_text('''#define XNU_KERNEL_PRIVATE 1
+if not public_ci:
+    inc=out/'include'
+    for src,dst in [('xnu/osfmk/kern/cpu_data.h','kern/cpu_data.h'),('xnu/iokit/IOKit/IOUserClient.h','IOKit/IOUserClient.h')]:
+        dest=inc/dst
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        # Keep generated SDK headers relocatable when the checkout moves.
+        if dest.is_symlink() and not dest.exists() and os.readlink(dest).endswith('/'+src):
+            Path(src).resolve(strict=True)
+            dest.unlink()
+        if not dest.exists(): dest.symlink_to(os.path.relpath(src,dest.parent))
+        check(dest.resolve()==Path(src).resolve(),dst)
+    (inc/'role.h').write_text('#include <mach/mach_types.h>\n#include <sys/resource.h>\n#include <sys/resource_private.h>\nextern "C" darwin_gpu_role_t task_get_gpu_role(task_t);\n')
+    (inc/'cpu.h').write_text('''#define XNU_KERNEL_PRIVATE 1
 #include <kern/cpu_data.h>
 #undef XNU_KERNEL_PRIVATE
 extern "C" vm_map_t kernel_map;
 extern "C" int vm_map_page_size(vm_map_t) __pure2;
 ''')
-shift=re.search(r'kIOMemoryBufferCacheShift\s*=\s*(\d+)',Path('xnu/iokit/IOKit/IOMemoryDescriptor.h').read_text())[1]
-(inc/'publish.h').write_text('enum { kIOMemoryBufferCacheShift = '+shift+' };\n')
+    shift=re.search(r'kIOMemoryBufferCacheShift\s*=\s*(\d+)',Path('xnu/iokit/IOKit/IOMemoryDescriptor.h').read_text())[1]
+    (inc/'publish.h').write_text('enum { kIOMemoryBufferCacheShift = '+shift+' };\n')

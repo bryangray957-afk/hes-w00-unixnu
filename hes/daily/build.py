@@ -193,8 +193,13 @@ extern "C" bool hes_service_route(unsigned,unsigned,unsigned,bool,bool);''')
 def radio(dest):
     # GEN3 single-lane QMP settings come from this tablet, including delay_us.
     if os.getenv('HES_PUBLIC_CI')=='1':
-        phy=(wifi/'IcelandPciePhyTable.h').read_text().split('kIcelandPcie0PhySeq[] = {')[0]
-        (dest/'IcelandPciePhyTable.h').write_text(phy+'kIcelandPcie0PhySeq[] = {\n    { 0, 0, 0 },\n};\n')
+        phy=(wifi/'IcelandPciePhyTable.h').read_text().split('static const IcelandPciePhyReg kIcelandPcie0PhySeq')[0]
+        (dest/'IcelandPciePhyTable.h').write_text(
+            phy
+            + 'extern "C" {\n'
+            + 'IcelandPciePhyReg hes_wifi_phy_seq[256] = {};\n'
+            + 'uint32_t hes_wifi_phy_count = 0;\n'
+            + '}\n')
     else:
         cells=[int(x,16) for x in subprocess.check_output(['fdtget','-tx',root/'private/live.dtb',
                   '/soc/pcie@1c00000','qcom,phy-sequence'],text=True).split()]
@@ -206,6 +211,11 @@ def radio(dest):
         (dest/'IcelandPciePhyTable.h').write_text(phy+'kIcelandPcie0PhySeq[] = {\n'+
               ''.join('    { %#x, %#x, %d },\n'%r for r in rows[:-2])+'};\n')
     p=(wifi/'IcelandWifiPcie.inc').read_text()
+    if os.getenv('HES_PUBLIC_CI')=='1':
+        p=once(p,
+               'for (unsigned i = 0; i < sizeof(kIcelandPcie0PhySeq) / sizeof(kIcelandPcie0PhySeq[0]); ++i) {',
+               'for (unsigned i = 0; i < hes_wifi_phy_count && i < 256u; ++i) {')
+        p=p.replace('kIcelandPcie0PhySeq[i]','hes_wifi_phy_seq[i]')
     p=once(p,'0x110e17cbu','0x110717cbu')
     (dest/'IcelandWifiPcie.inc').write_text(p)
     pw=(wifi/'IcelandWifiPower.inc').read_text()
@@ -558,8 +568,8 @@ uint32_t hes_bt_tx_take(uint8_t *,uint32_t,uint32_t *);''')
     addr='boardAddress' if os.getenv('HES_BT_PERSONAL')=='1' else 'nullptr'
     s=region(s,'                        // Patch NVM tag 17','                    if (patchBuf) IOFree(', f'''
                         const unsigned rf=
-#ifdef HES_PUBLIC_CI_NO_BT_RF
-                            0u;
+#ifdef HES_PUBLIC_CI_BT_RF_RUNTIME
+                            (hesRf117Count==252u ? hes::hamiltonRf(nvmBuf,nvmLen,hesRf117) : 0u);
 #else
                             hes::hamiltonRf(nvmBuf,nvmLen,hesRf117);
 #endif

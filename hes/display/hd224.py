@@ -25,6 +25,19 @@ EXCLUSIVE = {'cell-index', 'qcom,mdss-dsi-panel-framerate',
 
 def generate(out, high=False):
     del high  # All six stock DFPS rates are always emitted.
+    import os
+    if os.getenv('HES_PUBLIC_CI')=='1':
+        (out/'HesRates.h').write_text(
+            '// Public CI zero-initialized slots for local post-build injection\n'
+            'extern "C" {\n'
+            'unsigned hd60[13] = {};\n'
+            'unsigned hd90[15] = {};\n'
+            'unsigned hd120[15] = {};\n'
+            'unsigned hd165[13] = {};\n'
+            'unsigned hd185[13] = {};\n'
+            'unsigned hd240[13] = {};\n'
+            '}\n')
+        return
     dt = Path(__file__).resolve().parents[2]/'private/live.dtb'
     def read(node, prop):
         raw=subprocess.check_output(['fdtget','-t','bx',dt,node,prop],text=True)

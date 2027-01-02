@@ -64,7 +64,18 @@ def board():
 def generate(dest):
     import os
     if os.getenv('HES_PUBLIC_CI')=='1':
-        (dest/'HesHapticWave.h').write_text('#pragma once\n#include <stdint.h>\n#define HES_PUBLIC_CI_NO_WAVE 1\nstatic constexpr uint8_t hesAwWave[1]={0};\n')
+        (dest/'HesHapticWave.h').write_text(
+            '#pragma once\n'
+            '#include <stdint.h>\n'
+            '#define HES_PUBLIC_CI_WAVE_RUNTIME 1\n'
+            '#ifdef __cplusplus\n'
+            'extern "C" {\n'
+            '#endif\n'
+            'extern uint8_t hesAwWave[1098];\n'
+            'extern uint32_t hesAwWaveLoaded;\n'
+            '#ifdef __cplusplus\n'
+            '}\n'
+            '#endif\n')
         return
     data=board()
     (dest/'HesHapticWave.h').write_text('#pragma once\n#include <stdint.h>\n'

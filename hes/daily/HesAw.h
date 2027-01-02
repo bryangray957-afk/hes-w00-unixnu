@@ -33,9 +33,7 @@ constexpr bool family(uint16_t id){
 constexpr bool seriesS(uint16_t id){return id==0x9371 || id==0x9381;}
 constexpr unsigned samples=0x096eu-0x0811u+1u;
 constexpr unsigned durationMs=(samples+23u)/24u;
-#ifndef HES_PUBLIC_CI_NO_WAVE
 static_assert(sizeof hesAwWave==1098 && durationMs==15,".117 waveform");
-#endif
 enum class Event : uint8_t { None=1, Stop=2, Click=3 };
 // Only a single, short waveform can be selected by the HID controller.
 // No raw register, continuous-mode, calibration or boost-voltage interface.
@@ -179,8 +177,8 @@ template<class Bus> struct Device {
     }
     bool load(){
         loaded=false;
-#ifdef HES_PUBLIC_CI_NO_WAVE
-        return false;
+#ifdef HES_PUBLIC_CI_WAVE_RUNTIME
+        if(__atomic_load_n(&hesAwWaveLoaded,__ATOMIC_ACQUIRE)!=1u)return false;
 #endif
         if(!family(id) || !idle() || !setup9380())return false;
         // .117 container_update uses address 0x800, AE = 0x400, AF = 0x600.

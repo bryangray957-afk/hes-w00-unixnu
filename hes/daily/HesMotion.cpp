@@ -324,25 +324,39 @@ extern "C" int hes_rgb_request(const HesRgbRequest *r){
     return ok;
 }
 // The thermal worker is the only producer. Publishing a readout does
-// not require a lamp SUID or trigger fan, sensor or GPIO operations.
+// not require a lamp SUID, sensor registration or GPIO operations.
 static HesFanReadout recentFan{};
+static unsigned fanSeq;
 extern "C" void hes_rgb_fan(const HesFanReadout *value){
-    if(!__atomic_load_n(&registered,__ATOMIC_ACQUIRE))return;
-    IOSimpleLockLock(motionGate);
+    if(!value)return;
+    const unsigned seq=__atomic_load_n(&fanSeq,__ATOMIC_RELAXED);
+    __atomic_store_n(&fanSeq,seq+1u,__ATOMIC_RELEASE);
     recentFan=*value;
-    IOSimpleLockUnlock(motionGate);
+    __atomic_store_n(&fanSeq,seq+2u,__ATOMIC_RELEASE);
+}
+static HesFanReadout readRecentFan(){
+    HesFanReadout snap{};
+    for(unsigned tries=0;tries<16;++tries){
+        const unsigned a=__atomic_load_n(&fanSeq,__ATOMIC_ACQUIRE);
+        if(a&1u)continue;
+        snap=recentFan;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if(__atomic_load_n(&fanSeq,__ATOMIC_RELAXED)==a)return snap;
+    }
+    return snap;
 }
 extern "C" void hes_rgb_get(HesRgbInfo *out){
     if(!out)return;
     *out={};
     out->power=__atomic_load_n(&rgbPower,__ATOMIC_ACQUIRE);
+    out->fan=readRecentFan();
     if(!__atomic_load_n(&registered,__ATOMIC_ACQUIRE))return;
     const uint64_t now=millis();
     IOSimpleLockLock(motionGate);
     const bool retry=lampPort && state.online && lamps.retry(now);
     *out=lamps.status(state.online,__atomic_load_n(&hes_panel_dark,__ATOMIC_ACQUIRE)!=0,out->power);
     out->routes=lampRoutes;
-    out->fan=recentFan;
+    out->fan=readRecentFan();
     out->responses=lampResponses;
     out->malformed=__atomic_load_n(&lampMalformed,__ATOMIC_RELAXED);
     out->configReads=__atomic_load_n(hes_sensor_io+2,__ATOMIC_RELAXED);

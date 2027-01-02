@@ -4,6 +4,12 @@
 #include <kern/sched_prim.h>
 #include "HesGeniWire.h"
 #include "HesAw.h"
+#ifdef HES_PUBLIC_CI_WAVE_RUNTIME
+extern "C" {
+__attribute__((section("__DATA,__data"))) uint8_t hesAwWave[1098] = {'H','E','S','W','A','V','0','1'};
+__attribute__((section("__DATA,__data"))) uint32_t hesAwWaveLoaded = 0xFFFFFFFFu;
+}
+#endif
 extern "C" bool hes_haptic_hid(unsigned);
 extern "C" void hes_record(const char *);
 extern "C" unsigned hes_panel_dark;

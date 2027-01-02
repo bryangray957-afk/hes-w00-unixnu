@@ -950,6 +950,7 @@ def build(env,peripherals_only=False):
     (dest/'QcomQrtr.h').write_text(once((shared/'QcomQrtr.h').read_text(),
                                        '#define QCOM_QRTR_MAX_LOCAL 12u',
                                        '#define QCOM_QRTR_MAX_LOCAL 16u'))
+    (dest/'QcomTftpQrtr.h').write_text((shared/'QcomTftpQrtr.h').read_text())
     include=[dest,here,here.parent/'usb',shared,pkg/'common',wifi,audio,root/'sheng/drivers/Ath12kWifi/include',bt/'include',bt/'src']
     flags=tuple(x for path in include for x in ('-I',str(path)))
     objs=[]
@@ -973,12 +974,13 @@ def build(env,peripherals_only=False):
     motion=os.getenv('HES_REUSE_M6')=='1' and os.getenv('HES_BALDUR_DESKTOP')=='1'
     for name in ('QcomSmem','QcomGlink','QcomSmp2p','QcomQmp','QcomMdt','ShengGpr','GeniI2c','QcomQrtr'):
         if motion and name=='QcomGlink':emit('QcomGlink.c',sensor_glink())
+        elif name=='QcomQrtr':emit('QcomQrtr.c',(shared/'QcomQrtr.c').read_text())
         else:obj(shared/(name+'.c'))
     usb=motion and os.getenv('HES_ROOT_STAGE')=='1'
     if motion:
         emit('ShengQrtr.c',motion_qrtr())
         emit('HesFastRpc.cpp',rpc(dest,True),mac=True)
-        obj(shared/'ShengTftp.c')
+        emit('ShengTftp.c',(shared/'ShengTftp.c').read_text())
         obj(here/'HesMotion.cpp',mac=True)
         obj(here/'HesRgbPort.c',bs=True)
         from haptics import generate as haptics

@@ -1,0 +1,21 @@
+{
+  "repository": "UniXNU/Ath12kWifi",
+  "commit": "247804bdb864f8ac7c7f3f105ed00954ebaae171",
+  "files": {
+    "src/nw_pci.c": {
+      "source_sha256": "a50f9148788fcf34f369813b89bcfe3ebb40e30193d274c26a14a259f2e9c5df",
+      "source_checkout_sha256": "12183534e5c57b680847d9325c053525bf52332715f941393f80e7bf275af133",
+      "modified_sha256": "94b84f250f91372aef013d769f2614e8ebadcc98da2c57194b5a0a8799798f5e"
+    },
+    "include/nw_abi.h": {
+      "source_sha256": "04cd128cfc04a79fabe43b4f28adc58ec5a9de254f3294428d52cb61932f9d7c",
+      "source_checkout_sha256": "325a141d234fa5a669407eb918eed1e1833a6db032cbbce0a370c5d9a9d1cb6c",
+      "modified_sha256": "94eca8d0958c6a3f1ea95ea1d9d867f237b66efb8e68b7064a9692679c3f2e71"
+    }
+  },
+  "scope": "Isolated PCI source overlay; not in device kernel, no hardware action.",
+  "source_hash_normalization": "CRLF to LF only",
+  "requires_full_component_and_board_rebuild": true,
+  "wired_to_production": false,
+  "abi_extension": "NW_BOARD_OWNED_PCI_ABI=1"
+}

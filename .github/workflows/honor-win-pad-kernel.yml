@@ -661,12 +661,222 @@ jobs:
           printf '{"name":"%s","password":"%s"}\n' "$ADMIN_USER" "$PW" | \
             sudo -E python3 scripts/make-macos-data-seed.py \
               "$OS_DMG" \
-              "$STAGE/data-16g.dbr" \
+              "$STAGE/data-16g-base.dbr" \
               --gib 16 \
               --skip-setup \
               --auto-login \
               --user-stdin \
               --volume-uuid "$VOLUME_UUID"
+          sudo -E python3 - "$OS_DMG" "$STAGE/data-16g-base.dbr" "$STAGE/data-16g.dbr" "$ADMIN_USER" "$VOLUME_UUID" <<'PY'
+          import contextlib, hashlib, importlib.util, os, plistlib, shutil, stat, subprocess, sys, tempfile
+          from pathlib import Path
+
+          os_dmg = Path(sys.argv[1])
+          base_dbr = Path(sys.argv[2])
+          out_dbr = Path(sys.argv[3])
+          admin_user = sys.argv[4]
+          expected_uuid = sys.argv[5].upper()
+
+          sys.path.insert(0, "drivers/DarwinBoot/Test")
+          sys.path.insert(0, "scripts")
+          import packed_ramdisk
+          spec = importlib.util.spec_from_file_location("make_macos_data_seed", "scripts/make-macos-data-seed.py")
+          seed_mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(seed_mod)
+          os_mount = seed_mod.os_mount
+          remove_volume_logs = seed_mod.remove_volume_logs
+
+          SEARCH_SHA = "5bf8e06856d538becc769da0d4741c88c6406c1ea72d737e147729f1096613a4"
+          DISABLED = (
+              "com.apple.coreduetd",
+              "com.apple.PerfPowerServices",
+              "com.apple.PerfPowerServicesExtended",
+              "com.apple.perfpowermetricd",
+              "com.apple.ReportMemoryException",
+              "com.apple.modelcatalogd",
+              "com.apple.siriinferenced",
+              "com.apple.siriknowledged",
+              "com.apple.siriactionsd",
+              "com.apple.duetexpertd",
+              "com.apple.photoanalysisd",
+              "com.apple.mediaanalysisd",
+              "com.apple.mediastream.mstreamd",
+              "com.apple.identityservicesd",
+              "com.apple.locationd",
+              "com.apple.CommCenter",
+              "com.apple.findmy.findmybeaconingd",
+              "com.apple.icloud.searchpartyd",
+              "com.apple.ndoagent",
+              "com.apple.biomesyncd",
+              "com.apple.email.maild",
+              "com.apple.amsengagementd",
+              "com.apple.adid",
+              "com.apple.financed",
+              "com.apple.softwareupdateservicesd",
+              "com.apple.eyereliefd",
+              "com.apple.fairplayd.A2",
+              "com.apple.passd",
+              "com.apple.cameracaptured",
+              "com.apple.fairplayd",
+              "com.apple.mobile.obliteration",
+          )
+          assert len(DISABLED) == 31
+          disabled_policy = {label: True for label in DISABLED}
+          spotlight_job = {
+              "Label": "org.unixnu.spotlight-off",
+              "RunAtLoad": True,
+              "ProgramArguments": [
+                  "/bin/sh",
+                  "-c",
+                  "[ -f /private/var/db/.unixnu-spotlight-enable ] && exit 0\n"
+                  "for attempt in 1 2 3 4 5; do\n"
+                  "    /usr/bin/mdutil -i off / >/dev/null 2>&1 && exit 0\n"
+                  "    /bin/sleep 2\n"
+                  "done\n"
+                  "exit 0",
+              ],
+          }
+          awake_job = {
+              "Label": "local.hes.desktop-awake",
+              "RunAtLoad": True,
+              "ProgramArguments": ["/usr/bin/caffeinate", "-d", "-i", "-t", "3600"],
+          }
+          dock_prefs = {
+              "autohide": False,
+              "orientation": "bottom",
+              "tilesize": 64,
+              "magnification": False,
+              "launchanim": False,
+              "show-recents": False,
+          }
+
+          def expand(dbr_path: Path, raw_path: Path) -> None:
+              logical, extents = packed_ramdisk.regions(dbr_path.read_bytes())
+              if logical != (1 << 34):
+                  raise SystemExit(f"expected 16 GiB logical size, got {logical:#x}")
+              with raw_path.open("xb") as f:
+                  f.truncate(logical)
+                  for off, buf in extents:
+                      f.seek(off)
+                      f.write(buf)
+
+          @contextlib.contextmanager
+          def attach_raw(raw_path: Path, mnt: Path, *, readonly: bool = False):
+              mnt.mkdir(parents=True, exist_ok=True)
+              cmd = [
+                  "hdiutil", "attach", "-nobrowse", "-plist",
+                  "-mountpoint", str(mnt),
+                  "-imagekey", "diskimage-class=CRawDiskImage",
+                  "-owners", "on",
+              ]
+              if readonly:
+                  cmd.append("-readonly")
+              cmd.append(str(raw_path))
+              info = plistlib.loads(subprocess.check_output(cmd))
+              dev = info["system-entities"][0]["dev-entry"]
+              try:
+                  if not os.path.ismount(mnt):
+                      raise SystemExit(f"not mounted: {mnt}")
+                  yield mnt
+              finally:
+                  if not readonly:
+                      remove_volume_logs(mnt)
+                  subprocess.run(["hdiutil", "detach", dev, "-force"], check=True)
+
+          def ensure_dir(root: Path, rel: Path, mode: int, uid: int, gid: int) -> Path:
+              cur = root
+              for part in rel.parts:
+                  cur = cur / part
+                  if cur.exists():
+                      if not cur.is_dir():
+                          raise SystemExit(f"expected directory: {cur}")
+                  else:
+                      cur.mkdir()
+                      os.chown(cur, uid, gid)
+                      cur.chmod(mode)
+              return cur
+
+          def write_owned(path: Path, data: bytes, mode: int, uid: int, gid: int) -> None:
+              path.write_bytes(data)
+              os.chown(path, uid, gid)
+              path.chmod(mode)
+
+          with os_mount(os_dmg) as osm:
+              search_blob = (osm / "System/Library/OpenDirectory/Configurations/Search.plist").read_bytes()
+              got_search_sha = hashlib.sha256(search_blob).hexdigest()
+              if got_search_sha != SEARCH_SHA:
+                  raise SystemExit(f"Search.plist sha256 mismatch: {got_search_sha} != {SEARCH_SHA}")
+              if b"[-t timeout]" not in (osm / "usr/bin/caffeinate").read_bytes():
+                  raise SystemExit("usr/bin/caffeinate missing -t timeout")
+
+          search_rel = Path("Library/Preferences/OpenDirectory/Configurations/Search.plist")
+          policy_dir = Path("private/var/db/com.apple.xpc.launchd")
+          plist_rel = policy_dir / "disabled.plist"
+          marker_rel = policy_dir / "disabled.migrated"
+          spotlight_rel = Path("Library/LaunchDaemons/org.unixnu.spotlight-off.plist")
+          awake_rel = Path("Library/LaunchDaemons/local.hes.desktop-awake.plist")
+          dock_rel = Path(f"Users/{admin_user}/Library/Preferences/com.apple.dock.plist")
+
+          with tempfile.TemporaryDirectory(dir=out_dbr.parent) as td:
+              work = Path(td)
+              raw = work / "data.raw"
+              expand(base_dbr, raw)
+              with attach_raw(raw, work / "mnt") as m:
+                  ensure_dir(m, search_rel.parent, 0o755, 0, 0)
+                  write_owned(m / search_rel, search_blob, 0o600, 0, 0)
+
+                  ensure_dir(m, policy_dir, 0o755, 0, 0)
+                  write_owned(m / plist_rel, plistlib.dumps(disabled_policy, fmt=plistlib.FMT_XML, sort_keys=True), 0o644, 0, 0)
+                  write_owned(m / marker_rel, b"", 0o644, 0, 0)
+
+                  ensure_dir(m, spotlight_rel.parent, 0o755, 0, 0)
+                  write_owned(m / spotlight_rel, plistlib.dumps(spotlight_job, fmt=plistlib.FMT_XML), 0o644, 0, 0)
+                  write_owned(m / awake_rel, plistlib.dumps(awake_job, fmt=plistlib.FMT_XML), 0o644, 0, 0)
+
+                  ensure_dir(m, dock_rel.parent, 0o700, 501, 20)
+                  write_owned(m / dock_rel, plistlib.dumps(dock_prefs, fmt=plistlib.FMT_BINARY), 0o600, 501, 20)
+
+              packed_ramdisk.pack(raw, out_dbr)
+              raw.unlink()
+
+              check_raw = work / "check.raw"
+              expand(out_dbr, check_raw)
+              with attach_raw(check_raw, work / "verify", readonly=True) as m:
+                  dinfo = plistlib.loads(subprocess.check_output(["diskutil", "info", "-plist", str(m)]))
+                  if not dinfo.get("GlobalPermissionsEnabled"):
+                      raise SystemExit("GlobalPermissionsEnabled is False on Data seed")
+                  if str(dinfo.get("VolumeUUID", "")).upper() != expected_uuid:
+                      raise SystemExit(f"VolumeUUID mismatch: {dinfo.get('VolumeUUID')} != {expected_uuid}")
+                  if not (m / "private/var/db/dslocal/nodes/Default").is_dir():
+                      raise SystemExit("missing dslocal Default node")
+
+                  def check_file(rel: Path, uid: int, gid: int, mode: int) -> bytes:
+                      p = m / rel
+                      st = os.lstat(p)
+                      if not stat.S_ISREG(st.st_mode):
+                          raise SystemExit(f"not regular file: {rel}")
+                      actual_mode = stat.S_IMODE(st.st_mode)
+                      if (st.st_uid, st.st_gid, actual_mode) != (uid, gid, mode):
+                          raise SystemExit(f"owner/mode mismatch on {rel}: {(st.st_uid, st.st_gid, oct(actual_mode))}")
+                      return p.read_bytes()
+
+                  if check_file(search_rel, 0, 0, 0o600) != search_blob:
+                      raise SystemExit("Search.plist content mismatch")
+                  got_disabled = plistlib.loads(check_file(plist_rel, 0, 0, 0o644))
+                  if got_disabled != disabled_policy or len(got_disabled) != 31:
+                      raise SystemExit(f"disabled.plist mismatch: len={len(got_disabled)}")
+                  if check_file(marker_rel, 0, 0, 0o644) != b"":
+                      raise SystemExit("disabled.migrated not empty")
+                  if plistlib.loads(check_file(spotlight_rel, 0, 0, 0o644)) != spotlight_job:
+                      raise SystemExit("spotlight-off plist mismatch")
+                  if plistlib.loads(check_file(awake_rel, 0, 0, 0o644)) != awake_job:
+                      raise SystemExit("desktop-awake plist mismatch")
+                  if plistlib.loads(check_file(dock_rel, 501, 20, 0o600)) != dock_prefs:
+                      raise SystemExit("com.apple.dock.plist mismatch")
+
+          print("Verified offline OD Search.plist, 31 disabled launchd jobs, spotlight-off, desktop-awake, and Dock prefs")
+          PY
+          rm -f "$STAGE/data-16g-base.dbr"
           sudo chown "$(id -u):$(id -g)" "$STAGE/data-16g.dbr"
           rm -f "$OS_DMG"
           HES_PW="$PW" HES_ADMIN="$ADMIN_USER" HES_UUID="$VOLUME_UUID" python3 - "$STAGE" "$OUT" <<'PY'
@@ -738,6 +948,11 @@ jobs:
               "password": os.environ["HES_PW"],
               "auto_login": True,
               "skip_setup": True,
+              "offline_od": True,
+              "disabled_jobs": 31,
+              "spotlight_off": True,
+              "desktop_awake": True,
+              "dock_visible": True,
               "volume_uuid": expected_uuid,
               "verified_volume_uuid": expected_uuid,
               "verified_apsb_count": apsb_count,
@@ -763,6 +978,11 @@ jobs:
               "admin_user": os.environ["HES_ADMIN"],
               "auto_login": True,
               "skip_setup": True,
+              "offline_od": True,
+              "disabled_jobs": 31,
+              "spotlight_off": True,
+              "desktop_awake": True,
+              "dock_visible": True,
           }
           (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
           print(json.dumps(manifest, indent=2))

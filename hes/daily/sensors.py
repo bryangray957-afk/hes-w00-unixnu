@@ -111,15 +111,103 @@ def motion_registry():
         assert motion_name+'.bmi3x0_0.'+k+'.config' in files
     return files
 
+def _patch_hes_vfs(vfs,motion):
+    if motion:
+        before='    static const char vp0[] SHENG_VFS_DC ='
+        if vfs.count(before)!=1:
+            raise ValueError('unexpected ShengSensorsVfs.h layout (vp0)')
+        vfs=vfs.replace(before,
+            '    static const char product[] SHENG_VFS_DC = "HES";\n'
+            '    if (sheng_sns_eq_ci(norm, "proc/device-tree/honor_sensor_info/product_name")) {\n'
+            '        if (out_data) *out_data = product;\n'
+            '        if (out_len) *out_len = (uint32_t)sizeof(product);\n'
+            '        return 0;\n    }\n'+before)
+        write=vfs.index('static inline int sheng_sns_vfs_write_at(')
+        insert=vfs.index('    const char *base = sheng_sns_basename(norm);',write)
+        vfs=vfs[:insert]+'    if (sheng_sns_lookup_virtual(norm, NULL, NULL) == 0) return -1;\n'+vfs[insert:]
+        vfs=vfs.replace('"Unknown\\n"','"HES\\n"').replace('{ vp2, vd2, 8u }','{ vp2, vd2, sizeof(vd2)-1u }')
+        assert 'vd2[] SHENG_VFS_DC = "HES\\n";' in vfs and '{ vp2, vd2, sizeof(vd2)-1u }' in vfs
+    for short,full in (('config/', 'vendor/etc/sensors/config/'),
+                       ('registry/',prefix+'registry/')):
+        match='sheng_sns_starts_ci(v->ro_files[i].path, "'+short+'")'
+        if vfs.count(match)!=1:
+            raise ValueError('unexpected ShengSensorsVfs.h layout ('+short+')')
+        replacement='sheng_sns_starts_ci(v->ro_files[i].path, "'+full+'")'
+        if short=='registry/':
+            replacement='('+replacement+' &&\n                    '+(
+                '!sheng_sns_eq_ci(sheng_sns_basename(v->ro_files[i].path), "DIR") &&\n'
+                '                    sheng_sns_match_rw(v, v->ro_files[i].path) < 0)')
+        vfs=vfs.replace(match,replacement)
+    return vfs
+
 def generate(shared,dest,motion=False):
     import os
     if os.getenv('HES_PUBLIC_CI')=='1':
         vfs=(shared/'ShengSensorsVfs.h').read_text().replace('519','661').replace('SM8550','SM8850')
+        if motion:
+            vfs=_patch_hes_vfs(vfs,True)
+            vp0_check='    if (sheng_sns_eq_ci(norm, "vendor/etc/sensors/sns_reg_config")) {'
+            anchor='    for (size_t i = 0; i < sizeof(kVirt) / sizeof(kVirt[0]); ++i) {'
+            if vfs.count(anchor)!=1:
+                raise ValueError('unexpected ShengSensorsVfs.h layout (kVirt)')
+            override=(
+                '    extern char hes_sns_reg_cfg[4096];\n'
+                '    extern uint32_t hes_sns_reg_cfg_len;\n'
+                +vp0_check+'\n'
+                '        if (hes_sns_reg_cfg_len > 0u && hes_sns_reg_cfg_len <= sizeof(hes_sns_reg_cfg)) {\n'
+                '            if (out_data) *out_data = hes_sns_reg_cfg;\n'
+                '            if (out_len) *out_len = hes_sns_reg_cfg_len;\n'
+                '            return 0;\n'
+                '        }\n'
+                '    }\n'
+            )
+            vfs=vfs.replace(anchor,override+anchor)
         (dest/'ShengSensorsVfs.h').write_text(vfs)
         (dest/'ShengSensorsRegistryData.h').write_text(
-            '#pragma once\n#include "ShengSensorsVfs.h"\n'
-            'static const ShengSensorRegFile kShengSensorRegFiles[1]={{"",nullptr,0}};\n'
-            'static const uint32_t kShengSensorRegFileCount=0u;\n')
+            '#pragma once\n'
+            '#include "ShengSensorsVfs.h"\n'
+            '#define HES_SNS_MAX_FILES 256u\n'
+            '#define HES_SNS_BLOB_CAP  (256u * 1024u)\n'
+            '#ifdef __cplusplus\n'
+            'extern "C" {\n'
+            '#endif\n'
+            'extern uint8_t hes_sns_blob[HES_SNS_BLOB_CAP];\n'
+            'extern uint32_t hes_sns_blob_len;\n'
+            'extern uint32_t hes_sns_blob_count;\n'
+            'extern char hes_sns_reg_cfg[4096];\n'
+            'extern uint32_t hes_sns_reg_cfg_len;\n'
+            '#ifdef __cplusplus\n'
+            '}\n'
+            '#endif\n'
+            'static ShengSensorRegFile gHesSnsRuntimeFiles[HES_SNS_MAX_FILES];\n'
+            'static inline uint32_t hes_sns_load_runtime_files(const ShengSensorRegFile **out_files) {\n'
+            '    uint32_t len = hes_sns_blob_len;\n'
+            '    uint32_t want = hes_sns_blob_count;\n'
+            '    if (!len || len == 0xFFFFFFFFu || len > HES_SNS_BLOB_CAP ||\n'
+            '        !want || want == 0xFFFFFFFFu || want > HES_SNS_MAX_FILES) {\n'
+            '        if (out_files) *out_files = NULL;\n'
+            '        return 0u;\n'
+            '    }\n'
+            '    uint32_t off = 0u, idx = 0u;\n'
+            '    while (idx < want && off + 8u <= len) {\n'
+            '        uint32_t plen = (uint32_t)hes_sns_blob[off] | ((uint32_t)hes_sns_blob[off + 1u] << 8);\n'
+            '        uint32_t dlen = (uint32_t)hes_sns_blob[off + 4u] | ((uint32_t)hes_sns_blob[off + 5u] << 8) |\n'
+            '                        ((uint32_t)hes_sns_blob[off + 6u] << 16) | ((uint32_t)hes_sns_blob[off + 7u] << 24);\n'
+            '        off += 8u;\n'
+            '        if (!plen || plen >= 256u || off + plen + 1u > len || hes_sns_blob[off + plen] != 0u) break;\n'
+            '        const char *path = (const char *)&hes_sns_blob[off];\n'
+            '        off = (off + plen + 1u + 3u) & ~3u;\n'
+            '        if (dlen > len - off) break;\n'
+            '        const uint8_t *data = &hes_sns_blob[off];\n'
+            '        off = (off + dlen + 3u) & ~3u;\n'
+            '        gHesSnsRuntimeFiles[idx].path = path;\n'
+            '        gHesSnsRuntimeFiles[idx].data = data;\n'
+            '        gHesSnsRuntimeFiles[idx].size = dlen;\n'
+            '        ++idx;\n'
+            '    }\n'
+            '    if (out_files) *out_files = idx ? gHesSnsRuntimeFiles : NULL;\n'
+            '    return idx;\n'
+            '}\n')
         return
     reg=json.loads(cache.read_text())
     validate(reg)

@@ -1257,9 +1257,24 @@ jobs:
           for src, rel, mode in tool_names:
               copy_file(src, rel, mode)
 
+          # Build standalone display rotation helper (hes-rotate)
+          rot_dir = work / "rotate"
+          rot_dir.mkdir(parents=True, exist_ok=True)
+          rot_bin = rot_dir / "hes-rotate"
+          hes_daily.compile_tool(Path("hes/daily/HesRotate.c"), ["-std=gnu17"], rot_bin)
+          subprocess.run([
+              "codesign", "--force", "--sign", "-", "--pagesize", "4096",
+              "--identifier", "org.unixnu.hes-rotate", str(rot_bin),
+          ], check=True)
+          rot_h = verify_bundle(rot_bin)
+          (rot_dir / "trust.json").write_text(json.dumps({"cdhash": rot_h}) + "\n", encoding="utf-8")
+          cdhash_map["hes-rotate"] = rot_h
+          copy_file(rot_bin, "bin/hes-rotate", 0o755)
+          print(f"  built hes-rotate: {rot_h}")
+
           all_hashes = sorted(set(cdhash_map.values()))
-          if len(all_hashes) != 10:
-              raise SystemExit(f"expected 10 unique CDHashes, got {len(all_hashes)}: {cdhash_map}")
+          if len(all_hashes) != 11:
+              raise SystemExit(f"expected 11 unique CDHashes, got {len(all_hashes)}: {cdhash_map}")
 
           files_meta = {}
           for rel, mode in sorted(staged_files.items()):

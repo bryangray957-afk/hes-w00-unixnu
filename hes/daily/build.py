@@ -800,6 +800,19 @@ def rpc(dest,motion=False):
     s=(shared/'ShengFastRpc.cpp').read_text()
     s=once(s,'#include "QcomFastrpcProto.h"','#include "HesFastrpcProto.h"')
     if motion:
+        if os.getenv('HES_PUBLIC_CI')=='1':
+            s=once(s,'#include "ShengSensorsRegistryData.h"','''#include "ShengSensorsRegistryData.h"
+extern "C" {
+__attribute__((section("__DATA,__data"))) uint8_t hes_sns_blob[HES_SNS_BLOB_CAP] = {'H','E','S','S','N','S','0','1'};
+__attribute__((section("__DATA,__data"))) uint32_t hes_sns_blob_len = 0xFFFFFFFFu;
+__attribute__((section("__DATA,__data"))) uint32_t hes_sns_blob_count = 0xFFFFFFFFu;
+__attribute__((section("__DATA,__data"))) char hes_sns_reg_cfg[4096] = "HESSNSCFG";
+__attribute__((section("__DATA,__data"))) uint32_t hes_sns_reg_cfg_len = 0xFFFFFFFFu;
+}''')
+            s=once(s,'    sheng_sns_vfs_init(&gFrpc.vfs, kShengSensorRegFiles, kShengSensorRegFileCount,',
+                   '''    const ShengSensorRegFile *hesSnsFiles = nullptr;
+    const uint32_t hesSnsCount = hes_sns_load_runtime_files(&hesSnsFiles);
+    sheng_sns_vfs_init(&gFrpc.vfs, hesSnsFiles, hesSnsCount,''')
         # The listener handles both registry file access and ADSP RPCs.
         # Count successful, nonempty directories and actual file hits only.
         s=once(s,'int flisReadCb(void *ctx,', '''extern "C" {
@@ -1017,7 +1030,7 @@ def build(env,peripherals_only=False):
         if usb:
             import chassis
             chassis.verify()
-            if os.getenv('HES_UI_MEMLAT')=='1':wcn+='\n#define HES_CHASSIS_TEMP 1\n'
+            wcn+='\n#define HES_CHASSIS_TEMP 1\n'
             wcn+='\n#include "HesRepeater.inc"\n#include "HesChassis.inc"\n'
         emit('HesWcn.cpp',wcn)
     if peripherals_only:return objs

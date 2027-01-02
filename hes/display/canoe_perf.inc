@@ -6,8 +6,10 @@ using hesufs::HES_THERM_WARM;
 extern "C" uint64_t hes_async_stats[13];
 #ifdef HES_ROOT_STAGE
 extern "C" void hes_click_arm(uint64_t,uint64_t);
-extern "C" { unsigned hes_fan_thermal; }
 #endif
+#endif
+#if defined(HES_DAILY_ROUTES) && defined(HES_ROOT_STAGE)
+extern "C" { unsigned hes_fan_thermal; }
 #endif
 // PDP channel 0 has a single writer in HES. No I/O or queue lock is
 // acquired by this worker. Firmware retains its own thermal/level limits.
@@ -1030,7 +1032,7 @@ struct HesPerfWorker {
 #endif
         idle=delta?0:idle+1;
         int peak=temperature();
-#if defined(HES_UI_MEMLAT) && defined(HES_DAILY_ROUTES) && defined(HES_ROOT_STAGE)
+#if defined(HES_DAILY_ROUTES) && defined(HES_ROOT_STAGE)
         // One writer. Reuse both validated TSENS domains with a freshness
         // counter and explicit invalid samples. Never wait here for SPMI.
         static unsigned sequence;

@@ -244,8 +244,8 @@ static unsigned jointStart(){
         hes_usb_clock_snapshot[4]=p.agg;
         __atomic_store_n(hes_usb_clock_snapshot+5,1u,__ATOMIC_RELEASE);
         char info[108];
-        snprintf(info,sizeof info,"MARK DAILY USBGCC %u %u %u %u %u %u %u",u.state,
-            unsigned(p.inherited),p.before,p.master,p.phy,p.cfg,p.agg);
+        snprintf(info,sizeof info,"MARK DAILY USBGCC %u %x %u %u %u %u %u %u",u.state,
+            u.base.flags,unsigned(p.inherited),p.before,p.master,p.phy,p.cfg,p.agg);
         hes_record(info);
     }
 #endif

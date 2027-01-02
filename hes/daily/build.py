@@ -813,6 +813,8 @@ __attribute__((section("__DATA,__data"))) uint32_t hes_sns_reg_cfg_len = 0xFFFFF
                    '''    const ShengSensorRegFile *hesSnsFiles = nullptr;
     const uint32_t hesSnsCount = hes_sns_load_runtime_files(&hesSnsFiles);
     sheng_sns_vfs_init(&gFrpc.vfs, hesSnsFiles, hesSnsCount,''')
+            s=once(s,'native_fastrpc_stats[15] = static_cast<int32_t>(kShengSensorRegFileCount);',
+                   'native_fastrpc_stats[15] = static_cast<int32_t>(hesSnsCount);')
         # The listener handles both registry file access and ADSP RPCs.
         # Count successful, nonempty directories and actual file hits only.
         s=once(s,'int flisReadCb(void *ctx,', '''extern "C" {

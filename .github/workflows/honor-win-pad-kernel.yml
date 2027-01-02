@@ -637,7 +637,6 @@ jobs:
           from unixnu.ipsw import Ipsw
           args = ux_cli.parser().parse_args([
               "status", "-D", str(Path("../hes").resolve()),
-              "--out", str(Path("out/hes/macos-27.3-26C5035r/hes_macos").resolve()),
               "--target", "RELEASE",
           ])
           ctx = ux_config.Context(args)
